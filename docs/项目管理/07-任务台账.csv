@@ -17,7 +17,7 @@ T07,W1,W1,设计令牌与主题变量,R4,ui,T05,`tokens.css` 颜色/字号/间�
 T08,W1,W1,输入类原语封装（5 个，Input/Textarea/Select/NumberInput/Switch）,R4,ui,T05,5 个组件 + tokens.css,5 条 SSR 用例 + tokens.css 门禁（含悬空 var 检查）,merged,通过（8 用例；story 归 T09）,R4,,2026-12-02,见 CHG-019/020/021
 T08-fix2,W1,W1,补 Color 与 Slider 两个原语,R4,ui,T08、X08,2 个组件 + 2 条用例 + alpha 保留用例,8 种 control 全部有原语（asset 为 deferred）；绑定表与导出双向齐全,merged,通过（10 用例）,R4,,2026-12-03,见 CHG-024
 T09,W1,W1,Storybook 工作区与插件,R4,storybook,T05,`.storybook` 配置 + a11y 插件,`storybook build`,backlog,未验证,,,,
-T10,W1,W1,时钟：audio 与 rAF 双源同步,R1,engine,T02,查询式双源时钟（替换 T02 桩，122 行）,E1-E9 全绿且 60s 漂移 <= 容差；unit 用例 11 条,merged,通过（engine 15；全仓 139）,R1,,2026-12-03,见 CHG-028 落地补记；容差默认 50→5；删净 onTick/TickListener/ClockOptions/setTimeout 自驱
+T10,W1,W1,时钟：audio 与 rAF 双源同步,R1,engine,T02,查询式双源时钟（替换 T02 桩，122 行）,E1-E9 全绿且 60s 漂移 <= 默认容差 5ms；unit 用例 12 条,merged,通过（engine 16；全仓 140）,R1,,2026-12-03,见 CHG-028 D6 + 落地补记；容差默认 50→5；用例 8 抖幅 ±30→±3 属 D6 连带；删净 onTick/TickListener/ClockOptions/setTimeout 自驱
 T11,W1,W1,五种缓动与插值,R1,engine,T02,`easing.ts`,t=0 / t=1 边界值单测,backlog,未验证,,,,
 T12,W1,W1,resolve 求值：场景定位与元素状态,R1,engine,T02,`locateFrame` + `resolveScene`,fixture 快照匹配（移交 T13）,merged,通过（随 T02 交付，4 用例）,R1,,2026-12-02,见 CHG-011
 T13,W1,W1,标准与压测 fixtures,R1,schema,T01,3 场景文档 + 50 元素文档,schema 解析通过,backlog,未验证,,,,
