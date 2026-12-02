@@ -15,11 +15,19 @@
 | 允许 | 禁止 |
 | --- | --- |
 | 新增 `packages/data/src/api.ts`（类型 + 接口声明）、`errors.ts`（错误码与结果类型） | 写任何方法实现（`{ return ... }`） |
-| 改 `packages/data/src/index.ts` 的导出 | `npm/pnpm` 新增依赖（**不许装 supabase-js**） |
-| 引用 `@repo/schema` 的 `Doc` 类型 | 出现 `fetch` / `supabase` / `localStorage` / `WebSocket` 字样 |
+| 改 `packages/data/src/index.ts` 的导出 | 执行 `pnpm add`；`package.json` 的依赖条目数变化 |
+| 引用 `@repo/schema` 的 `Doc` 类型 | 源码出现 `fetch` / `supabase` / `localStorage` / `WebSocket` 字样 |
 | 类型别名 `CreateDataApi` 声明 | 改 `schema` / `engine` / `editor-core` 任何文件 |
 
 `@repo/data` 的依赖方向是 `schema ← data ← apps/*`（硬规则）。本任务只许加 `schema` 一条 value-import 依赖；不许出现 React。
+
+### 1.1 预装依赖的口径（别再撞这面墙）
+
+`packages/data/package.json` 里**已经有** `@supabase/supabase-js: catalog:`（骨架期就躺在那里，不是本次装的）。本任务对它只有一句规定：
+
+> **保留，不 import，不删。**
+
+「不装依赖」= 不执行 `pnpm add`、不动依赖条目数；**不是**把已有的删掉。删依赖会牵动 `pnpm-lock.yaml`，那是 T23 决定「查询层到底用 supabase-js 还是走 REST」时才做的事，不属于「只冻结签名」的范围。源码里出现 `supabase` 字样（含 import 与注释）一律算 A4 失败。
 
 ## 2 第 0 步：实测现状（**不要照抄下面的"预期"**）
 
@@ -179,7 +187,7 @@ export type DataDeps = {
 | A1 | `tsc --noEmit` 通过（根 `pnpm typecheck` 全绿） | 跑门禁 |
 | A2 | `DataApi` 成员数 **恰好 12** | `grep -c "Promise<DataResult" packages/data/src/api.ts` → 12 |
 | A3 | 零实现体 | `grep -rn "=> {\|{ *return\|async " packages/data/src/api.ts` → 空（`exit=1`） |
-| A4 | 零外部运行时依赖 | `grep -rn "supabase\|fetch(\|localStorage\|WebSocket" packages/data/src` → 空；`packages/data/package.json` 的 `dependencies` 不含新包 |
+| A4 | 零 import、零新增依赖 | `grep -rn "supabase\|fetch(\|localStorage\|WebSocket" packages/data/src` → 空；`package.json` 的 `dependencies` 条目数与交付前一致（**允许 `@supabase/supabase-js` 已在，只是不许 import**） |
 | A5 | 时间字段一律 `Ms` 后缀 | `grep -En "(At|Time|Date)\b" packages/data/src/api.ts` → 空（除 `now` 与注释） |
 | A6 | 反证（防 grep 失效） | 同模式在 `packages/schema/src` 跑一遍，**应有命中**，证明命令真的在执行；BRE 下 `{}` 是字面量，需 `-E` |
 
