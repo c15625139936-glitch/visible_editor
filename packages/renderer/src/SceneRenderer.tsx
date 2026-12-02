@@ -1,11 +1,11 @@
 /**
- * 帧容器（X05 基座，02 第 5.5 节的宿主骨架）。
+ * 帧容器（X05 基座 + X06 渲染器分发，02 第 5.5 节的宿主）。
  *
  * 职责边界：
  * - 只吃**已算好的** snapshot。不 import engine 的 Clock / resolveScene，
  *   不读 Date、不持有动画状态（C3 不变量：时间已经体现在 snapshot 里）。
- * - 只管几何、裁剪与绘制顺序，不画元素内容。元素内容由 X06 从
- *   `renderElement` 插槽接进来；这一轮没有插槽实现，已知类型渲染为空容器。
+ * - 只管几何、裁剪、绘制顺序与元素容器的 opacity，元素内容一律下沉给
+ *   renderers 注册表（X06）。这里不留第二套分发入口。
  * - 编辑器的选中框、拖拽、缩放手柄属 editor-ui，不进这个组件（02 第 9.3 节）。
  *
  * 绘制顺序：snapshot.elements 已由 engine 按 zIndex 稳定升序排好，这里严格按
@@ -14,7 +14,7 @@
  */
 import type { CSSProperties, ReactNode } from "react";
 import type { AnimatableProperty, Canvas, Element, Scene } from "@repo/schema";
-import { getElementSpec } from "@repo/element-spec";
+import { getElementRenderer } from "./renderers";
 import { toPixelRect, type PixelRect } from "./geometry";
 
 /** 单个元素的求值结果。与 @repo/engine 的 ResolvedElement 结构一致，刻意不 import */
@@ -32,14 +32,16 @@ export interface RenderSnapshot {
   elements: readonly RenderedElement[];
 }
 
-/** X06 元素渲染器拿到的入参：矩形已换算完，渲染器不得再读 transform 算位置 */
+/** 元素渲染器拿到的入参（02 第 5.4 节 RenderContext 的当前形态） */
 export interface ElementSlotArgs {
   element: Element;
   rect: PixelRect;
-  /** 动画覆盖表，X06/W1 在此消费 */
+  /** 动画覆盖表；X06 只消费 opacity，几何覆盖待 W1 进 geometry 合并 */
   props: Readonly<Partial<Record<AnimatableProperty, number>>>;
   /** 容器 CSS 缩放比，仅用于补偿线宽、圆角等视觉细节 */
   scale: number;
+  /** 素材地址解析：由宿主注入，缺省为恒等函数（02 第 5.4 节纪律 3） */
+  resolveAsset: (url: string) => string;
 }
 
 export interface SceneRendererProps {
@@ -52,13 +54,17 @@ export interface SceneRendererProps {
    * 宿主传一个可能为 undefined 的变量时要允许显式传值。
    */
   scale?: number | undefined;
-  /** 元素内容插槽；缺席时已知类型渲染空容器，未知类型渲染兜底灰块 */
-  renderElement?: ((args: ElementSlotArgs) => ReactNode) | undefined;
+  /** 素材解析注入；不传即恒等，renderer 自己不发请求、不拼 storage 地址 */
+  resolveAsset?: ((url: string) => string) | undefined;
 }
 
 /** 兜底占位的配色：不参与文档数据，纯展示常量 */
 const FALLBACK_BACKGROUND = "#D4D4D4";
 const FALLBACK_COLOR = "#3F3F46";
+
+function identityAsset(url: string): string {
+  return url;
+}
 
 /** 未知元素类型的兜底：灰块 + 类型名，不抛错、不拖垮整帧（02 第 5.5 节 / 40 号规则） */
 function UnknownElementFallback({ type }: { type: string }): ReactNode {
@@ -79,8 +85,9 @@ function UnknownElementFallback({ type }: { type: string }): ReactNode {
 
 /** 只读渲染一棵场景树。编辑器画布、播放页、导出宿主共用这一个组件 */
 export function SceneRenderer(props: SceneRendererProps): ReactNode {
-  const { scene, snapshot, canvas, scale, renderElement } = props;
+  const { scene, snapshot, canvas, scale, resolveAsset } = props;
   const displayScale = scale ?? 1;
+  const resolve = resolveAsset ?? identityAsset;
 
   const containerStyle: CSSProperties = {
     position: "relative",
@@ -114,14 +121,23 @@ export function SceneRenderer(props: SceneRendererProps): ReactNode {
           height: rect.height,
           transform: `rotate(${rect.rotation}deg)`,
           transformOrigin: "center",
-          opacity: element.opacity,
+          // X06 只做 opacity 覆盖；几何覆盖归 geometry，不在这里叠加第二次
+          opacity: overrides.opacity ?? element.opacity,
         };
 
-        // 合法 type 以 element-spec 注册表为准，不在 renderer 里再抄一份联合成员
-        const isKnownType = getElementSpec(element.type) !== undefined;
-        const content: ReactNode = isKnownType
-          ? renderElement?.({ element, rect, props: overrides, scale: displayScale })
-          : <UnknownElementFallback type={element.type} />;
+        // 已注册的类型走渲染器，未注册的一律灰块兜底（包含 type:"group" 这类未来成员）
+        const render = getElementRenderer(element.type);
+        const content: ReactNode = render ? (
+          render({
+            element,
+            rect,
+            props: overrides,
+            scale: displayScale,
+            resolveAsset: resolve,
+          })
+        ) : (
+          <UnknownElementFallback type={element.type} />
+        );
 
         return (
           <div
