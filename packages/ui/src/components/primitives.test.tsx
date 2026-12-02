@@ -160,6 +160,23 @@ describe("原语三态与尺寸类名", () => {
     expect(classOf(stateful)).toBe("ui-textarea ui-textarea--sm");
   });
 
+  it("maxLength：给就上 DOM（input / textarea 都透），不给时属性不出现", () => {
+    const withMax = renderToStaticMarkup(
+      <Input value="短" onValueChange={noop} maxLength={40} />,
+    );
+    expect(withMax).toContain('maxLength="40"');
+    // 可选字段必须有反向断言：不给 maxLength 时 DOM 上不该冒出这个属性
+    const withoutMax = renderToStaticMarkup(<Input value="短" onValueChange={noop} />);
+    expect(withoutMax).not.toContain("maxLength");
+
+    const areaWith = renderToStaticMarkup(
+      <Textarea value="长文" onValueChange={noop} maxLength={200} />,
+    );
+    expect(areaWith).toContain('maxLength="200"');
+    const areaWithout = renderToStaticMarkup(<Textarea value="长文" onValueChange={noop} />);
+    expect(areaWithout).not.toContain("maxLength");
+  });
+
   it("Select：选中项带 selected，而不是 select 上写 value", () => {
     const base = renderToStaticMarkup(
       <Select value="contain" options={OPTIONS} onValueChange={noop} />,
@@ -168,6 +185,9 @@ describe("原语三态与尺寸类名", () => {
     // 原生 select 的受控态体现在 option[selected]；SSR 不会把 value 写到 select 上
     expect(base).toMatch(/<option value="contain"[^>]*selected=""/);
     expect(base).toMatch(/<option value="cover"[^>]*>/);
+    // 每条 option 带一个候选下标（按数组位置，与是否串化同名无关）：回写靠它反查原类型
+    expect(base).toContain('data-field-i="0"');
+    expect(base).toContain('data-field-i="2"');
     expect(hasDisabledAttr(base)).toBe(false);
     expect(hasInvalidAttr(base)).toBe(false);
     expect(classOf(base)).toBe("ui-select");

@@ -19,8 +19,8 @@ import {
   hintId,
   numberBounds,
   numberValue,
-  patchValue,
   selectOptions,
+  selectPatchValue,
   selectValue,
   sliderRange,
   sliderValue,
@@ -71,6 +71,8 @@ interface ControlArgs {
   id: string;
   describedBy: string | undefined;
   patch: (raw: PatchValue) => void;
+  /** select 专用：拿原语回传的候选下标反查原始值，越界则不回写 */
+  patchSelect: (index: number) => void;
 }
 
 /**
@@ -89,7 +91,7 @@ function unitNode(unit: PanelField["unit"]): ReactNode {
 
 /** 按 control 选原语。映射表在 `CONTROL_BINDINGS`，这里是它的 React 侧落地。 */
 function controlNode(args: ControlArgs): ReactNode {
-  const { field, element, id, describedBy, patch } = args;
+  const { field, element, id, describedBy, patch, patchSelect } = args;
   switch (field.control) {
     case "number": {
       const bounds = numberBounds(field);
@@ -130,6 +132,7 @@ function controlNode(args: ControlArgs): ReactNode {
           aria-describedby={describedBy}
           value={textValue(field, element)}
           onValueChange={patch}
+          maxLength={field.constraints?.maxLength}
         />
       );
     case "textarea":
@@ -139,6 +142,7 @@ function controlNode(args: ControlArgs): ReactNode {
           aria-describedby={describedBy}
           value={textValue(field, element)}
           onValueChange={patch}
+          maxLength={field.constraints?.maxLength}
         />
       );
     case "color":
@@ -157,7 +161,7 @@ function controlNode(args: ControlArgs): ReactNode {
           aria-describedby={describedBy}
           value={selectValue(field, element)}
           options={selectOptions(field)}
-          onValueChange={patch}
+          onValueChange={(_value, index) => patchSelect(index)}
         />
       );
     case "switch":
@@ -193,7 +197,12 @@ export function FieldRow(props: FieldRowProps): ReactElement {
   const id = controlId(elementId, field.key);
   const hint = field.hint;
   const patch = (raw: PatchValue): void => {
-    props.onPatch(field.key, patchValue(field, raw));
+    props.onPatch(field.key, raw);
+  };
+  // select 不走上面的通用 patch：串值会撞车（400 / "400"），按下标取才保原类型；越界不回写
+  const patchSelect = (index: number): void => {
+    const original = selectPatchValue(field, index);
+    if (original !== undefined) props.onPatch(field.key, original);
   };
   return (
     <div data-role="ui-inspector-field" data-control={field.control} style={ROW_STYLE}>
@@ -208,6 +217,7 @@ export function FieldRow(props: FieldRowProps): ReactElement {
           id,
           describedBy: hint === undefined ? undefined : hintId(elementId, field.key),
           patch,
+          patchSelect,
         })}
       </div>
       {hint === undefined ? null : (

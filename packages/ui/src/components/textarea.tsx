@@ -14,10 +14,13 @@ export interface TextareaProps extends UiStateProps {
   placeholder?: string | undefined;
   /** 初始可见行数；缺省交给浏览器与宿主样式 */
   rows?: number | undefined;
+  /** 透给原生 `maxlength`；与 `rows` 同性质，原生属性透传不是组件自己截断 */
+  maxLength?: number | undefined;
 }
 
 export function Textarea(props: TextareaProps): ReactNode {
-  const { value, onValueChange, disabled, invalid, size, id, name, placeholder, rows } = props;
+  const { value, onValueChange, disabled, invalid, size, id, name, placeholder, rows, maxLength } =
+    props;
   const ariaLabel = props["aria-label"];
   const ariaDescribedBy = props["aria-describedby"];
   const resolved = resolveSize(size);
@@ -35,6 +38,7 @@ export function Textarea(props: TextareaProps): ReactNode {
       value={value}
       placeholder={placeholder}
       rows={rows}
+      maxLength={maxLength}
       disabled={disabled}
       aria-label={ariaLabel}
       aria-invalid={isInvalid ? true : undefined}

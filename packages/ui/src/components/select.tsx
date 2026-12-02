@@ -7,6 +7,13 @@
  * `options` 是本期唯一比"统一 props"多出来的入参——下拉框没有备选项就无法成立，
  * 而备选集合来自 element-spec 的 `FieldSpec.options`，由面板生成器传进来（X08）。
  * 原语不猜、也不自己生成候选。
+ *
+ * 候选的 `value` 是字符串（`<option value>` 只吃串），但调用方可能把两条不同候选
+ * 串化成同一个值（`400` 与 `"400"` 都是 `"400"`）——这时候靠 `value` 反查必然取错。
+ * 所以每条 option 带一个 `data-field-i={i}`（i 是它在 options 里的下标），
+ * `onChange` 读 `selectedIndex` 命中那条 option 的 `data-field-i`，把它作为第二个入参
+ * 回传：调用方拿这个下标反查自己那份原始候选即可，不用"减去占位项数量"这种固定偏移
+ * （以后加了 placeholder 偏移就错，CHG-025）。
  */
 import type { ChangeEvent, ReactNode } from "react";
 import { controlClass, fieldStyle, resolveSize, type UiStateProps } from "./base";
@@ -21,7 +28,8 @@ export interface SelectProps extends UiStateProps {
   /** 当前值。不在 options 里时浏览器回落到第一项显示，但 onValueChange 不会被触发 */
   value: string;
   options: readonly SelectOption[];
-  onValueChange: (value: string) => void;
+  /** 第二入参是选中那条 option 的 `data-field-i`（缺省时回退 `selectedIndex`），供调用方按位置反查原始候选 */
+  onValueChange: (value: string, index: number) => void;
 }
 
 export function Select(props: SelectProps): ReactNode {
@@ -45,11 +53,15 @@ export function Select(props: SelectProps): ReactNode {
       aria-describedby={ariaDescribedBy}
       style={fieldStyle(resolved, isInvalid, isDisabled)}
       onChange={(event: ChangeEvent<HTMLSelectElement>) => {
-        onValueChange(event.target.value);
+        const select = event.currentTarget;
+        const selected = select.options[select.selectedIndex];
+        const dataFieldI = selected?.dataset["fieldI"];
+        const index = dataFieldI !== undefined ? Number(dataFieldI) : select.selectedIndex;
+        onValueChange(select.value, index);
       }}
     >
-      {options.map((option) => (
-        <option key={option.value} value={option.value}>
+      {options.map((option, index) => (
+        <option key={index} value={option.value} data-field-i={index}>
           {option.label}
         </option>
       ))}

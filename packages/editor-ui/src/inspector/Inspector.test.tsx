@@ -23,7 +23,7 @@ import { GROUP_ORDER, buildPanelSpec } from "./panel-spec";
 import type { PanelField, PanelSpec } from "./panel-spec";
 import { Inspector } from "./Inspector";
 import { FieldRow } from "./FieldRow";
-import { patchValue, resolveGroups, sliderRange, type PatchValue } from "./value";
+import { resolveGroups, selectPatchValue, sliderRange, type PatchValue } from "./value";
 
 const TYPES = ["video", "image", "text", "shape"] as const;
 const CONTROLS: readonly FieldControl[] = [
@@ -246,10 +246,10 @@ function oneRow(element: Element, type: string, key: string): {
   return { tree, id: `${element.id}:${key}`, spy };
 }
 
-function edit(row: ReturnType<typeof oneRow>, raw: PatchValue, component: unknown): void {
+function edit(row: ReturnType<typeof oneRow>, raw: PatchValue, component: unknown, index?: number): void {
   const control = controlProps(row.tree, component, row.id);
-  const onValueChange = control.onValueChange as (value: PatchValue) => void;
-  onValueChange(raw);
+  const onValueChange = control.onValueChange as (value: PatchValue, i?: number) => void;
+  onValueChange(raw, index);
 }
 
 /* ------------------------------------------------------------------ *
@@ -325,11 +325,18 @@ describe("分组与顺序", () => {
       ).toBe(false);
       expect(/\btype\s*===/.test(source), `${name} 出现了按元素种类的相等比较`).toBe(false);
     }
-    // 目录形状：四个源文件（两个数据、两个组件），没有平行实现
+    // 目录形状不点名（CHG-025）：两份数据文件必须在，组件层只要求"有 .tsx"。
+    // 写死"只许两个组件"就是一条新白名单——加第三个组件会逼着改这里，与 panel-spec 的目录口径相左。
     const listing = readdirSync(HERE).filter(
       (name) => /\.(ts|tsx)$/.test(name) && !name.includes(".test."),
     );
-    expect(listing.sort()).toEqual([...COMPONENT_NAMES, ...DATA_NAMES].sort());
+    for (const name of DATA_NAMES) {
+      expect(listing, `数据层少了 ${name}`).toContain(name);
+    }
+    expect(
+      listing.filter((name) => name.endsWith(".tsx")).length,
+      "组件层一个 .tsx 都没有",
+    ).toBeGreaterThan(0);
   });
 });
 
@@ -533,16 +540,19 @@ describe("回写", () => {
     edit(locked, true, Switch);
     expect(locked.spy.calls).toEqual([["locked", true]]);
 
-    // Select 候选值在 spec 里是数字，回写要还原成 number，不能留字符串
+    // Select 候选值在 spec 里是数字：原语带回下标，按下标反查还原成 number（600 在下标 2）
     const weight = oneRow(TEXT, "text", "style.fontWeight");
-    edit(weight, "600", Select);
+    edit(weight, "600", Select, 2);
     expect(weight.spy.calls).toEqual([["style.fontWeight", 600]]);
-    // 串值候选原样是串
+    // 串值候选按下标取仍是串（center 在下标 1）
     const align = oneRow(TEXT, "text", "style.align");
-    edit(align, "center", Select);
+    edit(align, "center", Select, 1);
     expect(align.spy.calls).toEqual([["style.align", "center"]]);
-    // 候选外的值不静默丢，原样交给宿主
-    expect(patchValue(panelField("text", "style.align"), "sideways")).toBe("sideways");
+    // 下标越界（占位项 / 脏事件）不回写：不静默丢，也不凭空造值
+    const ghost = oneRow(TEXT, "text", "style.align");
+    edit(ghost, "sideways", Select, 99);
+    expect(ghost.spy.calls).toEqual([]);
+    expect(selectPatchValue(panelField("text", "style.align"), 99)).toBeUndefined();
 
     // Inspector 侧的接线：每行都拿到宿主那个 onPatch，中途没换一个
     const host = patchSpy();
@@ -555,6 +565,58 @@ describe("回写", () => {
     }
     expect(rows.map((props) => (props.field as PanelField).key)[5]).toBe("text");
   });
+
+  it("select 按下标反查：选 500 回写 number，候选串化撞车时按位置取对的那个", () => {
+    // fontWeight 候选 [400,500,600,700]：500 在下标 1，事件带回的就是这个下标
+    const weight = oneRow(TEXT, "text", "style.fontWeight");
+    edit(weight, "500", Select, 1);
+    expect(weight.spy.calls).toEqual([["style.fontWeight", 500]]);
+    // 只看串值判不出类型（"500"），靠下标才能还原成 number——这正是本条要钉的
+    expect(typeof weight.spy.calls[0]?.[1]).toBe("number");
+
+    // 合成 spec：两条候选 String() 后都是 "400"，只有下标能把它们分开
+    const colliding: PanelField = {
+      key: "style.fontWeight",
+      label: "字重",
+      control: "select",
+      options: [
+        { label: "数字四百", value: 400 },
+        { label: "串四百", value: "400" },
+      ],
+    };
+    const spy = patchSpy();
+    const tree = FieldRow({
+      elementId: TEXT.id,
+      field: colliding,
+      element: TEXT,
+      onPatch: spy.onPatch,
+    });
+    const change = controlProps(tree, Select, `${TEXT.id}:style.fontWeight`).onValueChange as (
+      value: PatchValue,
+      index: number,
+    ) => void;
+    // 选第二条（串 "400"，下标 1）：必须回写字符串，不能退成数字 400
+    change("400", 1);
+    expect(spy.calls).toEqual([["style.fontWeight", "400"]]);
+    expect(typeof spy.calls[0]?.[1]).toBe("string");
+    // 选第一条（数字 400，下标 0）：对称地回写 number
+    change("400", 0);
+    expect(spy.calls[1]).toEqual(["style.fontWeight", 400]);
+
+    // 显示侧：现值不在候选里时受控 value 显示为空（TEXT.fontWeight=400 与只有串 "400" 的候选严格不等）
+    const onlyString: PanelField = {
+      key: "style.fontWeight",
+      label: "字重",
+      control: "select",
+      options: [{ label: "串四百", value: "400" }],
+    };
+    const shown = controlProps(
+      FieldRow({ elementId: TEXT.id, field: onlyString, element: TEXT, onPatch: () => undefined }),
+      Select,
+      `${TEXT.id}:style.fontWeight`,
+    );
+    expect(shown.value).toBe("");
+  });
 });
 
 describe("受控", () => {
@@ -564,8 +626,12 @@ describe("受控", () => {
     const after = createElement("text", { text: "第二版", opacity: 0.25 }, { id: "el-same" });
     const m1 = unstyle(markupOf(before, "text"));
     const m2 = unstyle(markupOf(after, "text"));
-    expect(m1).toContain('<textarea data-role="ui-textarea" class="ui-textarea" id="el-same:text">第一版</textarea>');
-    expect(m2).toContain('<textarea data-role="ui-textarea" class="ui-textarea" id="el-same:text">第二版</textarea>');
+    expect(m1).toContain(
+      '<textarea data-role="ui-textarea" class="ui-textarea" id="el-same:text" maxLength="5000">第一版</textarea>',
+    );
+    expect(m2).toContain(
+      '<textarea data-role="ui-textarea" class="ui-textarea" id="el-same:text" maxLength="5000">第二版</textarea>',
+    );
     expect(m1).not.toBe(m2);
     expect(m1).toContain('id="el-same:opacity" min="0" max="1" step="0.01" aria-label="拖动调整" value="0.5"');
     expect(m2).toContain('id="el-same:opacity" min="0" max="1" step="0.01" aria-label="拖动调整" value="0.25"');

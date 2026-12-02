@@ -250,34 +250,35 @@ function groupIdsOfFields(
 }
 
 describe("inspector 目录的边界", () => {
-  it("数据层零 React；组件层只有两个 tsx；全目录不按元素种类分支", () => {
+  it("数据层零 React；目录里有组件；全目录不按元素种类分支", () => {
     const here = new URL("./", import.meta.url);
     const files = readdirSync(here);
-    // X08 原本这条是“目录里零 .tsx”。T20 落地后必须改口径而不是改宽：
-    // 纯数据仍只限 panel-spec.ts 与 value.ts，React 只允许出现在两个组件文件里。
-    const components = files
-      .filter((name) => name.endsWith(".tsx") && !name.includes(".test."))
+    // 口径按目录不按文件名（CHG-025）：不枚举"只许哪几个 .tsx"，
+    // 否则加一个组件就红、然后有人改白名单——白名单迟早变成常驻维护项。
+    const sources = files
+      .filter((name) => /\.(ts|tsx)$/.test(name) && !name.includes(".test."))
       .sort();
-    expect(components).toEqual(["FieldRow.tsx", "Inspector.tsx"]);
+    // ② 组件层只断言"目录里确有 .tsx"，不点名具体文件
+    const components = sources.filter((name) => name.endsWith(".tsx"));
+    expect(components.length, "inspector/ 目录里一个组件（.tsx）都没有").toBeGreaterThan(0);
 
-    const dataSources = ["panel-spec.ts", "value.ts"].map((name) =>
-      fileURLToPath(new URL(name, here)),
-    );
-    for (const file of dataSources) {
-      const source = readFileSync(file, "utf8");
-      // 逐文件报出文件名，否则失败信息只说 "expected false to be true"，看不出是哪份文件越界
+    // ① 数据层（纯函数那一半）不许 import React：点名是因为它们按定义就是无 UI 的那两个文件
+    for (const name of ["panel-spec.ts", "value.ts"]) {
+      const source = readFileSync(fileURLToPath(new URL(name, here)), "utf8");
       expect(
         /from "(react|react-dom)"/.test(source),
-        `${file} 里 import 了 React：inspector 的数据层必须能在 Node 里跑`,
+        `${name} 里 import 了 React：inspector 的数据层必须能在 Node 里跑`,
       ).toBe(false);
     }
 
-    for (const file of [...dataSources, ...components.map((name) => fileURLToPath(new URL(name, here)))]) {
-      const source = readFileSync(file, "utf8");
+    // ③ 目录里每一份非测试源都不得按元素种类分支（新加的组件自动被罩进来）
+    expect(sources.length, "inspector/ 一个源文件都没扫到，本条是空转").toBeGreaterThan(0);
+    for (const name of sources) {
+      const source = readFileSync(fileURLToPath(new URL(name, here)), "utf8");
       // 按元素种类分支 = 面板硬编码，X08 明令禁止（验收 6：grep 不到类型的相等比较）
       expect(
         /\btype\s*===/.test(source),
-        `${file} 里出现按元素种类的相等比较：面板字段只能由 spec 生成`,
+        `${name} 里出现按元素种类的相等比较：面板字段只能由 spec 生成`,
       ).toBe(false);
     }
   });

@@ -122,8 +122,9 @@ export function boolValue(field: PanelField, element: Element): boolean {
 
 /**
  * 下拉候选。`FieldOption.value` 允许 `string | number`（`style.fontWeight` 就是数字），
- * 而 `Select` 的原生 `<option value>` 只能是串，所以在这里 `String()` 一次；
- * 回写时再按原类型还原，见 `patchValue`。
+ * 而 `Select` 的原生 `<option value>` 只能是串，所以在这里 `String()` 一次。
+ * 串化会把 `400` 与 `"400"` 折成同一个值，所以回写**不能靠这个串反查**——
+ * 候选顺序与 `field.options` 一一对应，按下标取原值即可，见 `selectPatchValue`。
  */
 export function selectOptions(
   field: PanelField,
@@ -132,10 +133,19 @@ export function selectOptions(
   return options.map((option) => ({ value: String(option.value), label: option.label }));
 }
 
-/** 下拉当前值：与 `selectOptions` 同一套串化口径，两边对不上就会显示成没选中。 */
+/**
+ * 下拉当前值（受控显示）。
+ *
+ * 按**严格相等**在候选里找当前值命中哪一条（`400` 与 `"400"` 在此可分），命中就返回
+ * 它的串化形式；找不到（未设置、脏数据、候选外）返回 `""`——即"显示为空"，
+ * 不去假装选中第一条。本层只算显示，不写回、也不因不匹配而回调（CHG-025）。
+ */
 export function selectValue(field: PanelField, element: Element): string {
   const raw = getFieldValue(element, field.key);
-  return typeof raw === "string" || typeof raw === "number" ? String(raw) : "";
+  if (typeof raw !== "string" && typeof raw !== "number") return "";
+  const options: readonly FieldOption[] = field.options ?? [];
+  const hit = options.some((option) => option.value === raw);
+  return hit ? String(raw) : "";
 }
 
 /** 数值控件的边界透传；没有就不传，交给原语自己的缺省。 */
@@ -149,19 +159,14 @@ export function numberBounds(field: PanelField): {
 }
 
 /**
- * 原语给回来的值 → 该转给宿主的值。
+ * 按下标反查候选的**原始值**（select 回写专用）。
  *
- * 只有 `select` 需要动手：候选值在 spec 里可能是数字（`fontWeight: 400`），
- * 原生下拉只会回一个串，这里按 `String(option.value)` 找回原选项，把**原始类型**交出去。
- * 找不中就原样返回——`Select` 不会凭空造出候选外的值，真到了那一步说明上游数据有问题，
- * 本层不替宿主夹、也不静默丢字段。
- *
- * 其余控件一律原样透传：`NumberInput` 的空输入是 `null`，那也照传，
- * "清空该写 0 还是删字段"是宿主命令层的选择，不是面板的。
+ * `Select` 原语的 `onValueChange` 会带上下标（生产环境由 `data-field-i` / `selectedIndex`
+ * 得出），这里用它直接取 `field.options[index].value`，从而保住 `number` / `string` 原类型——
+ * 不靠 `String(option.value)` 比对（`400` 与 `"400"` 串化后相同，会静默取到第一条）。
+ * 下标越界（占位项、脏事件）返回 `undefined`，调用方据此**不回写**，交给宿主判断。
  */
-export function patchValue(field: PanelField, raw: PatchValue): PatchValue {
-  if (field.control !== "select") return raw;
+export function selectPatchValue(field: PanelField, index: number): FieldOption["value"] | undefined {
   const options: readonly FieldOption[] = field.options ?? [];
-  const match = options.find((option) => String(option.value) === raw);
-  return match?.value ?? raw;
+  return options[index]?.value;
 }
