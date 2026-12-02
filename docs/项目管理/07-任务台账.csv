@@ -1,15 +1,15 @@
 ﻿id,batch,wave,task,role,package,depends_on,handoff,accept_cmd,status,accept_result,owner,blocked_reason,updated_at,note
-T01,W0-A,W0,文档模型 v2 全量 Zod schema 与迁移骨架,R1,schema,—,`doc.ts` 全类型 + SCHEMA_VERSION,单测绿，可解析三场景 fixture,backlog,未验证,,,,
-T02,W0-A,W0,engine 公开签名冻结（只签名不实现）,R1,engine,—,Clock / Frame / resolve 签名,`tsc --noEmit`,backlog,未验证,,,,
+T01,W0-A,W0,文档模型 v2 全量 Zod schema 与迁移骨架,R1,schema,—,`doc.ts` 全类型 + SCHEMA_VERSION,单测绿，可解析三场景 fixture,merged,通过,R1,,2026-12-02,6 用例通过，四件套齐
+T02,W0-A,W0,engine 公开签名冻结（只签名不实现）,R1,engine,—,Clock / Frame / resolve 签名,`tsc --noEmit`,merged,通过,R1,,2026-12-02,静态帧；locateFrame + resolveScene 两级入口；props 为覆盖表
 T03,W0-B,W0,命令表冻结（18 条命令与参数）,R2,editor-core,T02,`commands.ts` 类型定义,`tsc --noEmit`,backlog,未验证,,,,
 T04,W0-B,W0,data 层 12 个函数签名,R5,data,T01,`index.ts` 签名与错误类型,`tsc --noEmit`,backlog,未验证,,,,
 T05,W0-A,W0,组件清单与设计令牌,R4,ui,—,14 原语 + 6 业务组件清单,清单评审通过,backlog,未验证,,,,
 T06,W0-B,W0,建库：表、RLS、索引、存储桶,R5,supabase,T01,migrations + policies,`supabase db reset`,backlog,未验证,,,,
-X01,W0-A,W0,新建 element-spec 与 renderer 两包骨架 + 3 条 depcruise 规则,R1,根配置,—,两包可 build、可被 exports 解析,`pnpm build && pnpm check:exports && pnpm lint:pkg`,backlog,未验证,,,,新
-X02,W0-B,W0,元素规格类型 + 注册表协议 + schema 导出 AnimatableProperty,R1,element-spec,T01、X01,types.ts / defineElementSpec / registerElementSpec,单测绿；故意写错 animatable 时 tsc 报错,backlog,未验证,,,,新
-X03,W0-X,W0-X,四种元素（text/image/video/shape）完整 spec,R3,element-spec,X02,4 份 spec + 注册,createElement() 后四种均通过 schema 校验,backlog,未验证,,,,新
-X04,W0-X,W0-X,注册表聚合 / createElement 工厂 / 字段路径读写,R3,element-spec,X03,registry + factory + get/setFieldValue,嵌套路径写回后结构共享，未改分支引用不变,backlog,未验证,,,,新
-X05,W0-X,W0-X,renderer 基座：帧容器 / 0-1→像素 / zIndex / 裁剪,R3,renderer,X01、X02,SceneRenderer 骨架 + toPixelRect,三档画布尺寸下坐标落点误差 < 0.5px,backlog,未验证,,,,新
+X01,W0-A,W0,新建 element-spec 与 renderer 两包骨架 + 3 条 depcruise 规则,R1,根配置,—,两包可 build、可被 exports 解析,`pnpm build && pnpm check:exports && pnpm lint:pkg`,merged,部分通过,R1,,2026-12-02,depcruise 规则延至 B3 前
+X02,W0-B,W0,元素规格类型 + 注册表协议 + schema 导出 AnimatableProperty,R1,element-spec,T01、X01,types.ts / defineElementSpec / registerElementSpec,单测绿；故意写错 animatable 时 tsc 报错,merged,通过,R1,,2026-12-02,3 用例；建议补 registry reset API
+X03,W0-X,W0-X,四种元素（text/image/video/shape）完整 spec,R3,element-spec,X02,4 份 spec + 注册,createElement() 后四种均通过 schema 校验,merged,通过,R3,,2026-12-02,四元素 text/image/video/shape；group 非元素类型（CHG-012）
+X04,W0-X,W0-X,注册表聚合 / createElement 工厂 / 字段路径读写,R3,element-spec,X03,registry + factory + get/setFieldValue,嵌套路径写回后结构共享，未改分支引用不变,merged,通过,R3,,2026-12-02,结构共享；合法key=fields；id 可注入
+X05,W0-X,W0-X,renderer 基座：帧容器 / 0-1→像素 / zIndex / 裁剪,R3,renderer,X01、X02,SceneRenderer 骨架 + toPixelRect,三档画布尺寸下坐标落点误差 < 0.5px,merged,通过,R3,,2026-12-02,toPixelRect；external 子路径已修；zIndex 靠 DOM 顺序
 X06,W0-X,W0-X,四种元素渲染器 + 注册表 + 未知类型兜底,R3,renderer,X03、X05,4 个 renderer + fallback,四类型快照通过；注入 unknown 不崩溃,backlog,未验证,,,,新
 X07,W0-X,W0-X,只读宿主 SceneRenderer + renderToCanvas 离屏入口,R3,renderer,X06,宿主组件 + 导出入口,同文档同 t，编辑器画布与 export 模式逐像素差异 < 0.5%,backlog,未验证,,,,新
 X09,W0-X,W0-X,一致性门禁 G1 字段覆盖 / G2 路径合法 / G3 枚举与动画合法,R1,element-spec,X03,check:spec 脚本 + EXCLUDED_FIELDS 白名单,故意删一条 spec 字段，CI 变红,backlog,未验证,,,,新
