@@ -5,8 +5,9 @@
  * 为什么走动态 import 而不是 grep 文本：minify 后 `defineElementSpec({...})`
  * 的写法会漂（属性名压缩、常量内联、变量改名），文本断言只会给出假绿/假红。
  *
- * 前置：先 `pnpm build`。turbo 的 `test` 只依赖上游包的 `^build`，
- * 不含本包自己的 build，所以产物缺失时必须显式报错而不是静默跳过——
+ * 前置：`pnpm build`。CHG-018 已给 `@repo/element-spec#test` 加了 `build` 前置，
+ * 所以走 turbo 的 `pnpm test` 会先把产物建出来；但绕过 turbo 直接 `vitest run`
+ * 时这层保证就没了，所以产物缺失仍然显式报错而不是静默跳过——
  * 静默跳过等于这条回归从此不再运行。
  */
 import { existsSync } from "node:fs";

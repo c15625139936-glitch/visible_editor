@@ -20,6 +20,13 @@
       ],
       "outputs": []
     },
+    "@repo/element-spec#test": {
+      "dependsOn": [
+        "build",
+        "^build"
+      ],
+      "outputs": []
+    },
     "dev": {
       "cache": false,
       "persistent": true

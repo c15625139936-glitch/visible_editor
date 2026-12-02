@@ -6,13 +6,18 @@
  *    所以 `pnpm build` 的产物里没有这些代码，编辑器首包不为它付体积（X12 口径）。
  *    入口是根脚本 `pnpm check:spec` → `vitest run src/consistency.test.ts`。
  * 2. **不 import "zod"。**本包只允许把 `@repo/schema` 当运行时依赖（同 factory.ts
- *    头部的说明），因此这里对 schema 做**结构探测**（shape / options / unwrap /
- *    safeParse 都是 zod 的公开成员），用 unknown + 类型守卫收窄，不引入 instanceof。
+ *    头部的说明），因此这里对 schema 做**结构探测**：`def.type` / `shape` /
+ *    `options` / `unwrap` / `safeParse` 都是 zod 实例上的公开成员，用 unknown +
+ *    类型守卫收窄，不引入 instanceof。门禁自己 import zod 会造出第二个实例，
+ *    `instanceof` 与 `unwrap()` 行为都会随版本漂（CHG-018）。
  *
- * 三条门禁：
- * - G1 字段双向覆盖：schema 成员的可设根字段 ⇄ spec.fields 的根字段，两个方向都查；
+ * 三条门禁（编号与 02 第 11 节一一对应，CHG-018）：
+ * - G1 字段双向覆盖（**叶子级**）：把成员的 `.shape` 递归展开到底得到完整点分路径，
+ *   与 spec.fields 的 key 做双向相等；根段落在 NON_PANEL_FIELDS 的整段不参与。
+ *   展开中遇到数组 / `z.record` / 混合 union 等定不下叶子集合的形状**直接抛错**
+ *   （fail-closed，CHG-018）——跳过会让门禁随 schema 演进静默变弱。
  *   并附带四元素齐全、createDefault 过 schema、nestable 恒 false（CHG-012）。
- * - G2 枚举选项完整：schema 该位置是有穷值集合（z.enum 或字面量 union）时，
+ * - G2 枚举值域完整：schema 该路径是有穷值集合（`z.enum` 或字面量 `z.union`）时，
  *   spec 的 options 必须与它完全相等；schema 不是有穷集合却给了 options 也报。
  * - G3 animatable 合法：必须是 AnimatableProperty 成员，且 `scale` 不得分配给任何
  *   field（CHG-007：scale 由 engine 派生）。
@@ -165,10 +170,107 @@ function drill(member: SchemaNode, path: string): SchemaNode | undefined {
   return current;
 }
 
-/** 字段路径的根段：`transform.x` → `transform`，`text` → `text` */
-function rootOf(key: string): string {
-  const dot = key.indexOf(".");
-  return dot === -1 ? key : key.slice(0, dot);
+/**
+ * 剥包装后判断节点的形状类别。`def` 是 zod v4 挂在每个 schema 实例上的公开属性，
+ * `def.type` 就是类别判别键（实测：strictObject→"object"、url→"string"、
+ * record→"record"、混合 union→"union"）。读不到 `def.type` 时退回结构标记兜底，
+ * 两条路都认不出返回 undefined，由 `collectLeafPaths` fail-closed 抛错。
+ */
+function schemaKind(node: SchemaNode): string | undefined {
+  const inner = unwrapSchema(node);
+  if (!isRecord(inner)) return undefined;
+  const def = inner["def"];
+  if (isRecord(def) && typeof def["type"] === "string") return def["type"];
+  if (isRecord(inner["shape"])) return "object";
+  if (inner["element"] !== undefined) return "array";
+  if (inner["keyType"] !== undefined || inner["valueType"] !== undefined) return "record";
+  if (Array.isArray(inner["options"])) return "union";
+  return undefined;
+}
+
+/**
+ * 定不下叶子集合的形状（CHG-018 fail-closed）：一律抛错，不许静默跳过。
+ * 今天跳过一个数组，明天就没人知道面板少了一整块字段。
+ */
+const NON_EXPANDABLE_KINDS: readonly string[] = [
+  "array",
+  "record",
+  "tuple",
+  "set",
+  "map",
+  "promise",
+  "intersection",
+  "unknown",
+  "any",
+  "function",
+];
+
+/** 环形引用护栏：真出现自引用时抛错，而不是把栈打爆 */
+const MAX_LEAF_DEPTH = 12;
+
+/** schema 形状超出门禁可比对的范围；抛出而不是降级成 violation */
+class NonExpandableShapeError extends Error {}
+
+/**
+ * 把一个 schema 成员展开成叶子点分路径——G1 的 schema 侧（CHG-018）。
+ *
+ * - 减项只作用在**根段**：`timing` / `id` / `name` 等整段不进比对，
+ *   而 `transform` 这类面板声明了的系统字段照常下钻到 `transform.x`
+ * - 层数不预设：`style` 下还挂对象就继续钻；`stroke` 这种可选嵌套对象剥包装后一样展开
+ * - 枚举 / 字面量 / 字面量 union 算叶子（值域有限，G2 再去查 options 对齐）
+ *
+ * 导出只为让门禁用例能直接喂假形状验 fail-closed；不从 index.ts re-export。
+ */
+export function collectLeafPaths(element: string, member: SchemaNode): string[] {
+  const rootShape = shapeOf(member);
+  if (rootShape === undefined) {
+    throw new NonExpandableShapeError(
+      locate(element, undefined, "取不到 shape，G1 无法展开叶子路径（fail-closed / CHG-018）"),
+    );
+  }
+
+  const leaves: string[] = [];
+  const walk = (node: SchemaNode, path: string, depth: number): void => {
+    if (depth > MAX_LEAF_DEPTH) {
+      throw new NonExpandableShapeError(
+        locate(element, path, `展开深度超过 ${MAX_LEAF_DEPTH} 层，疑似环形引用（fail-closed / CHG-018）`),
+      );
+    }
+    const kind = schemaKind(node);
+    if (kind === undefined) {
+      throw new NonExpandableShapeError(
+        locate(element, path, "认不出 schema 形状类别，不敢当叶子放过（fail-closed / CHG-018）"),
+      );
+    }
+    if (kind === "object") {
+      const shape = shapeOf(node);
+      const keys = shape === undefined ? [] : Object.keys(shape);
+      if (keys.length === 0) {
+        throw new NonExpandableShapeError(
+          locate(element, path, "空 object 没有叶子，G1 无法比对（fail-closed / CHG-018）"),
+        );
+      }
+      for (const key of keys) walk(shape?.[key], `${path}.${key}`, depth + 1);
+      return;
+    }
+    if (NON_EXPANDABLE_KINDS.includes(kind)) {
+      throw new NonExpandableShapeError(
+        locate(element, path, `形状 "${kind}" 定不下叶子集合，G1 拒绝比对（fail-closed / CHG-018）`),
+      );
+    }
+    if (kind === "union" && finiteValuesOf(node) === undefined) {
+      throw new NonExpandableShapeError(
+        locate(element, path, "混合 union 值域不定，G1 拒绝比对（fail-closed / CHG-018）"),
+      );
+    }
+    leaves.push(path);
+  };
+
+  for (const key of Object.keys(rootShape)) {
+    if (NON_PANEL_FIELDS.includes(key)) continue;
+    walk(rootShape[key], key, 1);
+  }
+  return leaves.sort();
 }
 
 function unionMembers(): ReadonlyMap<string, SchemaNode> {
@@ -190,47 +292,42 @@ function locate(element: string | undefined, field: string | undefined, message:
   return `${target ?? "全局"}：${message}`;
 }
 
-function missingInSpec(element: string, root: string): ConsistencyViolation {
+/** 方向写进 detail：使用者关心的是"哪个元素的哪条路径对不上"，不是方向本身（CHG-018） */
+function missingInSpec(element: string, path: string): ConsistencyViolation {
   return {
     code: "G1",
     element,
-    field: root,
-    detail: locate(element, root, "schema 有这个字段但 spec.fields 未覆盖（G1：spec 少）"),
+    field: path,
+    detail: locate(element, path, "schema 有这个叶子字段但 spec.fields 未覆盖（G1：spec 少）"),
   };
 }
 
-function missingInSchema(element: string, root: string, key: string): ConsistencyViolation {
+function missingInSchema(element: string, key: string): ConsistencyViolation {
   return {
     code: "G1",
     element,
     field: key,
-    detail: locate(element, key, `spec.fields 声明了根字段 ${root}，schema 里没有对应键（G1：spec 多）`),
+    detail: locate(element, key, "spec.fields 有这个 key，schema 里没有对应叶子路径（G1：spec 多）"),
   };
 }
 
-/** G1 主体：根字段双向覆盖 */
+/**
+ * G1 主体：叶子路径双向覆盖。
+ *
+ * 两侧都是完整点分路径，不再取根段——根段比对只能证明"这个子对象存在过"，
+ * 证明不了"每个能改的字段都被声明"，`style.fontFamily` 就是这么漏网的（CHG-018）。
+ * 注：schema 侧已在根段减掉 NON_PANEL_FIELDS，所以 spec 写 `timing.start`
+ * 会被当成"spec 多"报出来——时间轴管的字段不该出现在面板里，这是故意不对齐。
+ */
 function checkFieldCoverage(spec: ElementSpec, member: SchemaNode, out: ConsistencyViolation[]): void {
-  const shape = shapeOf(member);
-  if (shape === undefined) {
-    out.push({
-      code: "G1",
-      element: spec.type,
-      detail: locate(spec.type, undefined, "schema 成员取不到 shape，无法比对字段"),
-    });
-    return;
-  }
+  const leafSet = new Set(collectLeafPaths(spec.type, member));
+  const specKeys = new Set(spec.fields.map((field) => field.key));
 
-  const schemaRoots = new Set(
-    Object.keys(shape).filter((key) => !NON_PANEL_FIELDS.includes(key)),
-  );
-  const specRoots = new Set(spec.fields.map((field) => rootOf(field.key)));
-
-  for (const root of schemaRoots) {
-    if (!specRoots.has(root)) out.push(missingInSpec(spec.type, root));
+  for (const path of [...leafSet].sort()) {
+    if (!specKeys.has(path)) out.push(missingInSpec(spec.type, path));
   }
-  for (const field of spec.fields) {
-    const root = rootOf(field.key);
-    if (!schemaRoots.has(root)) out.push(missingInSchema(spec.type, root, field.key));
+  for (const key of [...specKeys].sort()) {
+    if (!leafSet.has(key)) out.push(missingInSchema(spec.type, key));
   }
 }
 
@@ -351,7 +448,11 @@ function checkAnimatable(spec: ElementSpec, field: FieldSpec, out: ConsistencyVi
 }
 
 /**
- * 跑一遍三条门禁。纯读，不改注册表、不抛错——有问题就体现在 violations 里。
+ * 跑一遍三条门禁。纯读，不改注册表；违规进 violations。
+ *
+ * **会抛错的一种情形**：某个成员的形状展不开（数组 / `z.record` / 混合 union /
+ * 空 object / 认不出类别）。那种情况下 violations 列表本身就不可信，
+ * 降级成一条 violation 等于把"查不动"伪装成"查过了"（CHG-018 fail-closed）。
  */
 export function checkConsistency(): ConsistencyReport {
   const violations: ConsistencyViolation[] = [];

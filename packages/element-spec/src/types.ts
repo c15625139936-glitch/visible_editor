@@ -6,8 +6,11 @@
  * 关键帧命令由 animatable 判定能否打点。schema 不认识这些语义，
  * renderer / editor-ui 不得再抄一份份字段定义（否则会出现第二套真相源）。
  *
- * 硬约束（02 第 3 节 C1/C2/C6）：
- * - 零 React / 零 DOM / 零 zod；只允许 `import type` from @repo/schema
+ * 硬约束（02 第 3 节 C1/C2/C6，import 口径见 CHG-018）：
+ * - 零 React / 零 DOM。允许 **value-import `@repo/schema`**（`Element.safeParse`、
+ *   `AnimatableProperty.options`、shape 探测都要拿运行时的 schema 实例，`import type` 不够），
+ *   但**禁止 import zod 本身**：`@repo/schema` 是唯一 zod 门面，两处各自 import 会造出
+ *   双实例 / 双版本，`instanceof` 判定失效、`unwrap()` 行为随版本漂移。
  * - animatable 只能取 schema 已登记的枚举，禁止在此重复字面量
  */
 import type { AnimatableProperty, Element } from "@repo/schema";
