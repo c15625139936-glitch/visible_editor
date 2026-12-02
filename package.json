@@ -22,6 +22,7 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "catalog:",
     "@microsoft/api-extractor": "catalog:",
+    "@types/node": "^26.6.11",
     "prettier": "catalog:",
     "publint": "catalog:",
     "turbo": "catalog:",
