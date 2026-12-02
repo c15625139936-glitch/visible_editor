@@ -39,6 +39,7 @@ T27,W3,W3,关键帧命令与插值选择,R2,editor-core,T26、X02,关键帧增�
 T28,W3,W3,三层轨道渲染与虚拟化,R3,editor-ui,T12、X02,Timeline 组件,1000 条块滚动 60fps,backlog,未验证,,,,
 T29,W3,W3,条块拖拽 / 分割 / 吸附视图,R3,editor-ui,T28,交互层与吸附参考线,拖拽 200 次无错位,backlog,未验证,,,,
 T30,W3,W3,编辑器五区组装,R6,apps/editor,T18、T20,EditorProvider + 五区组件,pnpm build && pnpm test --force && pnpm typecheck,merged,通过（4 用例；全仓 128）,R6,,2026-12-03,见 CHG-026 落地补记；拖动靠宿主自批（onTransformChange 缺结束出口，挂账）；A1 待真机 1440/1280 复核
+T30-fix,W3,W3,画布适配容器（fitScale 初始化 scale）,R6,apps/editor,T30,容器测量 + fitScale,grep -n "scale = 1" apps/editor/src 为 0,backlog,未验证,,,2026-12-03,见 CHG-026 落地补记；T30 的 scale=1 使画布横向被裁约一半
 T31,W3,W3,场景切换与左右栏联动,R6,apps/editor,T30,场景态与选中态同步逻辑,切场景后选中态清空,backlog,未验证,,,,
 T32,W3,W3,导出合成：复用 renderToCanvas（帧序/编码/进度）,R1,engine,X07、T12、T21,compositor + frame encoder,10s 视频导出成功,backlog,未验证,,,,改
 T33,W4,W4,播放页双模式（直挂 SceneRenderer）,R6,apps/player,X07、T32,player 路由 + 模式切换,同一文档两种模式可播,backlog,未验证,,,,改

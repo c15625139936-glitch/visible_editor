@@ -695,6 +695,13 @@ git tag baseline-skeleton
 | `Unknown option: 'if-present'` | `pnpm -r exec` 不支持该参数 | 改成 `pnpm -r --if-present run <script>`，脚本写在每个包里 |
 | `TS5097: import path can only end with '.ts' ...` | tsconfig 没开允许后缀 | `tsconfig.base.json` 加 `"allowImportingTsExtensions": true` |
 | `exactOptionalPropertyTypes` 一片红 | 第三方类型与严格模式冲突 | 只对该包在 tsconfig 里关掉这一条，不要全仓关 |
+| `Found another Vite dev process for this project (PID …)` | Vite 8 的项目级命令锁：同一项目只允许一个 dev 实例。**锁里可能是已死的 PID**——Vite 8 不校验存活 | 先 `pgrep -fl vite` 确认真没有活实例；锁里若是死 PID，加 `--bypass-lock` 是安全的。**两个活实例时不要绕过**：共用 `.vite` 缓存会互相干扰 |
+| 脚本回显成 `$ vite -- --host 127.0.0.1` | pnpm 11 把分隔符 `--` 原样拼进脚本，后面的参数没到 vite | 改用 `pnpm exec vite --host 127.0.0.1`，不做分隔符转发 |
+| `curl http://127.0.0.1:5173` 返回 `000`，但 `lsof` 显示 `[::1]:5173 (LISTEN)` | Vite 的 `host` 解析成 `localhost`，macOS 上只绑 IPv6 | 启动加 `--host 127.0.0.1`；访问用 `127.0.0.1` 而不是 `localhost` |
+| 端口在 LISTEN 却连不上，`curl` 无输出或超时才 `000` | 进程被 SIGTSTP 挂起（`ps` 的 `STAT` 见 `T` / `TN`），socket 还在但不处理连接 | `kill -9` 重启。**挂起期间 HMR 不推进**，期间改过的代码不会进页面 |
+| headless 截图跑完不出文件 | Edge/Chrome GUI 占用默认 profile，第二实例把请求转给已运行实例后静默退出 | 加 `--user-data-dir=/tmp/edge-shot` 用独立 profile；JS 应用再加 `--virtual-time-budget=3000` |
+
+**判断纪律**：上表多数症状的共同点是"沉默"。空输出、无响应、退出码 0 都不构成证据——必须让命令**明确表态**（`grep` 加反证命令、`curl` 加 `-m 3` 与显式地址、`ps` 看 `STAT`、`ls` 看文件是否真在）。
 
 ## 12 附录 A · 后续派活 prompt（可复制）
 
