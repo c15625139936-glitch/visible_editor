@@ -173,6 +173,9 @@ importers:
       '@repo/editor-core':
         specifier: workspace:*
         version: link:../editor-core
+      '@repo/element-spec':
+        specifier: workspace:*
+        version: link:../element-spec
       '@repo/engine':
         specifier: workspace:*
         version: link:../engine
