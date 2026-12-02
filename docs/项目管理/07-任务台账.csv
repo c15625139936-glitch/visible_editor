@@ -27,7 +27,7 @@ T16,W1,W1,几何命令与吸附计算,R2,editor-core,T03,move/resize/rotate/alig
 T17,W1,W1,用例骨架与 E2E 工程,R7,e2e,—,Playwright 配置 + 测试账号脚本,一条冒烟用例跑通,backlog,未验证,,,,
 T18,W2,W2,画布视口：缩放、适配、网格（受控，无手势）,R3,editor-ui,T12,viewport-math.ts + Viewport.tsx,锚点缩放前后画布坐标相等；fitScale contain,merged,通过（7 用例）,R3,,2026-12-02,见 CHG-023
 T19,W2,W2,元素交互层与选中框（渲染委托 SceneRenderer）,R3,editor-ui,X06、T18,ElementLayer + SelectionBox + hit-test,拖拽换算 W/H 分别归一；canvas 目录零自绘,merged,通过（15 用例）,R3,,2026-12-03,见 CHG-023；12-03 补 locked 拦截
-T20,W2,W2,属性面板接入 spec 生成器,R3,editor-ui,X08、T18,Inspector 组件,改属性即时反映到画布,review,通过（8 用例）,R3,,2026-12-03,改；面板零种类分支；画布联动归 T30；X08 的“目录零 .tsx”已改口径
+T20,W2,W2,属性面板接入 spec 生成器,R3,editor-ui,X08、T18,Inspector 组件,改属性即时反映到画布,backlog,未验证,,,,改
 T21,W2,W2,视频元素池与预载,R1,engine,T10、X03、X06,4 路池 + seek 确认,连续切换 8 次无黑帧,backlog,未验证,,,,
 T22,W2,W2,Web Audio 混音与音频条,R1,engine,T10、X03,混音图 + 淡入淡出,双轨同播无爆音,backlog,未验证,,,,
 T23,W2,W2,类型化查询层（项目/文档/素材）,R5,data,T04,12 个函数实现,集成测试绿,backlog,未验证,,,,
