@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="use-iframe" content="true">
+<meta name="html-box-height-mode" content="auto">
+<meta name="description" content="编辑器界面五区布局线框：顶栏、左栏场景与素材、中央锁定比例的画布、右栏属性与动画、底部可折叠时间轴">
+<title>编辑器五区布局</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #FFFFFF; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    color: #1F2329; -webkit-font-smoothing: antialiased; padding: 4px 0 0;
+  }
+  .wrap { width: 100%; max-width: 100%; padding: 0 2px; }
+  .cap { font-size: 16px; font-weight: 600; margin-bottom: 10px; }
+  .cap .dim { font-weight: 400; color: #646A73; font-size: 14px; margin-left: 6px; }
+
+  .frame { border: 1px solid #DEE3E8; border-radius: 6px; overflow: hidden; background: #FFFFFF; }
+  .topbar {
+    height: 46px; background: #F7F8FA; border-bottom: 1px solid #DEE3E8;
+    display: flex; align-items: center; justify-content: space-between; padding: 0 14px;
+  }
+  .topbar .l { font-size: 15px; font-weight: 600; }
+  .topbar .l em { font-style: normal; font-weight: 400; color: #646A73; font-size: 14px; margin-left: 10px; }
+  .topbar .r { display: flex; gap: 8px; }
+  .btn {
+    font-size: 14px; color: #1F2329; background: #FFFFFF; border: 1px solid #DEE3E8;
+    border-radius: 4px; padding: 5px 12px;
+  }
+  .btn.primary { background: #2F6B7F; color: #FFFFFF; border-color: #2F6B7F; }
+
+  .body { display: flex; height: 300px; }
+  .col { border-right: 1px solid #DEE3E8; padding: 12px; }
+  .col:last-child { border-right: 0; }
+  .c-left { width: 19%; background: #FBFCFD; }
+  .c-mid { width: 60%; background: #FFFFFF; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .c-right { width: 21%; background: #FBFCFD; }
+
+  .sect { font-size: 14px; font-weight: 600; color: #1F2329; margin: 0 0 8px; }
+  .hint { font-size: 14px; color: #646A73; line-height: 1.6; margin: 0; }
+  .thumb {
+    height: 52px; border: 1px solid #DEE3E8; border-radius: 4px; margin-bottom: 8px;
+    background: #FFFFFF; display: flex; align-items: center; padding: 0 10px;
+    font-size: 14px; color: #646A73;
+  }
+  .thumb.on { border-color: #2F6B7F; background: #E8F0F2; color: #1F2329; font-weight: 600; }
+
+  .canvas {
+    width: 82%; aspect-ratio: 16 / 9; border: 1px dashed #2F6B7F; background: #FCFDFD;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 15px; color: #646A73; text-align: center; line-height: 1.7;
+  }
+  .zoom { margin-top: 10px; font-size: 14px; color: #646A73; }
+
+  .field { border-bottom: 1px solid #DEE3E8; padding: 7px 0; font-size: 14px; color: #646A73; }
+  .field b { color: #1F2329; font-weight: 600; }
+
+  .timeline {
+    height: 162px; background: #FAFBFC; border-top: 1px solid #DEE3E8; padding: 12px 14px;
+  }
+  .tlhead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .tlhead .t { font-size: 15px; font-weight: 600; }
+  .tlhead .t em { font-style: normal; font-weight: 400; color: #646A73; font-size: 14px; margin-left: 10px; }
+  .tracks { display: flex; flex-direction: column; gap: 7px; }
+  .tr { height: 22px; display: flex; align-items: center; gap: 10px; }
+  .tr .n { width: 108px; font-size: 14px; color: #646A73; flex: none; }
+  .tr .b { flex: 1; height: 100%; background: #E8F0F2; border: 1px solid #C9DBDF; border-radius: 3px; }
+  .tr .b.g { background: #F2F4F7; border-color: #DEE3E8; }
+
+  .note { margin-top: 12px; font-size: 14px; line-height: 1.65; color: #646A73; }
+  .note b { color: #1F2329; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="cap">编辑区按五个固定区域划分<span class="dim">中央画布恒定居中，时间轴是唯一的横向编排入口</span></p>
+
+  <div class="frame">
+    <div class="topbar">
+      <div class="l">产品发布短片 2026 <em>已保存 · 16:9 · 26.5s</em></div>
+      <div class="r">
+        <button class="btn">撤销</button>
+        <button class="btn">预览</button>
+        <button class="btn primary">发布</button>
+      </div>
+    </div>
+
+    <div class="body">
+      <div class="col c-left">
+        <p class="sect">场景 3</p>
+        <div class="thumb on">S1　8.0s</div>
+        <div class="thumb">S2　12.5s</div>
+        <div class="thumb">S3　6.0s</div>
+        <p class="sect" style="margin-top:14px">素材库</p>
+        <p class="hint">图片 / 视频 / 音频<br>拖入画布或时间轴</p>
+      </div>
+
+      <div class="col c-mid">
+        <div class="canvas">固定画布 1920 × 1080<br><span style="font-size:14px">元素超出边界时，播放与导出按画布裁切</span></div>
+        <p class="zoom">缩放 62%　适应窗口　网格与吸附</p>
+      </div>
+
+      <div class="col c-right">
+        <p class="sect">属性面板</p>
+        <div class="field">位置 <b>X 240 · Y 180</b></div>
+        <div class="field">尺寸 <b>640 × 360</b></div>
+        <div class="field">不透明度 <b>100%</b></div>
+        <div class="field">入场动画 <b>淡入 0.4s</b></div>
+        <div class="field">关键帧 <b>6 个</b></div>
+      </div>
+    </div>
+
+    <div class="timeline">
+      <div class="tlhead">
+        <div class="t">时间轴 <em>可折叠，拖拽上沿改变高度</em></div>
+        <div class="zoom" style="margin:0">1.0s ┃ 吸附开启</div>
+      </div>
+      <div class="tracks">
+        <div class="tr"><span class="n">L1 场景轨</span><span class="b g"></span></div>
+        <div class="tr"><span class="n">L2 图层轨</span><span class="b"></span></div>
+        <div class="tr"><span class="n">L2 动画轨</span><span class="b" style="background:#F2F4F7;border-color:#DEE3E8"></span></div>
+        <div class="tr"><span class="n">L3 全局音频轨</span><span class="b g"></span></div>
+      </div>
+    </div>
+  </div>
+
+  <p class="note">
+    <b>右栏随选中对象切换</b>：选中画布元素显示几何与样式，选中时间轴上的音频条显示音量与裁切，未选中任何对象时显示作品级设置（画布尺寸、总时长、封面）。
+  </p>
+</div>
+</body>
+</html>

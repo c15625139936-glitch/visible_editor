@@ -1,0 +1,60 @@
+﻿id,batch,wave,task,role,package,depends_on,handoff,accept_cmd,status,accept_result,owner,blocked_reason,updated_at,note
+T01,W0-A,W0,文档模型 v2 全量 Zod schema 与迁移骨架,R1,schema,—,`doc.ts` 全类型 + SCHEMA_VERSION,单测绿，可解析三场景 fixture,backlog,未验证,,,,
+T02,W0-A,W0,engine 公开签名冻结（只签名不实现）,R1,engine,—,Clock / Frame / resolve 签名,`tsc --noEmit`,backlog,未验证,,,,
+T03,W0-B,W0,命令表冻结（18 条命令与参数）,R2,editor-core,T02,`commands.ts` 类型定义,`tsc --noEmit`,backlog,未验证,,,,
+T04,W0-B,W0,data 层 12 个函数签名,R5,data,T01,`index.ts` 签名与错误类型,`tsc --noEmit`,backlog,未验证,,,,
+T05,W0-A,W0,组件清单与设计令牌,R4,ui,—,14 原语 + 6 业务组件清单,清单评审通过,backlog,未验证,,,,
+T06,W0-B,W0,建库：表、RLS、索引、存储桶,R5,supabase,T01,migrations + policies,`supabase db reset`,backlog,未验证,,,,
+X01,W0-A,W0,新建 element-spec 与 renderer 两包骨架 + 3 条 depcruise 规则,R1,根配置,—,两包可 build、可被 exports 解析,`pnpm build && pnpm check:exports && pnpm lint:pkg`,backlog,未验证,,,,新
+X02,W0-B,W0,元素规格类型 + 注册表协议 + schema 导出 AnimatableProperty,R1,element-spec,T01、X01,types.ts / defineElementSpec / registerElementSpec,单测绿；故意写错 animatable 时 tsc 报错,backlog,未验证,,,,新
+X03,W0-X,W0-X,四种元素（text/image/video/shape）完整 spec,R3,element-spec,X02,4 份 spec + 注册,createElement() 后四种均通过 schema 校验,backlog,未验证,,,,新
+X04,W0-X,W0-X,注册表聚合 / createElement 工厂 / 字段路径读写,R3,element-spec,X03,registry + factory + get/setFieldValue,嵌套路径写回后结构共享，未改分支引用不变,backlog,未验证,,,,新
+X05,W0-X,W0-X,renderer 基座：帧容器 / 0-1→像素 / zIndex / 裁剪,R3,renderer,X01、X02,SceneRenderer 骨架 + toPixelRect,三档画布尺寸下坐标落点误差 < 0.5px,backlog,未验证,,,,新
+X06,W0-X,W0-X,四种元素渲染器 + 注册表 + 未知类型兜底,R3,renderer,X03、X05,4 个 renderer + fallback,四类型快照通过；注入 unknown 不崩溃,backlog,未验证,,,,新
+X07,W0-X,W0-X,只读宿主 SceneRenderer + renderToCanvas 离屏入口,R3,renderer,X06,宿主组件 + 导出入口,同文档同 t，编辑器画布与 export 模式逐像素差异 < 0.5%,backlog,未验证,,,,新
+X09,W0-X,W0-X,一致性门禁 G1 字段覆盖 / G2 路径合法 / G3 枚举与动画合法,R1,element-spec,X03,check:spec 脚本 + EXCLUDED_FIELDS 白名单,故意删一条 spec 字段，CI 变红,backlog,未验证,,,,新
+T07,W1,W1,设计令牌与主题变量,R4,ui,T05,`tokens.css` 颜色/字号/间距,三套主题切换正常,backlog,未验证,,,,
+T08,W1,W1,八个基础原语封装,R4,ui,T05,Button/Dialog/Popover/Menu/Select/Slider/Switch/Tooltip,每原语一 story，a11y 无 critical,backlog,未验证,,,,
+T09,W1,W1,Storybook 工作区与插件,R4,storybook,T05,`.storybook` 配置 + a11y 插件,`storybook build`,backlog,未验证,,,,
+T10,W1,W1,时钟：audio 与 rAF 双源同步,R1,engine,T02,Clock 实现 + 速率映射,60s 漂移 < 10ms 单测,backlog,未验证,,,,
+T11,W1,W1,五种缓动与插值,R1,engine,T02,`easing.ts`,t=0 / t=1 边界值单测,backlog,未验证,,,,
+T12,W1,W1,resolve 求值：场景定位与元素状态,R1,engine,T02,"`resolveState(doc, t)`",fixture 快照匹配,backlog,未验证,,,,
+T13,W1,W1,标准与压测 fixtures,R1,schema,T01,3 场景文档 + 50 元素文档,schema 解析通过,backlog,未验证,,,,
+T14,W1,W1,文档 store 与撤销栈,R2,editor-core,T03,`createStore` + patch 对,连撤 20 步回到初始态,backlog,未验证,,,,
+T15,W1,W1,选中、层级、编组命令,R2,editor-core,T03,对应命令实现,嵌套编组单测,backlog,未验证,,,,
+T16,W1,W1,几何命令与吸附计算,R2,editor-core,T03,move/resize/rotate/align/snap,吸附阈值单测,backlog,未验证,,,,
+T17,W1,W1,用例骨架与 E2E 工程,R7,e2e,—,Playwright 配置 + 测试账号脚本,一条冒烟用例跑通,backlog,未验证,,,,
+T18,W2,W2,画布视口：缩放、适配、网格,R3,editor-ui,T12,Viewport 组件,10%–400% 缩放不失真,backlog,未验证,,,,
+T19,W2,W2,元素交互层与选中框（渲染委托 SceneRenderer）,R3,editor-ui,X06、T18,ElementLayer + SelectionBox,拖拽后坐标回调正确,backlog,未验证,,,,改
+T20,W2,W2,属性面板接入 spec 生成器,R3,editor-ui,X08、T18,Inspector 组件,改属性即时反映到画布,backlog,未验证,,,,改
+T21,W2,W2,视频元素池与预载,R1,engine,T10、X03、X06,4 路池 + seek 确认,连续切换 8 次无黑帧,backlog,未验证,,,,
+T22,W2,W2,Web Audio 混音与音频条,R1,engine,T10、X03,混音图 + 淡入淡出,双轨同播无爆音,backlog,未验证,,,,
+T23,W2,W2,类型化查询层（项目/文档/素材）,R5,data,T04,12 个函数实现,集成测试绿,backlog,未验证,,,,
+T24,W2,W2,自动保存与本地草稿,R5,data,T23,防抖保存 + 乐观锁,断网重连不丢改动,backlog,未验证,,,,
+T25,W2,W2,RLS 越权矩阵集成测试,R7,e2e,T06,双账号用例集,所有拒绝路径断言通过,backlog,未验证,,,,
+X08,W2,W2,属性面板生成器（按 group / fields / when 渲染）,R3,editor-ui,X04、T08,Inspector 由 spec 驱动,四种元素面板零硬编码；临时加字段即自动出现,backlog,未验证,,,,新
+T26,W3,W3,时间轴编辑命令（trim/split/move/reorder）,R2,editor-core,T14,四条命令实现,命令单测 + 撤销一致,backlog,未验证,,,,
+T27,W3,W3,关键帧命令与插值选择,R2,editor-core,T26、X02,关键帧增删改,删关键帧后回退默认值,backlog,未验证,,,,
+T28,W3,W3,三层轨道渲染与虚拟化,R3,editor-ui,T12、X02,Timeline 组件,1000 条块滚动 60fps,backlog,未验证,,,,
+T29,W3,W3,条块拖拽 / 分割 / 吸附视图,R3,editor-ui,T28,交互层与吸附参考线,拖拽 200 次无错位,backlog,未验证,,,,
+T30,W3,W3,编辑器五区组装,R6,apps/editor,T18、T20,路由 + Provider + 布局,五区联动可画可存,backlog,未验证,,,,
+T31,W3,W3,场景切换与左右栏联动,R6,apps/editor,T30,场景态与选中态同步逻辑,切场景后选中态清空,backlog,未验证,,,,
+T32,W3,W3,导出合成：复用 renderToCanvas（帧序/编码/进度）,R1,engine,X07、T12、T21,compositor + frame encoder,10s 视频导出成功,backlog,未验证,,,,改
+T33,W4,W4,播放页双模式（直挂 SceneRenderer）,R6,apps/player,X07、T32,player 路由 + 模式切换,同一文档两种模式可播,backlog,未验证,,,,改
+T34,W4,W4,播放控件（进度/音量/全屏/倍速）,R4,ui,T33,PlaybackControls,控件与时钟同步,backlog,未验证,,,,
+T35,W4,W4,Storybook 视觉回归接入,R4,storybook,T09、X06,基线截图 + CI 步骤,样式变更产出 diff,backlog,未验证,,,,
+T36,W4,W4,分享令牌与 share-resolve 函数,R5,supabase,T06,Edge Function + 令牌表,匿名用户可读分享文档,backlog,未验证,,,,
+T37,W4,W4,导出任务队列与进度,R5,data,T32,jobs 表 + 实时订阅,失败可重试、进度可见,backlog,未验证,,,,
+T38,W4,W4,素材上传与转码函数,R5,supabase,T06,Storage 策略 + transcode,上传 mp4 自动出缩略图,backlog,未验证,,,,
+T39,W4,W4,E2E 主流程十三条（含同帧一致）,R7,e2e,T30、T33、X07、X10、X12,12 条脚本,全绿且连跑 3 轮稳定,backlog,未验证,,,,改
+T40,W4,W4,帧预算打磨与虚拟化调优,R1,engine,T32、X06,性能报告 + 优化提交,1080p 60 元素 ≥ 50fps,backlog,未验证,,,,
+T41,W5,W5,版本历史与回滚,R5,data,T24,快照表 + 回滚接口,回滚后可继续编辑,backlog,未验证,,,,
+T42,W5,W5,回收站与清理任务,R5,data,T41,软删字段 + 定时清理,30 天规则生效,backlog,未验证,,,,
+T43,W5,W5,内置模板六套,R3,editor-ui,T20、X04,模板 JSON + 预览图,新建即得可用作品,backlog,未验证,,,,
+T44,W5,W5,异常态与空态补齐,R6,apps/editor,T31、X06,空态 / 报错 / 离线提示,断网与超时均有指引,backlog,未验证,,,,
+T45,W5,W5,全量回归与验收记录,R7,e2e,T39、X13,回归报告 + 缺陷清单,阻塞级缺陷为 0,backlog,未验证,,,,
+X10,条件,X,拆除 editor-ui 内元素绘制，保留交互层,R3,editor-ui,X06,净减 ≥200 行 + 视觉快照一致,`git diff --stat` 净减 ≥200 行且画布快照无差异,backlog,未验证,,,,条件
+X11,条件,X,面板硬编码分支替换为 X08 生成器,R3,editor-ui,X08、X10,面板零 type 分支,"`grep -r ""type ==="" packages/editor-ui/src` 为 0",backlog,未验证,,,,条件
+X12,条件,X,播放页切 SceneRenderer 并删除 editor-ui 依赖,R6,apps/player,X07、T33,依赖表无 @repo/editor-ui,首包 gzip 下降 ≥60KB,backlog,未验证,,,,条件
+X13,条件,X,导出从自建绘制切到 renderToCanvas,R1,engine,X07、T32,导出代码净减 + 同帧一致,同帧差异 <0.5%；10s 导出仍成功,backlog,未验证,,,,条件
+X14,条件,X,存量作品/模板按 spec 校验并补默认值,R3,element-spec,X04,迁移脚本 + 校验报告,全量存量文档 parseDoc 通过,backlog,未验证,,,,条件

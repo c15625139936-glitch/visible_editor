@@ -1,0 +1,739 @@
+# 10 · 在 Qoder CN 里从零建到能跑
+
+> 目标：在一个**空目录**里，用 Qoder CN 把 `visual-editor` 建出来，直到 `pnpm dev` 起得来、浏览器返回 200。
+> 本文所有命令都可直接复制粘贴。默认 macOS / Linux bash；Windows 差异见每步末尾。
+
+## 0 先定义"跑通"，否则永远算没跑通
+
+四条全部满足才算跑通，缺一条都不是：
+
+| # | 判据 | 命令 | 期望 |
+| --- | --- | --- | --- |
+| G1 | 全仓构建绿 | `pnpm build` | 每个 packages/* 出 `dist/index.js`、`index.cjs`、`index.d.ts`、`index.d.cts` |
+| G2 | 测试绿 | `pnpm test` | 无用例的包不报错退出 |
+| G3 | 类型绿 | `pnpm typecheck` | 零错误 |
+| G4 | 编辑器起得来 | `curl -s -o /dev/null -w "%{http_code}" http://localhost:5173/` | `200` |
+
+G1–G3 是"包能对外被消费"，G4 是"应用能跑"。**很多人只验 G4，结果 dev 能跑、包是坏的**——因为 Vite dev 走源码，不走 `dist`。
+
+## 1 九步总览
+
+| 步 | 做什么 | 产出 | 大约耗时 | 卡住的信号 |
+| --- | --- | --- | --- | --- |
+| 1 | 装 Node / pnpm / Qoder IDE / Qoder CLI | 四个命令都能出版本号 | 15 分钟 | `command not found` |
+| 2 | 建空仓 + 忽略规则 | 空 git 仓 | 3 分钟 | — |
+| 3 | 写根配置（6 个文件） | pnpm workspace + turbo | 10 分钟 | `ERR_PNPM_NO_MATCHING_VERSION` |
+| 4 | 建 smoke 包，验工具链 | 一个能打包的包 | 15 分钟 | dts / exports 报错 |
+| 5 | 放入骨架与文档 | 8 个包 + docs | 5 分钟 | — |
+| 6 | Qoder 打开项目、索引、规则生效 | agent 能说出包边界 | 10 分钟 | 规则没读到 |
+| 7 | 派 B1（X01/X02） | 两个新包 + 统一动画属性 | 0.5–1 天 | agent 乱改根配置 |
+| 8 | 起 editor 壳 | 5173 返回 200 | 30 分钟 | 端口占用 / React 版本冲突 |
+| 9 | 提交 baseline | 一个 commit + tag | 3 分钟 | — |
+
+**第 4 步是分水岭。**smoke 包跑通之前不要往下走：它验证的是"这套构建形状能不能被 Node 消费"，后面 8 个包只是复制同一个形状。
+
+## 2 Step 1 · 装环境
+
+```bash
+# 2.1 Node 22（已有就跳过；nvm 用户）
+node -v            # 需要 >= 22.0.0
+# 若版本不对：nvm install 22 && nvm use 22
+
+# 2.2 pnpm 11（用 corepack，不要 npm i -g pnpm，避免版本漂移）
+corepack enable
+corepack prepare pnpm@11.7.0 --activate
+pnpm -v            # 期望 11.7.0
+
+# 2.3 Qoder CN CLI
+curl -fsSL https://static.qoder.com.cn/qoder-cli-cn/install.sh | bash
+qodercn --version
+
+# 2.4 git（macOS 自带）
+git --version
+```
+
+Qoder CN IDE 去 <https://qoder.cn/download> 下载（macOS 按芯片选 Apple Silicon / Intel）。装完登录阿里云账号。
+
+Windows 对照：Node 用官方 msi；pnpm `corepack enable` 后在 PowerShell 执行同一句 `corepack prepare pnpm@11.7.0 --activate`；CLI 用 `irm https://static.qoder.com.cn/qoder-cli-cn/install.ps1 | iex`。
+
+## 3 Step 2 · 建空仓
+
+```bash
+mkdir -p ~/Projects/visual-editor && cd ~/Projects/visual-editor
+git init -b main
+
+cat > .npmrc <<'EOF'
+registry=https://registry.npmmirror.com
+strict-peer-dependencies=false
+EOF
+```
+
+`.npmrc` 只为国内拉包快；如果公司有私有 registry，换成自己的地址，不要留着冲突。
+
+`.gitignore` 直接从下面这段拷（比默认模板多了 Supabase、导出产物、draft 目录的处理）：
+
+```bash
+cat > .gitignore <<'EOF'
+# 依赖与包管理
+node_modules/
+.pnpm-store/
+.pnpm-debug.log*
+
+# 构建产物
+dist/
+build/
+out/
+*.tsbuildinfo
+.turbo/
+storybook-static/
+.vite/
+.eslintcache
+.swc/
+
+# 测试
+coverage/
+playwright-report/
+blob-report/
+test-results/
+playwright/.cache/
+
+# 环境变量：只留模板
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# 日志
+*.log
+logs/
+npm-debug.log*
+yarn-debug.log*
+
+# Supabase 本地状态
+supabase/.branches/
+supabase/.temp/
+supabase/.env
+.branches/
+
+# 导出产物与本地素材
+exports/
+.local-assets/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# 中间产物
+draft_*_folder/
+/*.zip
+.tmp/
+tmp/
+EOF
+```
+
+## 4 Step 3 · 写根配置
+
+六个文件，顺序无所谓，内容必须一字不差（这些是踩过坑的版本）。
+
+**4.1 `package.json`**
+
+```bash
+cat > package.json <<'EOF'
+{
+  "name": "visual-editor",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.7.0",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck",
+    "lint:pkg": "pnpm -r --if-present run lint:pkg",
+    "check:exports": "pnpm -r --if-present run check:exports",
+    "storybook": "pnpm --filter @repo/storybook dev"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "catalog:",
+    "@microsoft/api-extractor": "catalog:",
+    "prettier": "catalog:",
+    "publint": "catalog:",
+    "turbo": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plugin-dts": "catalog:",
+    "vitest": "catalog:"
+  }
+}
+EOF
+```
+
+**4.2 `pnpm-workspace.yaml`（版本唯一来源）**
+
+```bash
+cat > pnpm-workspace.yaml <<'EOF'
+packages:
+  - "apps/*"
+  - "packages/*"
+
+catalog:
+  zod: ^4.6.7
+  vite: ^8.4.1
+  vite-plugin-dts: ^5.1.2
+  vitest: ^5.1.2
+  typescript: ^5.9.3
+  turbo: ^2.11.13
+  prettier: ^3.6.2
+  "@microsoft/api-extractor": ^7.52.0
+  publint: ^0.3.25
+  "@arethetypeswrong/cli": ^0.18.5
+  react: ^19.3.1
+  react-dom: ^19.3.1
+  "@types/react": ^19.3.0
+  "@types/react-dom": ^19.3.0
+  "@vitejs/plugin-react": ^5.0.4
+  "@supabase/supabase-js": ^2.57.0
+  jsdom: ^27.0.0
+EOF
+```
+
+`catalog` 是这套工程最省事的一处设计：版本只在这里写一次，包里一律 `catalog:`。改了这里，全仓一起变。
+
+**4.3 `turbo.json`**
+
+```bash
+cat > turbo.json <<'EOF'
+{
+  "$schema": "https://turbo.build/schema.json",
+  "tasks": {
+    "build": { "dependsOn": ["^build"], "outputs": ["dist/**"] },
+    "typecheck": { "dependsOn": ["^build"] },
+    "test": { "dependsOn": ["^build"], "outputs": [] },
+    "dev": { "cache": false, "persistent": true }
+  }
+}
+EOF
+```
+
+`test` 的 `outputs` 必须是 `[]`，别写 `coverage/**`——否则缓存会把覆盖率结果串包。
+
+**4.4 `tsconfig.base.json`**
+
+```bash
+cat > tsconfig.base.json <<'EOF'
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "moduleDetection": "force",
+    "resolveJsonModule": true,
+    "jsx": "react-jsx",
+
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+
+    "noEmit": true
+  },
+  "exclude": ["node_modules", "dist", "**/node_modules"]
+}
+EOF
+```
+
+`allowImportingTsExtensions` 必须开：源码里 `import { greet } from "./index.ts"` 这种带后缀写法在 `noEmit` 下合法，在 `tsc` 默认配置下会报 TS5097——我们就是 `noEmit` 全仓类型检查，所以这条必须显式打开。
+
+**关键：这里没有 `paths`。** 跨包引用一律走包名 + `exports`，paths 会掩盖 exports 写错的问题，等到 CI 或 node16 消费时才炸。
+
+**4.5 `configs/vite.lib.ts`（全仓唯一构建预设）**
+
+```bash
+mkdir -p configs
+cat > configs/vite.lib.ts <<'EOF'
+import { copyFileSync, existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { defineConfig, type Plugin, type UserConfig } from "vite";
+import dts from "vite-plugin-dts";
+
+export interface LibConfigOptions {
+  root: string;
+  entry?: string;
+}
+
+function dualTypeEntries(distDir: string): Plugin {
+  return {
+    name: "repo:dual-types",
+    apply: "build",
+    closeBundle() {
+      const esm = resolve(distDir, "index.d.ts");
+      const cjs = resolve(distDir, "index.d.cts");
+      if (existsSync(esm) && !existsSync(cjs)) copyFileSync(esm, cjs);
+    },
+  };
+}
+
+export function defineLibConfig(
+  options: LibConfigOptions,
+  overrides: UserConfig = {},
+): UserConfig {
+  const pkg = JSON.parse(
+    readFileSync(resolve(options.root, "package.json"), "utf8"),
+  ) as { dependencies?: Record<string, string>; peerDependencies?: Record<string, string> };
+
+  const external = [
+    ...Object.keys(pkg.dependencies ?? {}),
+    ...Object.keys(pkg.peerDependencies ?? {}),
+  ];
+
+  return defineConfig({
+    root: options.root,
+    plugins: [
+      dts({
+        include: ["src"],
+        exclude: ["**/*.test.ts", "**/*.spec.ts"],
+        tsconfigPath: resolve(options.root, "tsconfig.json"),
+        bundleTypes: true,
+        insertTypesEntry: true,
+      }),
+      dualTypeEntries(resolve(options.root, "dist")),
+    ],
+    build: {
+      target: "es2022",
+      sourcemap: true,
+      minify: false,
+      emptyOutDir: true,
+      lib: {
+        entry: options.entry ?? "src/index.ts",
+        formats: ["es", "cjs"],
+        fileName: (format) => (format === "es" ? "index.js" : "index.cjs"),
+      },
+      rollupOptions: {
+        external,
+        output: { exports: "named", preserveModules: false },
+      },
+    },
+    ...overrides,
+  });
+}
+EOF
+```
+
+两个坑写在这里，别再改回去：
+
+1. dts 插件 v5 必须 `bundleTypes: true`。`rollupTypes` 在 v5 已被忽略，写了等于没写，产物里会留 `export * from './doc'` 这种无扩展名引用，`node16` 解析必失败。
+2. `index.d.cts` 不会自动生成，靠 `dualTypeEntries` 复制。删了它，CJS 消费方拿不到类型。
+
+**4.6 `configs` 不是 workspace 包**，不要给它 `package.json`。
+
+**4.7 装依赖**
+
+```bash
+pnpm install
+```
+
+## 5 Step 4 · 建 smoke 包，先把工具链验穿
+
+这一步只做一件事：证明"包 → dist 四件套 → 被 Node 消费"这条链路通。五分钟能跑完，但它决定后面 8 个包是复制还是返工。
+
+```bash
+mkdir -p packages/smoke/src
+
+cat > packages/smoke/package.json <<'EOF'
+{
+  "name": "@repo/smoke",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "sideEffects": false,
+  "files": ["dist"],
+  "exports": {
+    ".": {
+      "import": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+      "require": { "types": "./dist/index.d.cts", "default": "./dist/index.cjs" }
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "vite build",
+    "test": "vitest run --passWithNoTests",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint:pkg": "publint --strict",
+    "check:exports": "attw --pack ."
+  },
+  "devDependencies": {
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plugin-dts": "catalog:",
+    "vitest": "catalog:"
+  }
+}
+EOF
+
+cat > packages/smoke/tsconfig.json <<'EOF'
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "src" },
+  "include": ["src"]
+}
+EOF
+
+cat > packages/smoke/vite.config.ts <<'EOF'
+import { defineLibConfig } from "../../configs/vite.lib.ts";
+
+export default defineLibConfig({ root: import.meta.dirname });
+EOF
+
+cat > packages/smoke/src/index.ts <<'EOF'
+export const SMOKE = "ok" as const;
+
+export function greet(name: string): string {
+  return `hello, ${name}`;
+}
+EOF
+
+cat > packages/smoke/src/index.test.ts <<'EOF'
+import { expect, test } from "vitest";
+import { greet } from "./index.ts";
+
+test("greet", () => {
+  expect(greet("qoder")).toBe("hello, qoder");
+});
+EOF
+```
+
+跑三条验收 + 两条门禁：
+
+```bash
+pnpm install
+pnpm build
+pnpm test
+pnpm typecheck
+
+ls packages/smoke/dist
+# 必须看到 index.js  index.cjs  index.d.ts  index.d.cts 四个文件
+
+pnpm lint:pkg
+pnpm check:exports
+```
+
+`publint` 出 "All good!"、`attw` 四模式（node10 / node16-cjs / node16-esm / bundler）全绿，才算这个形状真的能对外用。
+
+最后验一次运行时：
+
+```bash
+node --input-type=module -e "import('./packages/smoke/dist/index.js').then(m => console.log('esm', m.SMOKE, m.greet('qoder')))"
+node -e "const m = require('./packages/smoke/dist/index.cjs'); console.log('cjs', m.SMOKE, m.greet('qoder'))"
+```
+
+为什么要写成 `./packages/smoke/dist/index.js` 而不是 `@repo/smoke`：根目录没有声明这个包的依赖，Node 在根解析不到它。**跨包消费的验证放在 Step 8**（`apps/editor` 声明了 `workspace:*` 才算真消费），这里先验产物本身是好的。
+
+两条都打出 `ok`。**到这里，工具链已经验穿；后面每个包只要照抄 `packages/smoke` 的形状。**
+
+## 6 Step 5 · 放入骨架与文档
+
+两条路，终点一样，差别只在踩坑次数。
+
+### 路 A（推荐）：解压已验证骨架
+
+我会给你一个 `visual-editor-skeleton.zip`，里面是 8 个包 + 3 个 app 目录 + `docs/` + `.qoder/rules/` + `AGENTS.md`，根配置就是上面 Step 3 的版本。解压后 smoke 包可以删（或留着当范例）：
+
+```bash
+cd ~/Projects/visual-editor
+unzip -o ~/Downloads/visual-editor-skeleton.zip -d .
+rm -rf packages/smoke
+pnpm install
+pnpm build && pnpm test && pnpm typecheck
+```
+
+这个包里 **`apps/editor` 已经带好可运行的最小壳**（`App.tsx` 里 `import { SCHEMA_VERSION } from "@repo/schema"`），所以解压完可以直接跳到 Step 8 验 G4，不必自己建壳。
+
+### 路 B（纯手工）：让 Qoder 生成包
+
+如果坚持每个文件都由 AI 产出，跳过解压，在 Step 6 打开 Qoder 后派这个活（这是"包骨架"任务，不是功能任务）：
+
+```text
+按 AGENTS.md 第 3 节的目录与依赖方向，创建以下占位包，形状完全照抄 packages/smoke：
+packages/ 下：schema、engine、element-spec、renderer、editor-core、ui、editor-ui、data
+apps/ 下：editor、player、storybook（先只建 .gitkeep，不写代码）
+
+要求：
+1. 每个包的 package.json / tsconfig.json / vite.config.ts / src/index.ts 与 smoke 同构，
+   只改 name（@repo/<目录名>）与 dependencies
+2. 依赖方向严格单向：schema 不依赖任何包；element-spec 只依赖 schema；
+   renderer 依赖 schema + element-spec + react（peer）；
+   engine 依赖 schema；editor-core 依赖 schema + engine；editor-ui 依赖 ui + editor-core + renderer
+3. 不要写任何业务代码，src/index.ts 只放 export {} 占位
+4. 完成后跑 pnpm build && pnpm test && pnpm typecheck 并贴输出
+```
+
+## 7 Step 6 · 打开 Qoder，让规则真的生效
+
+1. Qoder CN IDE → 打开文件夹 `~/Projects/visual-editor`。
+2. 让它索引仓库（Repo Wiki / Index this repository），首次 1–3 分钟。
+3. 规则文件已经在 `.qoder/rules/`，不用在面板里手建。**打开项目后重启一次会话**，规则才会加载。
+4. 校准提问（这句很关键，用来验证它真读到了规则，而不是在猜）：
+
+```text
+不看代码，只根据 .qoder/rules 和 AGENTS.md 回答三个问题：
+1. apps/player 允许依赖 editor-ui 吗？为什么？
+2. dts 插件应该用 bundleTypes 还是 rollupTypes？
+3. 新增一种元素要改哪几个包，顺序是什么？
+```
+
+三个答案都对（不允许 / bundleTypes / schema→element-spec→renderer→面板自动），说明规则生效。答错就检查 `.qoder/rules` 路径与文件名，或 `/memory` 里是否能看到。
+
+CLI 方式等价：
+
+```bash
+cd ~/Projects/visual-editor
+qodercn            # 进 TUI
+/init              # 生成/更新 AGENTS.md（已有则合并，不要覆盖手写内容）
+/memory            # 确认项目规则与记忆已加载
+```
+
+## 8 Step 7 · 派第一个活：B1
+
+**一次会话只派一条 X，不要一口气说"把 B1 到 B3 都做了"。**中期变更的返工风险全在"agent 顺手多改"。
+
+在 Qoder 里（Quest 或普通 Agent 会话都行）粘贴：
+
+```text
+执行 B1（读 docs/技术方案/02 第 C 节、docs/项目管理/05 的 X01/X02 定义）。
+
+范围严格限定：
+1. 建 packages/element-spec 与 packages/renderer 两个包，形状照抄 packages/schema
+   （package.json / tsconfig.json / vite.config.ts / src/index.ts），
+   依赖：element-spec 只依赖 @repo/schema；renderer 依赖 @repo/schema + @repo/element-spec，
+   react 走 peerDependencies
+2. 在 packages/schema/src/common.ts 导出 AnimatableProperty：
+   "x" | "y" | "width" | "height" | "rotation" | "opacity" | "scale"
+   把 AnimationTrack.property 改为引用它，删掉原来的字面量联合
+3. 不要动 apps/*、packages/editor-ui、configs/vite.lib.ts，不要加 paths，不要新增依赖
+4. 完成后依次跑：pnpm build、pnpm typecheck、pnpm lint:pkg，把输出原样贴出来
+```
+
+验收（自己跑，不看它的汇报）：
+
+```bash
+pnpm build && pnpm typecheck
+grep -rn "AnimatableProperty" packages/schema/src | head
+grep -rc "scale" packages/schema/src/common.ts
+pnpm lint:pkg
+```
+
+过了再进 B2。B2 的 prompt 在附录 A。
+
+## 9 Step 8 · 起 editor 壳，拿到 200
+
+> 路 A（解压骨架）已经带了壳，本节只需跑最后的验证；路 B（纯手工）需要先把下面六个文件建出来。
+
+此时 `apps/editor` 还是空的。建一个最小 Vite + React 壳——它的作用是**证明应用层能消费 workspace 包**，不是做功能。
+
+```bash
+mkdir -p apps/editor/src
+
+cat > apps/editor/package.json <<'EOF'
+{
+  "name": "@repo/editor",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "@repo/schema": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:"
+  }
+}
+EOF
+
+cat > apps/editor/tsconfig.json <<'EOF'
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "src", "types": ["vite/client"] },
+  "include": ["src"]
+}
+EOF
+
+cat > apps/editor/vite.config.ts <<'EOF'
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  plugins: [react()],
+  server: { port: 5173, strictPort: true },
+});
+EOF
+
+cat > apps/editor/index.html <<'EOF'
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>visual-editor</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+EOF
+
+cat > apps/editor/src/main.tsx <<'EOF'
+import { createRoot } from "react-dom/client";
+import { App } from "./App.tsx";
+
+createRoot(document.getElementById("root")!).render(<App />);
+EOF
+
+cat > apps/editor/src/App.tsx <<'EOF'
+import { SCHEMA_VERSION } from "@repo/schema";
+
+export function App() {
+  return (
+    <main style={{ fontFamily: "system-ui", padding: 24 }}>
+      <h1>visual-editor</h1>
+      <p>schema v{SCHEMA_VERSION} · 画布待接入</p>
+      <div
+        style={{
+          aspectRatio: "16 / 9",
+          maxWidth: 960,
+          background: "#0f172a",
+          borderRadius: 8,
+        }}
+      />
+    </main>
+  );
+}
+EOF
+```
+
+注意 `import { SCHEMA_VERSION } from "@repo/schema"` 这一行是故意的：它验证**应用层能不能通过 exports 消费 workspace 包**。这行能编译，说明整条链通了。
+
+起服务并验：
+
+```bash
+pnpm --filter @repo/editor dev > /tmp/editor-dev.log 2>&1 &
+sleep 8
+curl -s -o /dev/null -w "%{http_code}\n" http://localhost:5173/
+tail -20 /tmp/editor-dev.log
+```
+
+期望 `200`。看到 5173 端口占用，先 `lsof -ti:5173 | xargs kill -9`。
+
+**到这一步，"跑通"的四条判据全满足。**
+
+## 10 Step 9 · 存基线
+
+```bash
+pnpm build && pnpm test && pnpm typecheck
+git add -A
+git commit -m "chore: monorepo 骨架可运行基线（B1 前）"
+git tag baseline-skeleton
+```
+
+打 tag 的意义：B2 之后任何"以前能跑现在不能"的争论，`git diff baseline-skeleton` 一查就清楚。
+
+## 11 报错对照表
+
+| 报错 | 真因 | 处置 |
+| --- | --- | --- |
+| `ERR_PNPM_NO_MATCHING_VERSION` | 包里写了具体版本号，或 catalog 里没这个包 | 改成 `catalog:`，并把版本补进 `pnpm-workspace.yaml` |
+| `Cannot find module '@repo/schema'` | 没 build，或 `exports` 指到 `src` | `pnpm build`；确认 exports 四个路径都在 `dist/` |
+| `No matching export ... .d.cts` | dts 没生成 CJS 类型 | 检查 `bundleTypes: true` 与 `dualTypeEntries` 是否被删 |
+| `No test files found` + exit 1 | 包还没用例 | test 脚本加 `--passWithNoTests` |
+| turbo 报 `outputs` 相关 | `test` 任务写了 outputs | 改成 `"outputs": []` |
+| Qoder 不遵守规则 | 规则没被读到 | 确认 `.qoder/rules/*.md` 在项目根；重启会话；`/memory` 查看 |
+| `qodercn: command not found` | PATH 没刷新 | `source ~/.zshrc`（bash 用 `.bashrc`），或重开终端 |
+| 拉包慢 / 403 | 镜像源缺版本 | 临时 `pnpm install --registry=https://registry.npmjs.org` |
+| `Unknown option: 'if-present'` | `pnpm -r exec` 不支持该参数 | 改成 `pnpm -r --if-present run <script>`，脚本写在每个包里 |
+| `TS5097: import path can only end with '.ts' ...` | tsconfig 没开允许后缀 | `tsconfig.base.json` 加 `"allowImportingTsExtensions": true` |
+| `exactOptionalPropertyTypes` 一片红 | 第三方类型与严格模式冲突 | 只对该包在 tsconfig 里关掉这一条，不要全仓关 |
+
+## 12 附录 A · 后续派活 prompt（可复制）
+
+**B2**
+
+```text
+执行 B2（读 docs/技术方案/02 的 FieldSpec/ElementSpec 类型定义与四元素 spec 草案）。
+
+顺序固定，一步一验收：
+X03 四元素 spec（text / image / video / shape），含默认值与 when 条件显示
+X04 createDefault(elementType) 工厂，产物必须能被 @repo/schema 的 parseDoc 接受
+X05 <SceneRenderer> 基座：接收 doc + sceneId + t，自己不算时间
+X06 四个渲染器：图片、文字、视频、形状；未知类型走灰块兜底
+X07 渲染宿主与 renderToCanvas（导出用，复用同一渲染树）
+
+硬约束：
+- element-spec 不许 import react / 不许碰 DOM
+- renderer 不许 import @repo/editor-ui
+- 布局把 0–1 相对值换算成 px 只发生在 renderer
+- 动画属性用 AnimatableProperty，不写字符串字面量
+
+完成后跑 pnpm test（四元素默认值必须能过 schema）、pnpm build、pnpm typecheck。
+```
+
+**B3**
+
+```text
+执行 B3（读 docs/项目管理/05 的 X08、X10、X11 与 09 第 6 节）。
+
+1. X08 属性面板生成器：从 ElementSpec.fields 渲染控件，control 映射到 Radix 组件
+2. X10（条件）：若 packages/editor-ui/src/canvas 存在元素绘制，拆除它，保留选中/拖拽/手柄
+3. X11（条件）：若面板里有 type === 分支，替换为 X08 生成器
+4. 并行任务：T21 视频池、T22 音频混音、T23–T25 数据侧按各自定义推进
+
+验收：
+- grep -r "type ===" packages/editor-ui/src 为 0
+- editor-ui/src/canvas 净减 ≥200 行（附 git diff --stat）
+- 四种元素面板功能等价，画布视觉无变化
+```
+
+**每次派活的三个固定尾句**（缺一个 agent 就容易跑偏）：
+
+```text
+只改我列的目录；不要动根配置与其他包。
+任何"顺手优化"都不要做。
+完成后贴出：改动的文件列表 + 验收命令的原始输出。
+```
+
+## 13 附录 B · 用 Qoder 的节奏建议
+
+- **一个会话一条任务**（一条 X 或一条 T）。上下文里塞三条任务，agent 会开始"顺手统一风格"，那是最常见的返工来源。
+- 每条任务开始前 `/clear`，让它只带 `AGENTS.md` + 规则 + 当前任务进入。
+- 让它先给**改动计划**（列文件、列顺序），你确认后再让它动手。这一步能挡掉 80% 的范围溢出。
+- 大改之后跑 `/review`，比你自己 diff 快。
+- Credits 省法：探索性问题用轻模型，落地实现用强模型；不要让强模型读整个 `docs/`——指定文件路径。

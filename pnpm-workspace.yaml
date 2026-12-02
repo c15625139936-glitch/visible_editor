@@ -1,0 +1,27 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+
+# 单一版本来源：所有包一律用 "catalog:" 引用，禁止各自写版本号。
+# 这是解决"每个包 resolution 不一致"的第一道闸门——依赖版本只有一处定义。
+catalog:
+  zod: ^4.6.7
+  vite: ^8.4.1
+  vite-plugin-dts: ^5.1.2
+  vitest: ^5.1.2
+  typescript: ^5.9.3
+  turbo: ^2.11.13
+  prettier: ^3.6.2
+  "@microsoft/api-extractor": ^7.52.0
+  publint: ^0.3.25
+  "@arethetypeswrong/cli": ^0.18.5
+  react: ^19.3.1
+  react-dom: ^19.3.1
+  "@types/react": ^19.3.0
+  "@types/react-dom": ^19.3.0
+  "@vitejs/plugin-react": ^5.0.4
+  "@supabase/supabase-js": ^2.57.0
+  jsdom: ^27.0.0
+
+minimumReleaseAgeExclude:
+  - vite@8.4.1

@@ -1,0 +1,33 @@
+{
+  "name": "visual-editor",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.7.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "lint:pkg": "pnpm -r --if-present run lint:pkg",
+    "check:exports": "pnpm -r --if-present run check:exports",
+    "storybook": "pnpm --filter @repo/storybook dev",
+    "affected:build": "turbo run build --filter=...[origin/main]",
+    "affected:test": "turbo run test --filter=...[origin/main]"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "catalog:",
+    "@microsoft/api-extractor": "catalog:",
+    "prettier": "catalog:",
+    "publint": "catalog:",
+    "turbo": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plugin-dts": "catalog:",
+    "vitest": "catalog:"
+  }
+}

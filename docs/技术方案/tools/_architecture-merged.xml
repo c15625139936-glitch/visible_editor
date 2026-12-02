@@ -1,0 +1,386 @@
+<title>技术架构设计</title>
+
+<p>本文承接《产品需求文档 v1.0》的四条不变量，给出可落地的技术方案。读者是前端研发、云服务维护者与后续接手者，读完应能回答三个问题：模块怎么切、时间怎么算、数据怎么存。技术栈已定：React + TypeScript + Radix UI + Zod + Supabase，因此文中不再讨论"要不要用某个框架"，只讨论"在这个框架下怎么把事做对"。</p>
+
+<h1 seq="auto">五条架构结论</h1>
+
+<p>先把结论摆出来，后续章节都是它们的展开与论证。</p>
+
+<ol>
+  <li><b>单仓多包，核心逻辑与框架解耦。</b><code>renderer</code> 与 <code>schema</code> 两个包不依赖 React，必须能同时跑在浏览器、Node 和 Edge Function 里。否则"一份数据三种出口"只能靠人工对齐，迟早出现三种画面。</li>
+  <li><b>DOM 渲染为主，Canvas 只用于导出。</b>PPT 式排版的难点在文字断行、富文本、字号与行距，自建 Canvas 排版成本远高于收益。只有导出这一处绕不开 Canvas。</li>
+  <li><b>时钟以音频为基准，帧由纯函数求值。</b>视觉永远追着音频时间走，而非两路各自计数；画面由 <code>resolve(doc, t)</code> 算出，不依赖播放过程累积。</li>
+  <li><b>权限全部交给 Postgres 的 RLS，前端不做权限判断。</b>前端只负责根据返回结果展示，避免前后端两套规则漂移。</li>
+  <li><b>导出以 WebCodecs 帧精确为主，无头渲染兜底。</b>实时录制在长视频上必然丢帧，不能作为主路径。</li>
+</ol>
+
+<h1 seq="auto">技术选型与它承担的角色</h1>
+
+<p>选型的价值不在"用了什么"，而在"放弃了什么"。下表每一行都写清未采用方案的真实代价。</p>
+
+<table>
+  <colgroup><col width="120" /><col width="160" /><col width="250" /><col width="290" /></colgroup>
+  <thead>
+    <tr><th><p>层次</p></th><th><p>选型</p></th><th><p>承担什么</p></th><th><p>未采用方案与原因</p></th></tr>
+  </thead>
+  <tbody>
+    <tr><td><p><b>视图</b></p></td><td><p>React 18 + TypeScript strict</p></td><td><p>编辑器与播放页；高频更新的局部用 ref 直写，不进 state</p></td><td><p>不换框架：Radix 原语与 React 绑定，换框架等于重建组件层</p></td></tr>
+    <tr><td><p><b>组件原语</b></p></td><td><p>Radix UI Primitives + 自建设计令牌</p></td><td><p>弹层、菜单、滑动条、切换等无样式无障碍原语</p></td><td><p>不用 MUI / AntD：成品组件的视觉强绑定，编辑器需要大量自定义面板，覆盖成本高于自建</p></td></tr>
+    <tr><td><p><b>文档模型</b></p></td><td><p>Zod</p></td><td><p>唯一的 schema 源头：类型推导、运行时校验、版本迁移、导入导出校验</p></td><td><p>不用纯 TS 类型：类型在运行时不存在，无法校验用户上传的 JSON</p></td></tr>
+    <tr><td><p><b>状态</b></p></td><td><p>Zustand + Immer</p></td><td><p>文档、界面、运行时三个独立 store</p></td><td><p>不用 Redux：本产品无复杂异步编排，模板代码成本过高；不用 Context：时间变化会触发全树重渲染</p></td></tr>
+    <tr><td><p><b>数据与云</b></p></td><td><p>Supabase（Auth / Postgres / Storage / Edge Functions）</p></td><td><p>账号、项目数据、素材存储、服务端函数</p></td><td><p>不自建后端：一期无协作需求，RLS 足以覆盖权限；代价是大文件带宽成本较高</p></td></tr>
+    <tr><td><p><b>构建</b></p></td><td><p>Vite + pnpm workspace</p></td><td><p>多包构建、按需加载、Storybook 共用同一套令牌</p></td><td><p>不用 Next.js：编辑器是纯客户端应用，不需要 SSR，反而多一层路由与缓存心智</p></td></tr>
+    <tr><td><p><b>测试</b></p></td><td><p>Vitest + Storybook 交互测试 + Playwright</p></td><td><p>纯函数单测、组件行为、端到端主流程</p></td><td><p>不引入 Cypress：Playwright 对多标签页与上传下载场景更稳</p></td></tr>
+  </tbody>
+</table>
+
+<h1 seq="auto">分层与包边界</h1>
+
+<p>四个层次，依赖只能自上而下。这条规则不是形式主义：它决定了导出能否复用渲染逻辑，也决定了 Edge Function 能否校验同一份文档。</p>
+
+<html5-block path="@./draft_3c3bed0b_folder/architecture.html"/>
+
+<table>
+  <colgroup><col width="150" /><col width="330" /><col width="340" /></colgroup>
+  <thead>
+    <tr><th><p>包 / 应用</p></th><th><p>职责</p></th><th><p>明确禁止</p></th></tr>
+  </thead>
+  <tbody>
+    <tr><td><p><b>apps/editor</b></p></td><td><p>画布操作、时间轴交互、属性面板、撤销、自动保存</p></td><td><p>不直接写 SQL，不自己实现时间换算</p></td></tr>
+    <tr><td><p><b>apps/player</b></p></td><td><p>只读渲染、两种播放模式、分享页入口、导出时的渲染宿主</p></td><td><p>不引入编辑器状态，包体不得包含编辑相关依赖</p></td></tr>
+    <tr><td><p><b>packages/schema</b></p></td><td><p>文档 Zod 模型、类型导出、版本迁移函数、默认值与校验</p></td><td><p>不依赖 React、不访问网络、不含任何 UI 文案</p></td></tr>
+    <tr><td><p><b>packages/renderer</b></p></td><td><p>时钟、帧求值、DOM 渲染适配器、离屏渲染适配器、动画缓动</p></td><td><p>不依赖 React 与 Radix；不读全局状态；渲染函数必须是纯的（输入 doc + t，输出帧）</p></td></tr>
+    <tr><td><p><b>packages/ui</b></p></td><td><p>Radix 封装、设计令牌、图标、基础布局组件</p></td><td><p>不含业务逻辑，不 import schema 中以文档语义命名的类型</p></td></tr>
+    <tr><td><p><b>supabase/functions</b></p></td><td><p>转码、分享令牌解析、导出兜底、清理任务</p></td><td><p>不得复制前端渲染逻辑，只调用同一套 renderer 或直接调用外部渲染服务</p></td></tr>
+  </tbody>
+</table>
+
+<h1 seq="auto">核心机制</h1>
+
+<p>以下六节是本产品的技术重心。任何一节走偏，后续都无法靠加班补回来，建议在 M1 阶段就用最小原型分别验证。</p>
+
+<h2 seq="auto">时间引擎：一个时钟，一个纯函数</h2>
+
+<p>时间引擎只有两个职责：给出"当前是第几毫秒"，以及"这一刻画面应该长什么样"。前者是 <code>Clock</code>，后者是 <code>resolve</code>。二者分离之后，播放、拖动进度条、逐帧导出三种行为走的是同一条代码路径。</p>
+
+<ul>
+  <li><b>时钟优先级</b>：存在可播放音频时，以 <code>AudioContext.currentTime</code> 为基准并映射到时间轴毫秒；纯视觉作品用 <code>performance.now</code> 加 rAF 累计。播放速率通过缩放映射系数实现，不改音频本身的速率。</li>
+  <li><b>求值为纯函数</b>：<code>resolve(doc, tMs)</code> 返回当前所有激活元素的已计算样式——位置、缩放、旋转、不透明度、滤镜、层级。同一组输入必然得到同一帧，这是导出可复现的基础。</li>
+  <li><b>三层时间换算</b>：全局时间定位场景，场景起点加局部时间定位元素，元素局部时间再参与关键帧插值。全链路只用整数毫秒，插值结果才允许出现小数。</li>
+  <li><b>seek 即求值</b>：拖动进度条不重建播放器，只是把时钟跳到新位置并立刻调用一次 <code>resolve</code>。视频与音频的异步就绪由渲染层单独处理，不阻塞求值。</li>
+</ul>
+
+<h2 seq="auto">渲染：DOM 为主，只在两处例外</h2>
+
+<p>选择 DOM 的根本原因是文字。中文断行、字距、行高、富文本混排这些能力浏览器已经做得很好，自建 Canvas 排版需要重写一整套测量与折行逻辑，且难以与设计稿对齐。因此编辑器与播放页都用 DOM，只在下面两处例外改用 Canvas：</p>
+
+<ul>
+  <li><b>导出光栅化</b>：离屏 Canvas 逐帧合成，见后文导出方案。</li>
+  <li><b>大尺寸视频层</b>：当同一场景叠加两路以上高清视频时，把视频层切到 Canvas 绘制，绕过浏览器对多层 video 合成的性能瓶颈。</li>
+</ul>
+
+<p>在 DOM 前提下，避免掉帧的关键是<b>不要让时间变化进入 React 的渲染流程</b>。具体做法：</p>
+
+<ul>
+  <li>元素组件在挂载时计算一次结构，播放期间只通过 <code>ref</code> 直写 <code>transform</code>、<code>opacity</code> 与 CSS 变量，不触发 re-render。</li>
+  <li>时间值用 <code>useSyncExternalStore</code> 订阅，只有需要显示文本时间的组件（如播放器进度）才订阅，画布元素一律不订阅。</li>
+  <li>时间轴条块按可视区虚拟化，横向只渲染当前缩放窗口内的条块，纵向按轨道分组。</li>
+  <li>动画属性只写 <code>transform</code> 与 <code>opacity</code>，避免触发 layout；需要滤镜时用 <code>will-change</code> 但要限制同时生效的元素数量。</li>
+</ul>
+
+<h2 seq="auto">视频解码：元素池与预载窗口</h2>
+
+<p>浏览器同时解码多路视频会迅速耗尽资源，任意 seek 又不可能瞬时完成。这两个问题一起决定了一个必须做对的机制：视频元素池。</p>
+
+<table>
+  <colgroup><col width="150" /><col width="330" /><col width="340" /></colgroup>
+  <thead>
+    <tr><th><p>机制</p></th><th><p>做法</p></th><th><p>解决的问题</p></th></tr>
+  </thead>
+  <tbody>
+    <tr><td><p><b>池化</b></p></td><td><p>全局最多 4 个 <code>video</code> 元素循环复用，非激活的卸载 <code>src</code> 并 <code>load()</code> 释放解码器</p></td><td><p>多场景多视频时内存与解码器耗尽</p></td></tr>
+    <tr><td><p><b>预载窗口</b></p></td><td><p>只预载播放头前后各 1.5s 内会出现的视频，跨场景切换时提前 0.5s 预热</p></td><td><p>切页时黑屏或首帧延迟</p></td></tr>
+    <tr><td><p><b>seek 确认</b></p></td><td><p>设置 <code>currentTime</code> 后用 <code>requestVideoFrameCallback</code> 确认新帧已上屏再继续播放</p></td><td><p>暂停态拖动进度条时画面滞后一帧</p></td></tr>
+    <tr><td><p><b>代理文件</b></p></td><td><p>转码时额外产出一份 720p 代理，编辑器预览用代理，导出用原片</p></td><td><p>4K 素材在编辑时卡顿</p></td></tr>
+  </tbody>
+</table>
+
+<h2 seq="auto">音频：Web Audio 统一混音</h2>
+
+<p>多个 <code>audio</code> 标签叠加无法精确控音量、无法精确对齐、也无法做淡入淡出。因此全部音频走 Web Audio：每条音频轨解析成 <code>AudioBuffer</code>，播放时创建 <code>AudioBufferSourceNode</code> 与 <code>GainNode</code>，音量与淡入淡出直接操作 Gain 参数。</p>
+
+<p>混音同时承担主时钟职责：<code>AudioContext.currentTime</code> 单调递增且不受页面卡顿影响，是唯一可靠的播放基准。暂停用 <code>suspend</code>，跳转时重建 source 节点并把 <code>offset</code> 设为目标位置。无音频作品退化为 rAF 时钟，行为一致。</p>
+
+<h2 seq="auto">导出：三种方案的取舍</h2>
+
+<table>
+  <colgroup><col width="140" /><col width="120" /><col width="230" /><col width="330" /></colgroup>
+  <thead>
+    <tr><th><p>方案</p></th><th><p>精度</p></th><th><p>画面一致性</p></th><th><p>代价与结论</p></th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><p><b>A 实时录制</b></p><p>MediaRecorder + captureStream</p></td>
+      <td><p>受实时性约束</p></td>
+      <td><p>中，掉帧不可控</p></td>
+      <td><p>实现最简单，但长视频必然掉帧、时长受录制时间限制。仅作为 WebCodecs 不可用时的降级</p></td>
+    </tr>
+    <tr>
+      <td><p><b>B 逐帧编码（选定）</b></p><p>WebCodecs + 离屏合成</p></td>
+      <td><p>帧精确</p></td>
+      <td><p>高，但文字层需 Canvas 重绘</p></td>
+      <td><p>逐帧求值再编码，不受实时性影响；需要处理音频混流与文字重绘的一致性。作为主路径</p></td>
+    </tr>
+    <tr>
+      <td><p><b>C 无头渲染（兜底）</b></p><p>Playwright + FFmpeg</p></td>
+      <td><p>帧精确</p></td>
+      <td><p>最高，与播放页完全一致</p></td>
+      <td><p>需要并发机器与排队，成本随使用量线性增长。作为付费与长时长的兜底</p></td>
+    </tr>
+  </tbody>
+</table>
+
+<p>B 方案最大的风险是"文字在 Canvas 里重绘后与 DOM 排版不一致"。缓解办法有三条，实施时不能省：字体通过 <code>FontFace</code> 预加载后再 <code>measureText</code>；断行规则与 DOM 共用同一套参数与同一份文本预处理函数；上线前用像素比对测试守住差异阈值。音频侧则把各轨混成一条 <code>AudioBuffer</code>，与视频帧按同一时间基准封装。</p>
+
+<h2 seq="auto">撤销、自动保存与冲突</h2>
+
+<ul>
+  <li><b>撤销用 patch 对</b>：每次文档变更走 Immer 的 <code>produceWithPatches</code>，正向与逆向 patch 成对入栈，栈深 100。相比整份快照，patch 体积小两个数量级，撤销也更稳。</li>
+  <li><b>本地优先</b>：变更 800ms 防抖写入 IndexedDB，上行保存 3s 节流。刷新、崩溃、断网都以本地草稿为恢复源，再与服务端结果比对。</li>
+  <li><b>乐观锁</b>：<code>projects.doc_version</code> 随每次保存递增，写入时带 <code>where doc_version = 期望值</code>，冲突则转为只读并提示载入最新版本，绝不静默覆盖。</li>
+  <li><b>快照与热数据分离</b>：<code>projects.payload</code> 存当前文档供读取，<code>project_versions</code> 存历史快照供回滚，读写路径互不干扰。</li>
+</ul>
+
+<h2 seq="auto">Zod 文档模型与版本迁移</h2>
+
+<p>Zod 在本项目里不只是校验工具，它是文档模型的唯一定义处：类型由 <code>z.infer</code> 推导，运行时用 <code>safeParse</code> 校验，迁移函数按 <code>version</code> 分支处理。用户上传的工程文件、自动保存的 payload、Edge Function 收到的文本数据统统过同一套 schema。</p>
+
+<pre lang="ts" caption="文档 schema 骨架（节选）" wrap="true"><code>const Rect = z.object({
+  x: z.number().min(0).max(1), y: z.number().min(0).max(1),
+  w: z.number().min(0).max(1), h: z.number().min(0).max(1),
+});
+
+const Keyframe = z.object({
+  tMs: z.number().int().nonnegative(),
+  props: z.record(z.string(), z.unknown()),
+  easing: z.enum(["linear", "easeIn", "easeOut", "easeInOut", "back"]),
+});
+
+const Element = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("text"), id: z.string(), rect: Rect,
+    inMs: z.number().int(), outMs: z.number().int(),
+    props: z.object({ text: z.string().max(5000), fontSize: z.number(), color: z.string() }),
+    keyframes: z.array(Keyframe).default([]) }),
+  z.object({ type: z.literal("image"), id: z.string(), rect: Rect,
+    inMs: z.number().int(), outMs: z.number().int(), assetId: z.string() }),
+  // video / audio / shape 同构，props 各自定义
+]);
+
+const Scene = z.object({
+  id: z.string(), order: z.number().int().nonnegative(),
+  durationMs: z.number().int().positive(),
+  transition: z.object({ type: z.string(), durationMs: z.number().int() }),
+  elements: z.array(Element),
+});
+
+const DocSchema = z.object({
+  version: z.literal(2),
+  canvas: z.object({ width: z.number().int(), height: z.number().int() }),
+  scenes: z.array(Scene).min(1),
+  globalTracks: z.array(GlobalItem).default([]),
+});</code></pre>
+
+<p>迁移策略按"先宽松解析、再按版本升级、最后严格校验"三段执行。解析失败不抛出致命错误，而是把项目置为只读并保留原始 payload，提示用户导出备份——宁可让用户看到一个提示，也不能让一份坏数据把项目变成空白页。</p>
+
+<h1 seq="auto">数据与云服务设计</h1>
+
+<h2 seq="auto">表结构</h2>
+
+<table>
+  <colgroup><col width="170" /><col width="400" /><col width="250" /></colgroup>
+  <thead>
+    <tr><th><p>表</p></th><th><p>关键字段</p></th><th><p>说明</p></th></tr>
+  </thead>
+  <tbody>
+    <tr><td><p><b>profiles</b></p></td><td><p>id（关联 auth.users）、display_name、avatar_path</p></td><td><p>由触发器在注册时创建</p></td></tr>
+    <tr><td><p><b>projects</b></p></td><td><p>id、owner_id、title、canvas jsonb、status、cover_asset_id、duration_ms、doc_version、payload jsonb、deleted_at</p></td><td><p>payload 为当前文档热数据；deleted_at 做软删除</p></td></tr>
+    <tr><td><p><b>project_versions</b></p></td><td><p>project_id、version、payload jsonb、created_at</p></td><td><p>历史快照，复合主键；每个项目保留最近 30 条，旧数据按时间归档</p></td></tr>
+    <tr><td><p><b>assets</b></p></td><td><p>id、owner_id、project_id（可空）、kind、storage_path、mime、bytes、width、height、duration_ms、status</p></td><td><p>status 区分处理中 / 就绪 / 失败；project_id 为空即账号级素材</p></td></tr>
+    <tr><td><p><b>publications</b></p></td><td><p>id、project_id、token（唯一随机）、snapshot_version、visibility、allow_download、revoked_at</p></td><td><p>token 用 128 位随机串，不可枚举</p></td></tr>
+    <tr><td><p><b>export_jobs</b></p></td><td><p>id、project_id、snapshot_version、preset、status、progress、output_path、error_code</p></td><td><p>指向固定版本快照，保证重试结果一致</p></td></tr>
+  </tbody>
+</table>
+
+<h2 seq="auto">行级权限</h2>
+
+<p>所有权限在数据库内收敛，前端只根据结果展示。策略尽量做到单表可判定，避免策略里出现多层子查询影响性能。</p>
+
+<table>
+  <colgroup><col width="150" /><col width="90" /><col width="580" /></colgroup>
+  <thead>
+    <tr><th><p>表</p></th><th><p>操作</p></th><th><p>策略要点</p></th></tr>
+  </thead>
+  <tbody>
+    <tr><td><p><b>projects</b></p></td><td><p>全部</p></td><td><p><code>owner_id = auth.uid()</code> 且未删除；删除为更新 <code>deleted_at</code>，物理删除仅走定时任务</p></td></tr>
+    <tr><td><p><b>project_versions</b></p></td><td><p>select / insert</p></td><td><p>通过项目归属判定：存在归属当前用户的项目；不允许 update 与 delete，防止历史被改写</p></td></tr>
+    <tr><td><p><b>assets</b></p></td><td><p>全部</p></td><td><p><code>owner_id = auth.uid()</code>；本期不做跨账号共享</p></td></tr>
+    <tr><td><p><b>publications</b></p></td><td><p>select / insert / update</p></td><td><p>作者全权；匿名角色无任何直读权限，分享页只能经 Edge Function 取数</p></td></tr>
+    <tr><td><p><b>export_jobs</b></p></td><td><p>select / insert</p></td><td><p>作者可读可建；状态更新仅 <code>service_role</code> 可写，防止前端伪造完成</p></td></tr>
+  </tbody>
+</table>
+
+<h2 seq="auto">存储桶与分享读路径</h2>
+
+<ul>
+  <li><b>assets 桶</b>：路径为 <code>{owner_id}/{asset_id}/{filename}</code>，策略用目录段与 <code>auth.uid()</code> 比对；桶设为私有，读写一律走签名 URL。</li>
+  <li><b>exports 桶</b>：路径为 <code>{owner_id}/{job_id}.mp4</code>，签名有效期 7 天，过期后重新签发。</li>
+  <li><b>covers 桶</b>：项目封面统一转 WebP，路径 <code>{owner_id}/{project_id}.webp</code>，用于列表页缩略图。</li>
+  <li><b>分享读路径</b>：<code>/s/:token</code> 由 Edge Function 处理——校验 publication 未撤销与可见范围，用服务端身份读取对应版本的 payload，为其中素材签发 5 分钟短效 URL，并剥离 owner 等敏感字段后返回。整个路径不让匿名用户接触到表。</li>
+</ul>
+
+<h2 seq="auto">Edge Functions 与实时进度</h2>
+
+<table>
+  <colgroup><col width="180" /><col width="300" /><col width="340" /></colgroup>
+  <thead>
+    <tr><th><p>函数</p></th><th><p>触发</p></th><th><p>职责</p></th></tr>
+  </thead>
+  <tbody>
+    <tr><td><p><b>transcode</b></p></td><td><p>素材上传完成</p></td><td><p>调用 FFmpeg 容器统一转 H.264 / AAC，产出 720p 代理与封面帧，回写 assets.status</p></td></tr>
+    <tr><td><p><b>share-resolve</b></p></td><td><p>分享页打开</p></td><td><p>令牌校验、文档读取、素材签名、敏感字段脱敏</p></td></tr>
+    <tr><td><p><b>export-fallback</b></p></td><td><p>前端导出失败或超 5 分钟</p></td><td><p>无头渲染逐帧截图后 FFmpeg 合成，写回 export_jobs</p></td></tr>
+    <tr><td><p><b>cleanup</b></p></td><td><p>每日定时</p></td><td><p>清理超期回收站项目、孤儿素材、失效导出文件</p></td></tr>
+  </tbody>
+</table>
+
+<p>导出进度用 Supabase Realtime 订阅 <code>export_jobs</code> 的行变化，靠 RLS 保证只推送给所有者，避免轮询。前端断开时降级为 3 秒一次的轮询，保证进度条不会卡死。</p>
+
+<h1 seq="auto">工程结构：monorepo 包设计</h1>
+
+<p>改成单仓多包的目的不是"看起来专业"，而是把生产过程拆成可并行的单元：一次功能改动只落在包内，一个人不必理解全仓。<b>分包的依据只有三条——变更边界、测试方式、所有权</b>，三者都一致的代码才留在同一个包里。按文件类型分包（components / utils / types）看似整齐，实际会养出几个什么都往里塞的垃圾桶，是"失焦"的根源。第 3 节把渲染能力统称为 renderer，本节把它拆为 engine（无框架内核）与编辑器侧的两个包，其余依赖关系不变。</p>
+
+<pre lang="text" caption="仓库结构" wrap="true"><code>repo/
+├─ apps/              组装根：只做路由、Provider、页面拼装，几乎不含业务逻辑
+│  ├─ editor/         编辑器壳
+│  ├─ player/         播放页 + 导出宿主
+│  └─ storybook/      组件工作台，聚合各包 stories
+├─ packages/
+│  ├─ schema/         Zod 文档模型 · 迁移 · 类型导出（仅依赖 zod）
+│  ├─ engine/         时钟 · resolve 求值 · 播放调度 · 帧合成（零 React）
+│  ├─ editor-core/    选中/手势/命令/撤销/时间轴编辑（零 React，纯单测）
+│  ├─ ui/             Radix 封装 · 设计令牌 · 通用原语（无业务）
+│  ├─ editor-ui/      画布与时间轴视图组件，stories 在此
+│  └─ data/           Supabase 类型化访问层 + RLS 适配
+├─ configs/           eslint / tsconfig / 构建预设，各包共用
+├─ supabase/          migrations · functions
+└─ turbo.json  pnpm-workspace.yaml  tsconfig.base.json</code></pre>
+
+<table>
+  <colgroup><col width="150" /><col width="280" /><col width="190" /><col width="180" /></colgroup>
+  <thead>
+    <tr><th><p>包</p></th><th><p>职责</p></th><th><p>允许依赖</p></th><th><p>禁止</p></th></tr>
+  </thead>
+  <tbody>
+    <tr><td><p><b>apps/*</b></p></td><td><p>组装根：路由、Provider、数据接入、页面拼装</p></td><td><p>全部下层包</p></td><td><p>被任何包反向 import</p></td></tr>
+    <tr><td><p><b>packages/schema</b></p></td><td><p>文档模型、迁移、类型推导</p></td><td><p>zod</p></td><td><p>React、UI、网络</p></td></tr>
+    <tr><td><p><b>packages/engine</b></p></td><td><p>时钟、求值、播放调度、帧合成</p></td><td><p>schema</p></td><td><p>React、ui、data、apps</p></td></tr>
+    <tr><td><p><b>packages/editor-core</b></p></td><td><p>选中、手势、命令、撤销、时间轴编辑逻辑</p></td><td><p>schema、engine</p></td><td><p>React、ui、data、apps</p></td></tr>
+    <tr><td><p><b>packages/ui</b></p></td><td><p>Radix 原语封装、设计令牌</p></td><td><p>Radix</p></td><td><p>data、apps、业务语义类型</p></td></tr>
+    <tr><td><p><b>packages/editor-ui</b></p></td><td><p>画布与时间轴视图组件、组件 stories</p></td><td><p>schema、engine、editor-core 的类型、ui</p></td><td><p>data、apps、直接调 Supabase</p></td></tr>
+    <tr><td><p><b>packages/data</b></p></td><td><p>类型化查询、保存与冲突处理、分享读路径</p></td><td><p>schema、supabase-js</p></td><td><p>任何 React 组件、editor-core</p></td></tr>
+  </tbody>
+</table>
+
+<h2 seq="auto">三条让聚焦生效的机制</h2>
+
+<ol>
+  <li><b>应用是组装根。</b><code>apps/editor</code> 只保留路由、Provider 与页面拼装，超过两屏的业务逻辑必须下沉到 <code>editor-core</code> 或 <code>editor-ui</code>。这样 Storybook、单测、导出都能直接引用，不必绕开应用壳。</li>
+  <li><b>单一出口。</b>每个包只有 <code>src/index.ts</code> 一个公开面；没显式导出的东西就是不存在的。这条逼着 API 收敛，也让并行开发时的契约面小得可控。</li>
+  <li><b>只跑受影响的包。</b>日常用 <code>turbo run test build --filter=...[origin/main]</code>，按依赖图反向选中受影响的包。改动 80% 的时候只触及一个应用加一个包，构建与测试时间不会随仓库增长而线性恶化。</li>
+</ol>
+
+<h2 seq="auto">依赖规则如何被强制</h2>
+
+<p>规则写进 <code>dependency-cruiser</code>，违规直接让 CI 失败，而不是写在文档里靠自觉。下面四条覆盖了最常见的越界：</p>
+
+<pre lang="js" caption=".dependency-cruiser.js（节选）" wrap="true"><code>module.exports = {
+  forbidden: [
+    { name: "no-app-import", severity: "error",
+      comment: "应用壳不可被任何包或应用反向引用",
+      from: { pathNot: "^apps/" }, to: { path: "^apps/" } },
+
+    { name: "schema-pure", severity: "error",
+      comment: "模型层不得依赖视图与网络",
+      from: { path: "^packages/schema/" },
+      to: { path: "^(packages/(ui|editor-ui|data)|node_modules/react)" } },
+
+    { name: "engine-no-react", severity: "error",
+      comment: "内核必须能跑在浏览器、Node 与 Edge Function 三处",
+      from: { path: "^packages/engine/" },
+      to: { path: "^(packages/(ui|editor-ui|data)|node_modules/react|apps)" } },
+
+    { name: "view-no-data", severity: "error",
+      comment: "视图层不直接访问数据，读写一律经 data 包",
+      from: { path: "^packages/(ui|editor-ui)/" },
+      to: { path: "^(packages/data|node_modules/@supabase)" } },
+  ],
+  options: { doNotFollow: { path: "node_modules" } },
+};</code></pre>
+
+<p>深层引用用另一条更彻底的办法封死：每个包的 <code>package.json</code> 只声明 <code>"exports": { ".": "./src/index.ts" }</code>，越层 import 在解析阶段就会失败，比 lint 规则更难绕过。包内不产出 <code>dist</code>，用 <code>workspace:*</code> 直接引用源码；唯一的例外是 <code>schema</code>，它要能被 Deno 端的 Edge Function 直接 import，入口需保持无副作用。</p>
+
+<h2 seq="auto">起步规模与拆分时机</h2>
+
+<p>不必一次拆到六个包，过度拆分会把时间耗在配置上。起步只要 <code>schema</code>、<code>engine</code>、<code>ui</code> 三个包加两个应用，把编辑器业务逻辑先放在 <code>apps/editor/src/core</code>。出现下列任一情况再抽成独立包：出现第二个消费者（例如播放页也要用这套逻辑）、纯逻辑单测超过 30 条、或该目录同时有两人以上在改。这三条正是"变更边界、测试方式、所有权"的具体化。</p>
+
+<h1 seq="auto">性能预算</h1>
+
+<table>
+  <colgroup><col width="180" /><col width="220" /><col width="420" /></colgroup>
+  <thead>
+    <tr><th><p>项目</p></th><th><p>预算</p></th><th><p>达成手段</p></th></tr>
+  </thead>
+  <tbody>
+    <tr><td><p><b>编辑器首包</b></p></td><td><p>≤ 320KB gzip</p></td><td><p>属性面板、模板、导出模块按需加载；Radix 按组件引入，不整包引入</p></td></tr>
+    <tr><td><p><b>renderer 包</b></p></td><td><p>≤ 60KB</p></td><td><p>零第三方运行时依赖，动画用纯函数实现而非动画库</p></td></tr>
+    <tr><td><p><b>单帧耗时</b></p></td><td><p>≤ 14ms（50 元素）</p></td><td><p>ref 直写样式、时间轴虚拟化、避免每帧 setState</p></td></tr>
+    <tr><td><p><b>并发解码</b></p></td><td><p>≤ 4 路</p></td><td><p>视频元素池 + 预载窗口 + 代理文件</p></td></tr>
+    <tr><td><p><b>保存开销</b></p></td><td><p>上行 ≤ 1 次 / 3s</p></td><td><p>节流合并、只传变更 diff、失败退避重试</p></td></tr>
+    <tr><td><p><b>播放页首帧</b></p></td><td><p>≤ 2s（4G）</p></td><td><p>首场景资源优先、后续场景懒加载、封面图占位</p></td></tr>
+  </tbody>
+</table>
+
+<h1 seq="auto">部署与环境</h1>
+
+<table>
+  <colgroup><col width="110" /><col width="300" /><col width="410" /></colgroup>
+  <thead>
+    <tr><th><p>环境</p></th><th><p>载体</p></th><th><p>用途与数据</p></th></tr>
+  </thead>
+  <tbody>
+    <tr><td><p><b>本地</b></p></td><td><p>Vite 开发服务器 + supabase start</p></td><td><p>本地 Postgres 与 Storage，可重置；集成测试跑在本地实例上</p></td></tr>
+    <tr><td><p><b>预览</b></p></td><td><p>Vercel Preview + Supabase 分支数据库</p></td><td><p>每个 PR 一个预览地址，用于设计与产品走查</p></td></tr>
+    <tr><td><p><b>生产</b></p></td><td><p>Vercel 生产环境 + Supabase Pro</p></td><td><p>独立项目，迁移通过 CI 应用，禁止手工改表</p></td></tr>
+  </tbody>
+</table>
+
+<h1 seq="auto">风险与技术债</h1>
+
+<p>下面六项按"会不会拖垮 M3"排序，前两项必须在 M1 出原型，不能等到集成阶段再验证。</p>
+
+<table>
+  <colgroup><col width="180" /><col width="270" /><col width="370" /></colgroup>
+  <thead>
+    <tr><th><p>风险</p></th><th><p>影响</p></th><th><p>缓解与观测</p></th></tr>
+  </thead>
+  <tbody>
+    <tr><td><p><b>导出一致性</b></p></td><td><p>Canvas 重绘的文字与 DOM 排版有像素差，用户会截图对比</p></td><td><p>共用排版参数、预载字体、像素比对测试守住阈值；必要时对文字层改用无头渲染</p></td></tr>
+    <tr><td><p><b>视频解码与 seek</b></p></td><td><p>多路视频卡顿、拖动进度条黑屏</p></td><td><p>元素池 + rVFC 确认帧 + 代理文件；限制单场景视频层数</p></td></tr>
+    <tr><td><p><b>WebCodecs 兼容</b></p></td><td><p>Safari 编码能力不完整，导出直接失败</p></td><td><p>能力探测后降级为实时录制，并在界面标注"低兼容模式"</p></td></tr>
+    <tr><td><p><b>大文件带宽成本</b></p></td><td><p>500MB 视频反复预览会快速消耗额度</p></td><td><p>编辑器一律用 720p 代理，原片只走导出；上调上限需先核算成本</p></td></tr>
+    <tr><td><p><b>RLS 性能与可维护</b></p></td><td><p>跨表策略拖慢列表查询，规则分散难以审计</p></td><td><p>策略单表判定、集中写在迁移文件、用 security definer 函数封装复杂判定</p></td></tr>
+    <tr><td><p><b>快照存储膨胀</b></p></td><td><p>每项目 30 个全量快照，长期占用显著</p></td><td><p>一期先全量，超出阈值后改为 patch 链加周期 checkpoint</p></td></tr>
+  </tbody>
+</table>
+
+<p>明确的技术债，登记在册而非默认遗忘：快照全量存储、模板硬编码在前端包内、导出不含字幕烧录、缺少协作所需的数据结构预留。这四项在一期都是有意为之的简化，改动成本已在本文标注。</p>
