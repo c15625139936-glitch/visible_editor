@@ -1,0 +1,134 @@
+/**
+ * T30 五区组装的行为用例（jsdom）。
+ *
+ * 覆盖派发书能自动化的两条：A4（面板 → doc，落本体且不写 props）与 A2 右半（空态），
+ * 外加拖动"一次写"与整树冒烟。A3（doc → 画布）与 A5（拖动计数）按派发书是**手动**——
+ * jsdom 无布局，getBoundingClientRect 恒 0，硬写 hit-test 只会得到永远绿的假用例。
+ */
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import type { Root } from "react-dom/client";
+import { safeParseDoc } from "@repo/schema";
+import type { Doc, Element, TextElement } from "@repo/schema";
+import { EditorProvider, useEditor } from "./app-provider.tsx";
+import { InspectorPanel } from "./InspectorPanel.tsx";
+import { App } from "./App.tsx";
+import { INITIAL_DOC } from "./fixture.ts";
+
+let container: HTMLDivElement;
+let root: Root | null = null;
+
+/** Probe：把最新 context 顶出来给断言用（不是被测对象，只是取数管道） */
+let latest: ReturnType<typeof useEditor>;
+function Probe(): null {
+  latest = useEditor();
+  return null;
+}
+
+function findElement(doc: Doc, id: string): Element {
+  const scene = doc.scenes[0];
+  if (scene === undefined) throw new Error("fixture 无场景");
+  const element = scene.elements.find((item) => item.id === id);
+  if (element === undefined) throw new Error(`找不到元素 ${id}`);
+  return element;
+}
+
+/** 受控 textarea 改值：走原生 value setter + input 事件，React 才会认到 onChange */
+function typeInto(id: string, value: string): void {
+  const el = document.getElementById(id);
+  if (!(el instanceof HTMLTextAreaElement) && !(el instanceof HTMLInputElement)) {
+    throw new Error(`控件 ${id} 不存在或不是可输入元素`);
+  }
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+  if (setter === undefined) throw new Error("value setter 缺失");
+  act(() => {
+    setter.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function mount(selectedId: string | null): void {
+  root = createRoot(container);
+  act(() => {
+    root?.render(
+      <EditorProvider initialDoc={INITIAL_DOC} initialSelectedId={selectedId}>
+        <InspectorPanel />
+        <Probe />,
+      </EditorProvider>,
+    );
+  });
+}
+
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+afterEach(() => {
+  act(() => {
+    root?.unmount();
+  });
+  root = null;
+  container.remove();
+});
+
+describe("EditorProvider 数据流（A4 / 裁定一）", () => {
+  it("面板改文字 → doc 里落元素本体，不新增 props，文档仍合法", () => {
+    mount("t1");
+    typeInto("t1:text", "改后的标题");
+
+    const element = findElement(latest.doc, "t1");
+    expect((element as TextElement).text).toBe("改后的标题");
+    // 裁定一：props 只由 T27 关键帧命令写。面板改值不得在元素上塞 props 键。
+    expect("props" in element, "面板写入污染了 props 覆盖表").toBe(false);
+    // 落本体后文档必须还能被 schema 收（strictObject 会拒任何多余键，含 props）
+    expect(safeParseDoc(latest.doc).success, "写回后文档不再合法").toBe(true);
+  });
+
+  it("未选中 → 右栏给空态文案，不渲染半成品面板", () => {
+    mount(null);
+    expect(latest.selectedElement).toBeNull();
+    expect(container.textContent).toContain("未选中元素");
+    expect(container.querySelector('[data-role="ui-inspector"]')).toBeNull();
+  });
+});
+
+describe("拖动一次写（裁定三 / A5 的自动化替身）", () => {
+  it("patchFields 两条叶子合并成一次 doc 变更，未触及元素引用不变", () => {
+    mount("t1");
+    const before = latest.doc;
+    const untouchedBefore = findElement(before, "s1");
+
+    act(() => {
+      latest.patchFields("t1", [
+        ["transform.x", 0.5],
+        ["transform.y", 0.6],
+      ]);
+    });
+
+    const moved = findElement(latest.doc, "t1");
+    expect(moved.transform.x).toBe(0.5);
+    expect(moved.transform.y).toBe(0.6);
+    expect("props" in moved).toBe(false);
+    // 一次 patchFields = 一次 setDoc：doc 引用变了，但同场景另一元素引用不变（结构共享）
+    expect(latest.doc).not.toBe(before);
+    expect(findElement(latest.doc, "s1")).toBe(untouchedBefore);
+  });
+});
+
+describe("整树装配冒烟", () => {
+  it("App 渲染出五区外壳与画布交互层，不抛错", () => {
+    root = createRoot(container);
+    act(() => {
+      root?.render(<App />);
+    });
+    expect(container.querySelector('[data-role="editor-shell"]')).not.toBeNull();
+    expect(container.querySelector('[data-role="ui-viewport"]')).not.toBeNull();
+    expect(container.querySelector('[data-role="ui-element-layer"]')).not.toBeNull();
+    // T30 底栏是静态占位，区里零 t 求值——只验它在，不验内容
+    expect(container.querySelector('[data-role="editor-timelinebar"]')).not.toBeNull();
+  });
+});

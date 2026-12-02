@@ -202,10 +202,26 @@ export function FieldRow(props: FieldRowProps): ReactElement {
   // select 不走上面的通用 patch：串值会撞车（400 / "400"），按下标取才保原类型；越界不回写
   const patchSelect = (index: number): void => {
     const original = selectPatchValue(field, index);
-    if (original !== undefined) props.onPatch(field.key, original);
+    if (original !== undefined) {
+      props.onPatch(field.key, original);
+      return;
+    }
+    // 挂账（CHG-025）：越界不回写是对的——不把非法下标塞进文档，语义不动；
+    // 但要留一条可诊断的提示，否则用户只会看到"选了没反应"。带 key 与下标定位。
+    console.warn(
+      `属性面板 select 回写落空：key=${field.key} optionIndex=${String(index)} 不在候选内`,
+    );
   };
+  // 挂账（CHG-025）：可动画属性只加 title 说明，不加图标、不改布局——视觉方案等 T27 定
+  const animatableHint =
+    field.animatable === undefined ? undefined : "该属性可动画（关键帧待 T27）";
   return (
-    <div data-role="ui-inspector-field" data-control={field.control} style={ROW_STYLE}>
+    <div
+      data-role="ui-inspector-field"
+      data-control={field.control}
+      style={ROW_STYLE}
+      {...(animatableHint === undefined ? {} : { title: animatableHint })}
+    >
       {/* htmlFor 与控件 id 同串：点 label 就能聚焦，不靠 onClick 补一遍 */}
       <label htmlFor={id} style={LABEL_STYLE}>
         {field.label}
