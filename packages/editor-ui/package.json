@@ -39,6 +39,7 @@
     "@repo/engine": "workspace:*",
     "@repo/editor-core": "workspace:*",
     "@repo/element-spec": "workspace:*",
+    "@repo/renderer": "workspace:*",
     "@repo/ui": "workspace:*"
   },
   "peerDependencies": {
@@ -46,7 +47,9 @@
   },
   "devDependencies": {
     "react": "catalog:",
+    "react-dom": "catalog:",
     "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
     "@microsoft/api-extractor": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",

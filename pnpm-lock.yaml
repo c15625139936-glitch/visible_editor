@@ -179,6 +179,9 @@ importers:
       '@repo/engine':
         specifier: workspace:*
         version: link:../engine
+      '@repo/renderer':
+        specifier: workspace:*
+        version: link:../renderer
       '@repo/schema':
         specifier: workspace:*
         version: link:../schema
@@ -192,9 +195,15 @@ importers:
       '@types/react':
         specifier: 'catalog:'
         version: 19.3.3
+      '@types/react-dom':
+        specifier: 'catalog:'
+        version: 19.3.0(@types/react@19.3.3)
       react:
         specifier: 'catalog:'
         version: 19.3.1
+      react-dom:
+        specifier: 'catalog:'
+        version: 19.3.1(react@19.3.1)
       typescript:
         specifier: 'catalog:'
         version: 5.9.3
