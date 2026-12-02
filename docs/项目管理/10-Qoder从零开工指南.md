@@ -461,9 +461,18 @@ node -e "const m = require('./packages/smoke/dist/index.cjs'); console.log('cjs'
 ```bash
 cd ~/Projects/visual-editor
 unzip -o ~/Downloads/visual-editor-skeleton.zip -d .
-rm -rf packages/smoke
+rm -rf packages/smoke .tmp-tool-results
+git init -b main
 pnpm install
 pnpm build && pnpm test && pnpm typecheck
+```
+
+**两个必须补的动作**：① 压缩包不带 `.git`，解压出来的目录**不是 git 仓库**，不 `git init` 后面 `git commit` 会直接报 `fatal: not a git repository`；② macOS 自带 `unzip` 不认 UTF-8 标志，中文目录名会显示成 `???`。如果 `ls docs` 看到问号，改用 Python 重解压（它按 UTF-8 还原文件名）：
+
+```bash
+rm -rf docs
+python3 -c "import zipfile; zipfile.ZipFile('/Users/Zhuanz/Downloads/visual-editor-skeleton.zip').extractall('.')"
+ls docs/项目管理 | head
 ```
 
 这个包里 **`apps/editor` 已经带好可运行的最小壳**（`App.tsx` 里 `import { SCHEMA_VERSION } from "@repo/schema"`），所以解压完可以直接跳到 Step 8 验 G4，不必自己建壳。
@@ -646,11 +655,13 @@ EOF
 起服务并验：
 
 ```bash
-pnpm --filter @repo/editor dev > /tmp/editor-dev.log 2>&1 &
+nohup pnpm --filter @repo/editor dev > /tmp/editor-dev.log 2>&1 < /dev/null &
 sleep 8
 curl -s -o /dev/null -w "%{http_code}\n" http://localhost:5173/
 tail -20 /tmp/editor-dev.log
 ```
+
+`< /dev/null` 不能省：后台进程如果还挂着终端的 stdin，zsh 会把它置为 `suspended (tty input)`，服务随之停住，后面再 `curl` 就是 `000`。这也是为什么第一次 200、之后三次 000。
 
 期望 `200`。看到 5173 端口占用，先 `lsof -ti:5173 | xargs kill -9`。
 
@@ -679,6 +690,8 @@ git tag baseline-skeleton
 | Qoder 不遵守规则 | 规则没被读到 | 确认 `.qoder/rules/*.md` 在项目根；重启会话；`/memory` 查看 |
 | `qodercn: command not found` | PATH 没刷新 | `source ~/.zshrc`（bash 用 `.bashrc`），或重开终端 |
 | 拉包慢 / 403 | 镜像源缺版本 | 临时 `pnpm install --registry=https://registry.npmjs.org` |
+| `fatal: not a git repository` | 解压出来的目录没有 `.git` | `git init -b main` 后再 commit |
+| `curl` 返回 `000`，进程显示 `suspended (tty input)` | 后台 dev 仍读终端 stdin | 启动加 `< /dev/null`，或改用 `nohup` |
 | `Unknown option: 'if-present'` | `pnpm -r exec` 不支持该参数 | 改成 `pnpm -r --if-present run <script>`，脚本写在每个包里 |
 | `TS5097: import path can only end with '.ts' ...` | tsconfig 没开允许后缀 | `tsconfig.base.json` 加 `"allowImportingTsExtensions": true` |
 | `exactOptionalPropertyTypes` 一片红 | 第三方类型与严格模式冲突 | 只对该包在 tsconfig 里关掉这一条，不要全仓关 |
