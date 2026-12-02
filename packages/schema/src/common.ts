@@ -44,6 +44,11 @@ export const Timing = z.strictObject({
   duration: Milliseconds.min(1),
 });
 
+// 几何与时间的推导类型：renderer / editor-core 只取类型时要的是这两个，
+// 不在各自包里再写一份形状（两份定义必然漂移）。
+export type Transform = z.infer<typeof Transform>;
+export type Timing = z.infer<typeof Timing>;
+
 /**
  * 可动画属性枚举。`AnimationTrack.property` 与 `element-spec` 的 `FieldSpec.animatable`
  * 都从这里取，避免字面量在两处各写一份而漂移（见 CHG-007）。
