@@ -5,7 +5,7 @@
  * 这些数是人手算出来的，不从被测模块取常量，也不在断言里重写一遍除法。
  *
  * 环境是 Node，没有真 DOM：拖动路径靠 hit-test 的纯函数覆盖（beginDrag / dragStep），
- * 整串手势靠文件末尾的拖动状态机覆盖（pointerDownOnElement / pointerMoveWithDrag /
+ * 整串手势靠 drag-state 的拖动状态机覆盖（pointerDownOnElement / pointerMoveWithDrag /
  * pointerUpFromDrag）——locked 那条拦截要的是「点一下再拖动，onSelect 一次、
  * onTransformChange 零次」这种调用次数结论，靠读组件源码断不出来。
  * 组件里只剩"把 pointer 事件喂给状态机、把结果交给宿主"这一层皮。
@@ -25,15 +25,17 @@ import {
   beginDrag,
   clamp01,
   dragStep,
+  screenDeltaToRelative,
+  type RelativeDelta,
+} from "./hit-test";
+import {
   pointerDownOnElement,
   pointerMoveWithDrag,
   pointerUpFromDrag,
-  screenDeltaToRelative,
   type DragBox,
   type DragTarget,
   type PointerHost,
-  type RelativeDelta,
-} from "./hit-test";
+} from "./drag-state";
 
 /**
  * 画布与场景都过 schema 造：默认值会把缺省项补齐，
@@ -339,12 +341,15 @@ describe("拖动状态机与 locked 拦截", () => {
       fileURLToPath(new URL("./ElementLayer.tsx", import.meta.url)),
       "utf8",
     );
-    expect(layerSource).toContain("locked: resolved.element.locked");
+    expect(layerSource, "命中项的 locked 该从 snapshot 取").toMatch(
+      /locked:\s*[A-Za-z_$][\w$.]*\s*[,}]/,
+    );
     expect(layerSource).toContain("pointerDownOnElement(host, dragRef, item, event)");
     // 只给真起拖了的元素捕获指针，锁定元素的 move / up 不绕这一圈
     expect(layerSource).toContain("if (dragRef.current !== null)");
-    // 反向：不许把 locked 写死成常量（上面的正向已足以证明这条不是空跑）
-    expect(layerSource).not.toMatch(/locked:\s*(?:false|true)/);
+    // 反向：不许把 locked 写死成布尔字面量。正向只匹配属性名，不锁死取值来源，
+    // 上游改字段名（element.locked → element.isLocked）不应当在这里误报。
+    expect(layerSource).not.toMatch(/locked:\s*(?:false|true)\b/);
   });
 
   it("同一串手势落在未锁定元素上必须发增量（否则「永远不拖」也能过）", () => {
@@ -435,7 +440,7 @@ describe("目录边界", () => {
   it("canvas 目录不出现元素样式：绘制属于 renderer", () => {
     const sources = sourcesIn(canvasDir);
     // 先确认扫到了东西，空目录会让这条门禁永远绿
-    expect(sources.length).toBe(3);
+    expect(sources.length).toBe(4);
     const banned: readonly { label: string; pattern: RegExp }[] = [
       { label: "色值字面量", pattern: /#[0-9a-fA-F]{3,8}/ },
       { label: "color 声明", pattern: /\bcolor\s*:/ },

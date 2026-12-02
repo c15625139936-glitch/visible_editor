@@ -15,8 +15,9 @@
  * 两层叠起来元素就会跑偏。本层的 `scale` 只服务两件事：
  * 把屏幕位移换算成相对增量（hit-test），以及选中框的线宽补偿。
  *
- * 锁定（`locked`）在这一层拦：它是文档字段，面板与宿主都不拦元素位移，
- * 而拖动是唯一能改坐标的手势——不拦就会静默改数据并落盘（CHG-023）。
+ * 锁定（`locked`）在这一层拦（具体规则在 `drag-state.ts`）：它是文档字段，
+ * 面板与宿主都不拦元素位移，而拖动是唯一能改坐标的手势——
+ * 不拦就会静默改数据并落盘（CHG-023）。
  * 拦的只是起拖：命中、选中、光标、外观一律照旧，锁拦「改」不拦「选」。
  */
 import { useRef } from "react";
@@ -24,15 +25,14 @@ import type { PointerEvent as ReactPointerEvent, CSSProperties, ReactNode } from
 import type { Canvas, Scene } from "@repo/schema";
 import { SceneRenderer, toPixelRect, type PixelRect, type RenderSnapshot } from "@repo/renderer";
 import { SelectionBox } from "./SelectionBox";
+import type { CanvasMetrics, RelativeDelta } from "./hit-test";
 import {
   pointerDownOnElement,
   pointerMoveWithDrag,
   pointerUpFromDrag,
-  type CanvasMetrics,
   type DragState,
   type PointerHost,
-  type RelativeDelta,
-} from "./hit-test";
+} from "./drag-state";
 
 export interface ElementLayerProps {
   scene: Scene;

@@ -13,11 +13,8 @@
  * 后面做缩放手柄（T24）时高度增量要除以 `canvasW · scale`（跟着宽度走），
  * 别顺手复用这里的 dy，那是两套不同的换算。
  *
- * 文件末尾那三个 `pointer*` 函数是**拖动状态机**（T19 收尾，CHG-023 裁定）：
- * 把「选不选 / 起不起拖 / 记不记起始帧 / 发不发增量」收进纯函数，
- * 组件只剩 `useRef` 持状态 + 转发事件。这样 `locked` 那条拦截不必靠真 DOM，
- * 一串 pointerdown → pointermove → pointerup 在 Node 里就能跑完并数回调。
- * 状态机只在交互层内部用，不进 index：宿主需要的是 `<ElementLayer />`。
+ * 本文件**只有换算**：什么该选中、什么该起拖、锁不锁，全部在 `drag-state.ts`。
+ * 两者都零 React，所以拖动路径的数学与决定都能在 Node 里逐条断言。
  */
 
 /** 一次换算所需的画布度量：画布尺寸（画布 px）与显示倍率（屏幕 px / 画布 px） */
@@ -84,76 +81,4 @@ export function dragStep(
     anchor: { clientX, clientY },
     delta: screenDeltaToRelative(clientX - anchor.clientX, clientY - anchor.clientY, metrics),
   };
-}
-
-/* ------------------------------------------------------------------ *
- * 拖动状态机（T19 收尾：locked 只拦「改」，不拦「选」）
- * ------------------------------------------------------------------ */
-
-/** 一次进行中的拖动：拖的是哪个元素 + 上一个采样点；`null` 表示当前没在拖 */
-export interface DragState {
-  id: string;
-  anchor: DragAnchor;
-}
-
-/** 拖动状态的容器：组件里由 `useRef` 顶替，用例里一个普通对象就能串起整串手势 */
-export interface DragBox {
-  current: DragState | null;
-}
-
-/** pointerdown 命中时要交代的两件事：拖哪个元素、它锁没锁 */
-export interface DragTarget {
-  id: string;
-  locked: boolean;
-}
-
-/** 指针采样点：React 的 `PointerEvent` 结构上就满足它，不必再包一层 */
-export interface DragPointer {
-  clientX: number;
-  clientY: number;
-}
-
-/** 交互层宿主：增量换算的基准 + 两个回调（不给 `onTransformChange` 就等于不许拖） */
-export interface PointerHost {
-  metrics: CanvasMetrics;
-  onSelect?: ((id: string) => void) | undefined;
-  onTransformChange?: ((id: string, delta: RelativeDelta) => void) | undefined;
-}
-
-/**
- * pointerdown 命中一个元素：选中照做，起不起拖看两条硬条件。
- *
- * `locked` 是文档字段（schema 的 `baseFields`），不是一种 UI 偏好：面板不拦、
- * 宿主也不拦，所以只能在这里拦——否则用户拖一下锁定元素，坐标就被改并落盘，
- * 这条链上没有任何一环会报错。
- *
- * 拦截只到「不记起始帧」为止：`box.current` 停在 `null`，之后的 pointermove
- * 一次增量也发不出去。锁定不改选中、不画锁标、不动光标。
- */
-export function pointerDownOnElement(
-  host: PointerHost,
-  box: DragBox,
-  target: DragTarget,
-  pointer: DragPointer,
-): void {
-  host.onSelect?.(target.id);
-  // 先清掉上一次可能残留的拖动状态，再决定这次要不要重新起拖
-  box.current = null;
-  if (target.locked || host.onTransformChange === undefined) return;
-  box.current = { id: target.id, anchor: beginDrag(pointer.clientX, pointer.clientY) };
-}
-
-/** pointermove：只有正在拖的元素才发增量，发完把采样点推到本帧 */
-export function pointerMoveWithDrag(host: PointerHost, box: DragBox, pointer: DragPointer): void {
-  const drag = box.current;
-  const change = host.onTransformChange;
-  if (drag === null || change === undefined) return;
-  const step = dragStep(drag.anchor, pointer.clientX, pointer.clientY, host.metrics);
-  box.current = { id: drag.id, anchor: step.anchor };
-  change(drag.id, step.delta);
-}
-
-/** pointerup / pointercancel：拖动状态一律清空（不区分正常结束与中途取消） */
-export function pointerUpFromDrag(box: DragBox): void {
-  box.current = null;
 }
