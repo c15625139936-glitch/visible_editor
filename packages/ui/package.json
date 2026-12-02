@@ -21,18 +21,19 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./tokens.css": "./dist/tokens.css",
     "./package.json": "./package.json"
   },
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
-    "build": "vite build",
+    "build": "vite build && cp src/tokens.css dist/tokens.css",
     "dev": "vite build --watch",
-    "test": "vitest run --passWithNoTests",
+    "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",
     "lint:pkg": "publint --strict",
-    "check:exports": "attw --pack ."
+    "check:exports": "attw --pack . --exclude-entrypoints ./tokens.css"
   },
   "dependencies": {},
   "peerDependencies": {
@@ -40,7 +41,9 @@
   },
   "devDependencies": {
     "react": "catalog:",
+    "react-dom": "catalog:",
     "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
     "@microsoft/api-extractor": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
