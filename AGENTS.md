@@ -15,7 +15,7 @@
 
 ## 2. 技术栈
 
-React 19 · TypeScript 5.9 · Radix UI · Zod 4 · Vite 8（library mode）· Vitest 5 · Storybook · Supabase · pnpm + turbo。
+React 19 · TypeScript 5.9 · Zod 4 · Vite 8（library mode）· Vitest 5 · Storybook · Supabase · pnpm + turbo。**Radix UI 一期不引入**（原始技术栈所列；`ui` 用原生元素 + CSS 令牌，弹层类复合组件待命令体系需要时再引，见 CHG-019）。
 
 **版本只有一个来源**：`pnpm-workspace.yaml` 的 `catalog`。任何 `package.json` 里出现具体版本号都是错误，一律写 `catalog:`。
 

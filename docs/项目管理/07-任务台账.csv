@@ -14,7 +14,7 @@ X06,W0-X,W0-X,四种元素渲染器 + 注册表 + 未知类型兜底,R3,renderer
 X07,W0-X,W0-X,只读宿主 SceneRenderer + renderToCanvas 离屏入口,R3,renderer,X06,宿主组件 + 导出入口,同文档同 t，编辑器画布与 export 模式逐像素差异 < 0.5%,merged,通过（结构段 14 用例；像素段待 T39）,R3,,2026-12-02,见 CHG-015/017
 X09,W0-X,W0-X,一致性门禁 G1 双向叶子覆盖 / G2 枚举值域 / G3 animatable 合法,R1,element-spec,X03,check:spec 脚本 + SYSTEM_FIELDS 名单,故意删一条 spec 字段，check:spec 退出码 1,merged,通过（11 用例 + 破坏性验证）,R1,,2026-12-02,见 CHG-018
 T07,W1,W1,设计令牌与主题变量,R4,ui,T05,`tokens.css` 颜色/字号/间距,三套主题切换正常,backlog,未验证,,,,
-T08,W1,W1,八个基础原语封装,R4,ui,T05,Button/Dialog/Popover/Menu/Select/Slider/Switch/Tooltip,每原语一 story，a11y 无 critical,backlog,未验证,,,,
+T08,W1,W1,输入类原语封装（5 个，Input/Textarea/Select/NumberInput/Switch）,R4,ui,T05,5 个组件 + tokens.css,5 条 SSR 用例；色值只在 tokens.css,merged,通过（7 用例；story 归 T09）,R4,,2026-12-02,见 CHG-019/020
 T09,W1,W1,Storybook 工作区与插件,R4,storybook,T05,`.storybook` 配置 + a11y 插件,`storybook build`,backlog,未验证,,,,
 T10,W1,W1,时钟：audio 与 rAF 双源同步,R1,engine,T02,Clock 实现 + 速率映射,60s 漂移 < 10ms 单测,backlog,未验证,,,,
 T11,W1,W1,五种缓动与插值,R1,engine,T02,`easing.ts`,t=0 / t=1 边界值单测,backlog,未验证,,,,
