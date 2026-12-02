@@ -32,6 +32,20 @@ function dualTypeEntries(distDir: string): Plugin {
   };
 }
 
+/**
+ * 把包名展开成“自身及其子路径”的正则。
+ *
+ * rollup / rolldown 的 `external` 字符串是**全文匹配**：写 "react" 不会挡住
+ * automatic JSX runtime 生成的 `import ... from "react/jsx-runtime"`，
+ * 于是 react 的内部实现（约 300 行，带 `require` 兼容层）会被打进库产物，
+ * ESM 产物在浏览器里直接报 `require is not defined`。peer 依赖必须连子路径一起外置。
+ */
+function externalPatterns(names: readonly string[]): RegExp[] {
+  return names.map(
+    (name) => new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:/|$)`),
+  );
+}
+
 export function defineLibConfig(
   options: LibConfigOptions,
   overrides: UserConfig = {},
@@ -44,10 +58,10 @@ export function defineLibConfig(
   };
 
   // 依赖一律外置：库不打包运行时依赖，避免出现第二份 React / zod 实例
-  const external = [
+  const external = externalPatterns([
     ...Object.keys(pkg.dependencies ?? {}),
     ...Object.keys(pkg.peerDependencies ?? {}),
-  ];
+  ]);
 
   return defineConfig({
     root: options.root,
