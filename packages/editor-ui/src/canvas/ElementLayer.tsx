@@ -14,6 +14,10 @@
  * 所以**不给 `<SceneRenderer>` 传 `scale`**——它自己会再乘一次 `transform: scale()`，
  * 两层叠起来元素就会跑偏。本层的 `scale` 只服务两件事：
  * 把屏幕位移换算成相对增量（hit-test），以及选中框的线宽补偿。
+ *
+ * 锁定（`locked`）在这一层拦：它是文档字段，面板与宿主都不拦元素位移，
+ * 而拖动是唯一能改坐标的手势——不拦就会静默改数据并落盘（CHG-023）。
+ * 拦的只是起拖：命中、选中、光标、外观一律照旧，锁拦「改」不拦「选」。
  */
 import { useRef } from "react";
 import type { PointerEvent as ReactPointerEvent, CSSProperties, ReactNode } from "react";
@@ -21,10 +25,12 @@ import type { Canvas, Scene } from "@repo/schema";
 import { SceneRenderer, toPixelRect, type PixelRect, type RenderSnapshot } from "@repo/renderer";
 import { SelectionBox } from "./SelectionBox";
 import {
-  beginDrag,
-  dragStep,
+  pointerDownOnElement,
+  pointerMoveWithDrag,
+  pointerUpFromDrag,
   type CanvasMetrics,
-  type DragAnchor,
+  type DragState,
+  type PointerHost,
   type RelativeDelta,
 } from "./hit-test";
 
@@ -38,24 +44,20 @@ export interface ElementLayerProps {
   scale: number;
   /** 当前选中的元素 id；不在可见集合里就不画选中框 */
   selectedId?: string | null | undefined;
-  /** pointerdown 命中：宿主据此改选中态 */
+  /** pointerdown 命中：宿主据此改选中态（锁定的元素照样会回调） */
   onSelect?: ((id: string) => void) | undefined;
-  /** 拖动增量（相对值）；不给回调就不启动拖动 */
+  /** 拖动增量（相对值）；不给回调就不启动拖动，锁定的元素给也不启 */
   onTransformChange?: ((id: string, delta: RelativeDelta) => void) | undefined;
   /** 素材地址解析，原样透传给 `<SceneRenderer>` */
   resolveAsset?: ((url: string) => string) | undefined;
-}
-
-/** 一次进行中的拖动：拖的是哪个元素 + 上一个采样点 */
-interface DragState {
-  id: string;
-  anchor: DragAnchor;
 }
 
 /** 可见元素与它的像素矩形（顺序即 snapshot 顺序，不重排） */
 interface PlacedElement {
   id: string;
   rect: PixelRect;
+  /** 从文档带过来：true 就不起拖（交给状态机判） */
+  locked: boolean;
 }
 
 function hitStyle(rect: PixelRect): CSSProperties {
@@ -86,6 +88,7 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
     .map((resolved) => ({
       id: resolved.element.id,
       rect: toPixelRect(resolved.element.transform, canvas),
+      locked: resolved.element.locked,
     }));
 
   const selected =
@@ -93,34 +96,27 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
       ? undefined
       : placed.find((item) => item.id === selectedId);
 
-  function handlePointerDown(
-    event: ReactPointerEvent<HTMLDivElement>,
-    id: string,
-    draggable: boolean,
-  ): void {
+  /** 每次渲染重建都无害：它只持有这一帧的度量与回调，按下当时取值才不会被陈旧闭包坑 */
+  const host: PointerHost = { metrics, onSelect, onTransformChange };
+
+  function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>, item: PlacedElement): void {
     // 编辑态的拖动不该顺带选中文字或触发原生拖放
     event.preventDefault();
-    onSelect?.(id);
-    if (!draggable) return;
-    // 捕获后 pointermove / pointerup 都回到这个容器，指针甩出元素外也不会断
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragRef.current = { id, anchor: beginDrag(event.clientX, event.clientY) };
+    pointerDownOnElement(host, dragRef, item, event);
+    // 只给真的起拖了的元素捕获指针：捕获后 pointermove / pointerup 都回到这个
+    // 容器，指针甩出元素外也不会断；锁定元素不起拖，就不必绕这一圈
+    if (dragRef.current !== null) event.currentTarget.setPointerCapture(event.pointerId);
   }
 
   function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>): void {
-    const drag = dragRef.current;
-    const change = onTransformChange;
-    if (drag === null || change === undefined) return;
-    const step = dragStep(drag.anchor, event.clientX, event.clientY, metrics);
-    dragRef.current = { id: drag.id, anchor: step.anchor };
-    change(drag.id, step.delta);
+    pointerMoveWithDrag(host, dragRef, event);
   }
 
   function handlePointerUp(event: ReactPointerEvent<HTMLDivElement>): void {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
-    dragRef.current = null;
+    pointerUpFromDrag(dragRef);
   }
 
   const layerStyle: CSSProperties = {
@@ -140,7 +136,7 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
           data-element-id={item.id}
           style={hitStyle(item.rect)}
           onPointerDown={(event) => {
-            handlePointerDown(event, item.id, onTransformChange !== undefined);
+            handlePointerDown(event, item);
           }}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}

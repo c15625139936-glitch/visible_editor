@@ -5,7 +5,10 @@
  * 这些数是人手算出来的，不从被测模块取常量，也不在断言里重写一遍除法。
  *
  * 环境是 Node，没有真 DOM：拖动路径靠 hit-test 的纯函数覆盖（beginDrag / dragStep），
- * 组件里只剩"把 pointer 事件喂给纯函数、把结果交给宿主"这一层皮。
+ * 整串手势靠文件末尾的拖动状态机覆盖（pointerDownOnElement / pointerMoveWithDrag /
+ * pointerUpFromDrag）——locked 那条拦截要的是「点一下再拖动，onSelect 一次、
+ * onTransformChange 零次」这种调用次数结论，靠读组件源码断不出来。
+ * 组件里只剩"把 pointer 事件喂给状态机、把结果交给宿主"这一层皮。
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -18,7 +21,19 @@ import type { Canvas, Scene } from "@repo/schema";
 import type { RenderSnapshot } from "@repo/renderer";
 import { ElementLayer } from "./ElementLayer";
 import { SelectionBox } from "./SelectionBox";
-import { beginDrag, clamp01, dragStep, screenDeltaToRelative } from "./hit-test";
+import {
+  beginDrag,
+  clamp01,
+  dragStep,
+  pointerDownOnElement,
+  pointerMoveWithDrag,
+  pointerUpFromDrag,
+  screenDeltaToRelative,
+  type DragBox,
+  type DragTarget,
+  type PointerHost,
+  type RelativeDelta,
+} from "./hit-test";
 
 /**
  * 画布与场景都过 schema 造：默认值会把缺省项补齐，
@@ -210,6 +225,153 @@ describe("ElementLayer SSR", () => {
     expect(
       divsWithRole(markup, "ui-element-hit").map((tag) => attrOf(tag.attrs, "data-element-id")),
     ).toEqual(["el-a", "el-b", "el-c"]);
+  });
+});
+
+describe("拖动状态机与 locked 拦截", () => {
+  /** 度量与上面的用例同一组数：增量的期望值能直接复用 0.0260416666 那一串手算结果 */
+  const METRICS = { canvasW: 1920, canvasH: 1080, scale: 2 };
+
+  /** 一串手势的记录仪：没有 DOM，pointer 事件就是 clientX / clientY 两个数 */
+  function dragSpy(): {
+    host: PointerHost;
+    box: DragBox;
+    selected: string[];
+    changes: { id: string; delta: RelativeDelta }[];
+  } {
+    const selected: string[] = [];
+    const changes: { id: string; delta: RelativeDelta }[] = [];
+    const box: DragBox = { current: null };
+    const host: PointerHost = {
+      metrics: METRICS,
+      onSelect: (id) => {
+        selected.push(id);
+      },
+      onTransformChange: (id, delta) => {
+        changes.push({ id, delta });
+      },
+    };
+    return { host, box, selected, changes };
+  }
+
+  /** 按 id 取拖动目标：取不到直接抛，免得后面的断言对着 undefined 空跑 */
+  function targetOf(targets: DragTarget[], id: string): DragTarget {
+    const found = targets.find((item) => item.id === id);
+    if (found === undefined) throw new Error(`fixture 里没有可见元素 ${id}`);
+    return found;
+  }
+
+  /** 一个锁定、一个未锁，同一时刻都可见：两条用例跑的是完全相同的坐标 */
+  function buildLockScene(): {
+    scene: Scene;
+    snapshot: RenderSnapshot;
+    frozen: DragTarget;
+    loose: DragTarget;
+  } {
+    const scene = SceneSchema.parse({
+      id: "scene-lock",
+      name: "锁定用例",
+      duration: 4000,
+      elements: [
+        createElement("text", { locked: true }, { id: "el-frozen" }),
+        createElement("shape", { locked: false }, { id: "el-loose" }),
+      ],
+    });
+    const resolved: SceneSnapshot = resolveScene(scene, 1000);
+    // fixture 自己先对表：locked 没走通 schema / engine 时就红在这里，
+    // 不让下面的手势断言拿一份假数据空跑。
+    expect(resolved.elements.map((item) => item.visible)).toEqual([true, true]);
+    const targets: DragTarget[] = resolved.elements.map((item) => ({
+      id: item.element.id,
+      locked: item.element.locked,
+    }));
+    expect(targets).toEqual([
+      { id: "el-frozen", locked: true },
+      { id: "el-loose", locked: false },
+    ]);
+    return {
+      scene,
+      snapshot: resolved,
+      frozen: targetOf(targets, "el-frozen"),
+      loose: targetOf(targets, "el-loose"),
+    };
+  }
+
+  it("locked 元素 down → move → move → up：只选中一次，增量一次不发", () => {
+    const { scene, snapshot, frozen } = buildLockScene();
+    const { host, box, selected, changes } = dragSpy();
+
+    pointerDownOnElement(host, box, frozen, { clientX: 500, clientY: 300 });
+    // 起始帧记没记当场留证：拦截发生在 down，而不是「down 记下、move 里再拦」
+    const anchorAtDown = box.current;
+    pointerMoveWithDrag(host, box, { clientX: 600, clientY: 340 });
+    pointerMoveWithDrag(host, box, { clientX: 570, clientY: 322 });
+    pointerUpFromDrag(box);
+
+    expect(selected).toEqual(["el-frozen"]);
+    expect(changes, "锁定元素的一次拖动都不该送到宿主").toEqual([]);
+    expect(anchorAtDown, "locked 元素不该记下起始帧").toBeNull();
+
+    // 锁只拦「改」：命中盒与选中框照旧，也不给 locked 加任何外观
+    const markup = renderToStaticMarkup(
+      <ElementLayer
+        scene={scene}
+        snapshot={snapshot}
+        canvas={CANVAS}
+        scale={2}
+        selectedId="el-frozen"
+        onSelect={() => undefined}
+        onTransformChange={() => undefined}
+      />,
+    );
+    expect(divsWithRole(markup, "ui-element-hit")).toHaveLength(2);
+    expect(divsWithRole(markup, "ui-selection-box")).toHaveLength(1);
+    for (const hit of divsWithRole(markup, "ui-element-hit")) {
+      expect(hit.style).not.toContain("cursor");
+    }
+    // 不画锁标、不打 data-locked：CHG-023 只裁定了拦「改」，锁定外观没登记过任务，
+    // 想加得先有条目，不在这里顺手选一个样式。
+    expect(markup).not.toMatch(/locked|锁/);
+
+    // 组件 → 状态机的那一段接线，SSR 里看不见（没有 DOM 就发不出真 pointer 事件），
+    // 只能用源码钉住：这不是行为用例，是接线门禁。
+    const layerSource = readFileSync(
+      fileURLToPath(new URL("./ElementLayer.tsx", import.meta.url)),
+      "utf8",
+    );
+    expect(layerSource).toContain("locked: resolved.element.locked");
+    expect(layerSource).toContain("pointerDownOnElement(host, dragRef, item, event)");
+    // 只给真起拖了的元素捕获指针，锁定元素的 move / up 不绕这一圈
+    expect(layerSource).toContain("if (dragRef.current !== null)");
+    // 反向：不许把 locked 写死成常量（上面的正向已足以证明这条不是空跑）
+    expect(layerSource).not.toMatch(/locked:\s*(?:false|true)/);
+  });
+
+  it("同一串手势落在未锁定元素上必须发增量（否则「永远不拖」也能过）", () => {
+    const { loose } = buildLockScene();
+    const { host, box, selected, changes } = dragSpy();
+
+    pointerDownOnElement(host, box, loose, { clientX: 500, clientY: 300 });
+    expect(box.current).toEqual({ id: "el-loose", anchor: { clientX: 500, clientY: 300 } });
+
+    pointerMoveWithDrag(host, box, { clientX: 600, clientY: 340 });
+    expect(changes).toHaveLength(1);
+    expect(changes[0]?.id).toBe("el-loose");
+    expect(changes[0]?.delta.dx).toBeCloseTo(0.0260416666, 9);
+    expect(changes[0]?.delta.dy).toBeCloseTo(0.0185185185, 9);
+
+    // 采样点跟着前移：第二步是反向的一小段
+    pointerMoveWithDrag(host, box, { clientX: 570, clientY: 322 });
+    expect(changes).toHaveLength(2);
+    expect(changes[1]?.delta.dx).toBe(-0.0078125);
+    expect(changes[1]?.delta.dy).toBeCloseTo(-0.0083333333, 9);
+
+    pointerUpFromDrag(box);
+    expect(box.current).toBeNull();
+    pointerMoveWithDrag(host, box, { clientX: 900, clientY: 900 });
+    // 松手之后的移动不再补发增量
+    expect(changes).toHaveLength(2);
+    expect(selected).toEqual(["el-loose"]);
   });
 });
 
