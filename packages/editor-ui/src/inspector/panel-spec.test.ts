@@ -279,16 +279,12 @@ describe("inspector 目录的边界", () => {
 
 describe("CONTROL_BINDINGS 与 @repo/ui 导出面对表", () => {
   /**
-   * T08-fix2 没落地：`@repo/ui` 一期只交付 5 个原语，`Color` / `Slider` 在绑定表里是
-   * "将要存在"的名字（05 的 T08 行与 03 的 CHG-019 都写着 5 个，任务书里的这条前置是笔误）。
-   *
-   * 这不是豁免名单，是**带引信的缺口登记**：原语一补齐，下面的 `toEqual` 立刻变红，
-   * 逼人来把这里删空。留着不删，比"没映射就跳过字段"好不了多少——绑定表又变成
-   * "名字可以不存在"，而 T08-fix 刚立过规矩：排除不能只有一删。
+   * X08 一度挂着 `PENDING_PRIMITIVES = ["Color", "Slider"]`：带引信的缺口登记。
+   * T08-fix2 把两个原语补齐后它已引爆，数组删空，不再留"永久空名单"：
+   * 留着数组就是留着一条随时可以往里塞名字的口子，与"没映射就跳过字段"同病。
+   * 今后再要登记缺口，得先有 CHG 条目再说辞，而不是改一行常量。
    */
-  const PENDING_PRIMITIVES = ["Color", "Slider"] as const;
-
-  it("绑定表的原语要么已导出，要么在缺口清单里精确登记", async () => {
+  it("绑定表声明的原语全部已由 @repo/ui 导出，反向也无多余导出", async () => {
     const ui = await import("@repo/ui");
     const exported = Object.keys(ui)
       .filter((name) => /^[A-Z]/.test(name))
@@ -297,9 +293,9 @@ describe("CONTROL_BINDINGS 与 @repo/ui 导出面对表", () => {
     const declared = primitiveBindings();
     expect(declared).not.toHaveLength(0);
 
-    // 正向：缺口必须"恰好是这两条"——多出一条没登记要红，登记了却不缺也要红
+    // 正向：绑定表里写着的名字必须真在导出面上（改名不会编译报错，靠这条兜）
     const missing = declared.filter((name) => !exported.includes(name)).sort();
-    expect(missing).toEqual([...PENDING_PRIMITIVES].sort());
+    expect(missing, `绑定表引用了 @repo/ui 没导出的原语：${missing.join(", ")}`).toEqual([]);
 
     // 反向：已导出的原语没人绑定，说明面板用不到它，或绑定表漏了一行
     const unbound = exported.filter((name) => !declared.includes(name));

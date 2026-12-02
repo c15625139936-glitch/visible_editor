@@ -1,5 +1,5 @@
 /**
- * 五个原语共享的形状与外观（T08）。
+ * 七个原语共享的形状与外观（T08）。
  *
  * 刻意只做三件事：尺寸档、三态（受控由各自组件表达）、以及"令牌 → 样式"的映射。
  * 不放校验、不放格式化、不放任何业务语义：面板该不该禁用某个字段、
@@ -14,7 +14,7 @@ import { cn } from "../cn";
 /** 尺寸档；`md` 是默认档 */
 export type UiSize = "sm" | "md";
 
-/** 三态里除"受控值"之外的那两态 + 尺寸 + 面板要用的最小 DOM 属性，五个原语共用。
+/** 三态里除"受控值"之外的那两态 + 尺寸 + 面板要用的最小 DOM 属性，七个原语共用。
  *  其余 DOM 透传一概不开：多开一个 `...rest` 就多一条绕过受控约束的路。
  */
 export interface UiStateProps {
@@ -56,7 +56,8 @@ const FONT_SIZE: Record<UiSize, string> = {
 };
 
 /**
- * 输入类原语（Input / Textarea / Select / NumberInput）共用的外观。
+ * 输入类原语（Input / Textarea / Select / NumberInput / Color 的文本框 /
+ * Slider 的回显框）共用的外观。
  *
  * 禁用态换配色而不是降透明度：透明度会连带把文本也变淡，
  * 面板里读不清当前填的是什么值；`invalid` 只改边框色，
@@ -86,4 +87,15 @@ export function fieldStyle(size: UiSize, invalid: boolean, disabled: boolean): C
 /** 尺寸档解析：`undefined` 与显式传的默认档走同一条路 */
 export function resolveSize(size: UiSize | undefined): UiSize {
   return size ?? DEFAULT_SIZE;
+}
+
+/**
+ * 尺寸档 → 字号令牌。
+ *
+ * `input[type=range]` 没有文本，但 Chrome 会让它的轨道与拇指跟着 font-size 缩放，
+ * 所以 sm 档也得给它字号。单独开一个取值函数，是为了不让 Slider
+ * 再写一份 `FONT_SIZE` 这张表（两份档位表必然漂移）。
+ */
+export function fontSizeToken(size: UiSize): string {
+  return FONT_SIZE[size];
 }
