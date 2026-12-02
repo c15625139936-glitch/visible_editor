@@ -15,7 +15,7 @@ X07,W0-X,W0-X,只读宿主 SceneRenderer + renderToCanvas 离屏入口,R3,render
 X09,W0-X,W0-X,一致性门禁 G1 双向叶子覆盖 / G2 枚举值域 / G3 animatable 合法,R1,element-spec,X03,check:spec 脚本 + SYSTEM_FIELDS 名单,故意删一条 spec 字段，check:spec 退出码 1,merged,通过（11 用例 + 破坏性验证）,R1,,2026-12-02,见 CHG-018
 T07,W1,W1,设计令牌与主题变量,R4,ui,T05,`tokens.css` 颜色/字号/间距,三套主题切换正常,backlog,未验证,,,,
 T08,W1,W1,输入类原语封装（5 个，Input/Textarea/Select/NumberInput/Switch）,R4,ui,T05,5 个组件 + tokens.css,5 条 SSR 用例 + tokens.css 门禁（含悬空 var 检查）,merged,通过（8 用例；story 归 T09）,R4,,2026-12-02,见 CHG-019/020/021
-T08-fix2,W1,W1,补 Color 与 Slider 两个原语,R4,ui,T08、X08,2 个组件 + 2 条用例,8 种 control 全部有原语；清空 PENDING_PRIMITIVES 后转红,backlog,未验证,,,2026-12-02,见 CHG-019 补记
+T08-fix2,W1,W1,补 Color 与 Slider 两个原语,R4,ui,T08、X08,2 个组件 + 2 条用例 + alpha 保留用例,8 种 control 全部有原语（asset 为 deferred）；绑定表与导出双向齐全,merged,通过（10 用例）,R4,,2026-12-03,见 CHG-024
 T09,W1,W1,Storybook 工作区与插件,R4,storybook,T05,`.storybook` 配置 + a11y 插件,`storybook build`,backlog,未验证,,,,
 T10,W1,W1,时钟：audio 与 rAF 双源同步,R1,engine,T02,Clock 实现 + 速率映射,60s 漂移 < 10ms 单测,backlog,未验证,,,,
 T11,W1,W1,五种缓动与插值,R1,engine,T02,`easing.ts`,t=0 / t=1 边界值单测,backlog,未验证,,,,
@@ -33,7 +33,7 @@ T22,W2,W2,Web Audio 混音与音频条,R1,engine,T10、X03,混音图 + 淡入淡
 T23,W2,W2,类型化查询层（项目/文档/素材）,R5,data,T04,12 个函数实现,集成测试绿,backlog,未验证,,,,
 T24,W2,W2,自动保存与本地草稿,R5,data,T23,防抖保存 + 乐观锁,断网重连不丢改动,backlog,未验证,,,,
 T25,W2,W2,RLS 越权矩阵集成测试,R7,e2e,T06,双账号用例集,所有拒绝路径断言通过,backlog,未验证,,,,
-X08,W2,W2,属性面板生成器（只产 PanelSpec，零 React）,R3,editor-ui,X04、T08,panel-spec.ts + CONTROL_BINDINGS,四种元素面板零硬编码；临时加字段即自动出现,merged,通过（9 用例）,R3,Color/Slider 待 T08-fix2,2026-12-02,见 CHG-022
+X08,W2,W2,属性面板生成器（只产 PanelSpec，零 React）,R3,editor-ui,X04、T08,panel-spec.ts + CONTROL_BINDINGS,四种元素面板零硬编码；临时加字段即自动出现,merged,通过（9 用例）,R3,asset 降级为 URL 输入（T21/T22）,2026-12-02,见 CHG-022
 T26,W3,W3,时间轴编辑命令（trim/split/move/reorder）,R2,editor-core,T14,四条命令实现,命令单测 + 撤销一致,backlog,未验证,,,,
 T27,W3,W3,关键帧命令与插值选择,R2,editor-core,T26、X02,关键帧增删改,删关键帧后回退默认值,backlog,未验证,,,,
 T28,W3,W3,三层轨道渲染与虚拟化,R3,editor-ui,T12、X02,Timeline 组件,1000 条块滚动 60fps,backlog,未验证,,,,
