@@ -45,6 +45,9 @@ alwaysApply: true
 - 报错文案要能指向真正的原因。断言"少了东西"时打印**少了什么**（字段名 + 所属组），不要只打印"expected … to deeply equal"；否则下次看到红灯还得重新排查。
 - 门禁类 grep（`type ===`、`import react`、`.tsx` 越界）的判据字面量不要写进被测目录的文案里，否则 grep 会命中自己的失败提示。
 
+- 门禁 grep 一律用 `-E`（或 `-P`）。BRE 下 `{3,8}` 是字面量，`grep -rln "#[0-9a-fA-F]{3,8}"` 永远匹配不到东西——**空输出不是"干净"，是命令本身失效**。写完门禁 grep，先用一个已知会命中的文件验证它真的能命中。
+- 判据要随架构演进。`grep -c react dist/index.js` 在纯数据包上要求 0，在 React 组件包上就变成"react 只以 external import 出现"（`grep "^import"` 可见 `react/jsx-runtime`，且 `grep -c __require` 为 0）。把一个数字写死，架构一变它就变成假绿或假红。
+
 ## 提交前自检
 
 ```bash
