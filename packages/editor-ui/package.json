@@ -29,7 +29,7 @@
   "scripts": {
     "build": "vite build",
     "dev": "vite build --watch",
-    "test": "vitest run --passWithNoTests",
+    "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",
     "lint:pkg": "publint --strict",
     "check:exports": "attw --pack ."
@@ -38,6 +38,7 @@
     "@repo/schema": "workspace:*",
     "@repo/engine": "workspace:*",
     "@repo/editor-core": "workspace:*",
+    "@repo/element-spec": "workspace:*",
     "@repo/ui": "workspace:*"
   },
   "peerDependencies": {
