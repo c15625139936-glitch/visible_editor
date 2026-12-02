@@ -35,16 +35,20 @@
     "check:exports": "attw --pack ."
   },
   "dependencies": {
-    "@repo/schema": "workspace:*",
-    "@repo/element-spec": "workspace:*"
+    "@repo/schema": "workspace:*"
   },
   "peerDependencies": {
-    "react": "catalog:"
+    "react": "catalog:",
+    "react-dom": "catalog:"
   },
   "devDependencies": {
-    "@types/react": "catalog:",
     "@microsoft/api-extractor": "catalog:",
+    "@repo/element-spec": "workspace:*",
+    "@repo/engine": "workspace:*",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
     "react": "catalog:",
+    "react-dom": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plugin-dts": "catalog:",

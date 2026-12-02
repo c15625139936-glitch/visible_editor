@@ -1,0 +1,50 @@
+<!doctype html>
+<!--
+  X07 离屏导出 harness（供 T39 的 Playwright 用例驱动）。
+
+  这一页只做一件事：给真实浏览器里的 renderToCanvas 提供一个可被脚本调用的入口，
+  并暴露结构化结果。**不做像素断言**——同帧像素比对属 T39 的
+  "编辑器画布 vs 播放页"用例，需要基线与截图能力，在这里提前写等于写假的。
+
+  接线约定（由 T17 建 Playwright/Vite 配置、T39 启用；本页不猜构建配置）：
+  1. frame-harness.bundle.js 由 bundler 从 T39 的入口打包而来，
+     里面 import "@repo/renderer" 与 "@repo/engine"（裸包名需要 bundler 解析，
+     浏览器直开本 html 不会工作，必须走 dev server 或构建产物）。
+  2. 打包好的入口调用 window.__installHarness(api)，api 形状见下方 shim：
+       run(options: {
+         width, height, dpr, fps,
+         signal?: AbortSignal,
+         onEachFrame?: (t: number) => void,
+       }) -> Promise<{ frameCount: number, marks: string[], errors: string[] }>
+     其中 frameCount = onFrame 实际回调次数，marks 是每帧位图的 "宽x高" 字符串，
+     errors 收集导出过程中的错误；liveObjectUrls 由入口维护，用于断言清理。
+  3. 页面加载完成后 window.__frameHarness.status === "ready"。
+
+  为什么页面里留一个 <canvas id="target">：T39 用例要断言导出位图确实被画进了
+  可见画布（尺寸非 0），这是结构断言而非像素断言。
+-->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>X07 离屏导出 harness</title>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <canvas id="target" width="0" height="0"></canvas>
+    <pre id="report">awaiting-bundle</pre>
+
+    <script>
+      // 契约 shim：等 T39 的打包入口来自报家门，然后才把 status 翻成 ready。
+      window.__frameHarness = {
+        status: "awaiting-bundle",
+        run: null,
+        liveObjectUrls: 0,
+      };
+      window.__installHarness = function installHarness(api) {
+        window.__frameHarness = { status: "ready", run: api.run, liveObjectUrls: 0 };
+        document.getElementById("report").textContent = "ready";
+      };
+    </script>
+    <script type="module" src="./frame-harness.bundle.js"></script>
+  </body>
+</html>

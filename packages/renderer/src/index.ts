@@ -5,7 +5,8 @@
  * 允许 @repo/schema、@repo/element-spec、react（peer）；
  * 禁止 engine 的 Clock / resolveScene、editor-core / editor-ui / ui / data / apps / 直接 fetch。
  *
- * X06 在这里追加元素渲染器注册表，X07 追加 renderToCanvas 与只读宿主。
+ * 注意：import 本入口即完成四个元素渲染器的注册（renderers/index 在导出链上）。
+ * setPaintFrameForTests 是 renderToCanvas 的测试入口，故意不从这里导出。
  */
 export { toPixelRect } from "./geometry";
 export type { PixelRect } from "./geometry";
@@ -16,3 +17,24 @@ export type {
   RenderSnapshot,
   SceneRendererProps,
 } from "./SceneRenderer";
+export {
+  getElementRenderer,
+  imageRenderer,
+  listElementRenderers,
+  registerElementRenderer,
+  shapeRenderer,
+  textRenderer,
+  videoRenderer,
+} from "./renderers";
+export type { ElementRendererFn, RegisteredElementRenderer } from "./renderers";
+export { planFrames, totalDuration } from "./frames";
+export type { FramePlanOptions } from "./frames";
+export { renderToCanvas } from "./renderToCanvas";
+export type {
+  FrameSink,
+  FrameTarget,
+  PaintFrame,
+  PaintInput,
+  RenderToCanvasOptions,
+  ResolveFrame,
+} from "./renderToCanvas";

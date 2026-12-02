@@ -251,9 +251,6 @@ importers:
 
   packages/renderer:
     dependencies:
-      '@repo/element-spec':
-        specifier: workspace:*
-        version: link:../element-spec
       '@repo/schema':
         specifier: workspace:*
         version: link:../schema
@@ -261,12 +258,24 @@ importers:
       '@microsoft/api-extractor':
         specifier: 'catalog:'
         version: 7.60.2(@types/node@26.6.11)
+      '@repo/element-spec':
+        specifier: workspace:*
+        version: link:../element-spec
+      '@repo/engine':
+        specifier: workspace:*
+        version: link:../engine
       '@types/react':
         specifier: 'catalog:'
         version: 19.3.3
+      '@types/react-dom':
+        specifier: 'catalog:'
+        version: 19.3.0(@types/react@19.3.3)
       react:
         specifier: 'catalog:'
         version: 19.3.1
+      react-dom:
+        specifier: 'catalog:'
+        version: 19.3.1(react@19.3.1)
       typescript:
         specifier: 'catalog:'
         version: 5.9.3
