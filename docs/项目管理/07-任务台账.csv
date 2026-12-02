@@ -10,7 +10,7 @@ X02,W0-B,W0,元素规格类型 + 注册表协议 + schema 导出 AnimatablePrope
 X03,W0-X,W0-X,四种元素（text/image/video/shape）完整 spec,R3,element-spec,X02,4 份 spec + 注册,createElement() 后四种均通过 schema 校验,merged,通过,R3,,2026-12-02,四元素 text/image/video/shape；group 非元素类型（CHG-012）
 X04,W0-X,W0-X,注册表聚合 / createElement 工厂 / 字段路径读写,R3,element-spec,X03,registry + factory + get/setFieldValue,嵌套路径写回后结构共享，未改分支引用不变,merged,通过,R3,,2026-12-02,结构共享；合法key=fields；id 可注入
 X05,W0-X,W0-X,renderer 基座：帧容器 / 0-1→像素 / zIndex / 裁剪,R3,renderer,X01、X02,SceneRenderer 骨架 + toPixelRect,三档画布尺寸下坐标落点误差 < 0.5px,merged,通过,R3,,2026-12-02,toPixelRect；external 子路径已修；zIndex 靠 DOM 顺序
-X06,W0-X,W0-X,四种元素渲染器 + 注册表 + 未知类型兜底,R3,renderer,X03、X05,4 个 renderer + fallback,四类型快照通过；注入 unknown 不崩溃,backlog,未验证,,,,新
+X06,W0-X,W0-X,四种元素渲染器 + 注册表 + 未知类型兜底,R3,renderer,X03、X05,4 个 renderer + fallback,四类型快照通过；注入 unknown 不崩溃,merged,通过（19 用例）,R3,,2026-12-02,见 CHG-014
 X07,W0-X,W0-X,只读宿主 SceneRenderer + renderToCanvas 离屏入口,R3,renderer,X06,宿主组件 + 导出入口,同文档同 t，编辑器画布与 export 模式逐像素差异 < 0.5%,backlog,未验证,,,,新
 X09,W0-X,W0-X,一致性门禁 G1 字段覆盖 / G2 路径合法 / G3 枚举与动画合法,R1,element-spec,X03,check:spec 脚本 + EXCLUDED_FIELDS 白名单,故意删一条 spec 字段，CI 变红,backlog,未验证,,,,新
 T07,W1,W1,设计令牌与主题变量,R4,ui,T05,`tokens.css` 颜色/字号/间距,三套主题切换正常,backlog,未验证,,,,
