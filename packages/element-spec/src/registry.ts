@@ -14,6 +14,10 @@ import type { ElementSpec } from "./types";
 
 const specs = new Map<string, ElementSpec>();
 
+// X04：显式 Collator("zh")，不依赖运行环境默认 locale；
+// 模块级实例化一次，避免排序时反复构造。
+const zhCollator = new Intl.Collator("zh");
+
 /**
  * 声明并注册一份规格。同一 `type` 重复注册直接抛错——宁可启动失败，
  * 也不要静默覆盖导致面板与画布读到不同的 spec。
@@ -36,9 +40,9 @@ export function getElementSpec(type: string): ElementSpec | undefined {
   return specs.get(type);
 }
 
-/** 列出全部规格，按中文标签排序，供插入菜单直接使用。 */
+/** 列出全部规格，按中文标签以 zh 拼音排序，供插入菜单直接使用。 */
 export function listElementSpecs(): readonly ElementSpec[] {
-  return [...specs.values()].sort((a, b) => a.label.localeCompare(b.label, "zh"));
+  return [...specs.values()].sort((a, b) => zhCollator.compare(a.label, b.label));
 }
 
 /**
