@@ -15,6 +15,7 @@
     "lint": "turbo run lint",
     "lint:pkg": "pnpm -r --if-present run lint:pkg",
     "check:exports": "pnpm -r --if-present run check:exports",
+    "check:spec": "pnpm -r --if-present run check:spec",
     "storybook": "pnpm --filter @repo/storybook dev",
     "affected:build": "turbo run build --filter=...[origin/main]",
     "affected:test": "turbo run test --filter=...[origin/main]"

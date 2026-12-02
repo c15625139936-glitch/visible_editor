@@ -30,6 +30,7 @@
     "build": "vite build",
     "dev": "vite build --watch",
     "test": "vitest run",
+    "check:spec": "vitest run src/consistency.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "lint:pkg": "publint --strict",
     "check:exports": "attw --pack ."
