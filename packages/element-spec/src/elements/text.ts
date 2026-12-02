@@ -24,6 +24,7 @@ const fields = [
   { key: "opacity", label: "不透明度", control: "slider", group: "appearance", animatable: "opacity", constraints: { min: 0, max: 1, step: 0.01 } },
   { key: "text", label: "文字内容", control: "textarea", group: "content", constraints: { maxLength: 5000 }, required: true },
   { key: "style.fontSize", label: "字号", control: "number", group: "appearance", unit: "px", constraints: { min: 8, max: 512, step: 1 }, required: true },
+  { key: "style.fontFamily", label: "字族", control: "text", group: "appearance", required: true },
   {
     key: "style.fontWeight", label: "字重", control: "select", group: "appearance",
     constraints: { options: [{ label: "常规", value: 400 }, { label: "中等", value: 500 }, { label: "半粗", value: 600 }, { label: "粗体", value: 700 }] },

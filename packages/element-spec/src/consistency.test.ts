@@ -9,7 +9,7 @@ import type { AnimatableProperty } from "@repo/schema";
 // 顶层 import 触发四种规格的注册（与消费方走 index.ts 是同一条链路）；
 // 不 import 它，本文件只碰到 registry，注册表就是空的。
 import "./elements";
-import { checkConsistency } from "./consistency";
+import { checkConsistency, collectLeafPaths } from "./consistency";
 import { clearElementSpecs, defineElementSpec, listElementSpecs } from "./registry";
 import type { ElementSpec, FieldSpec } from "./types";
 
@@ -58,29 +58,39 @@ describe("checkConsistency", () => {
     expect(report.ok).toBe(true);
   });
 
-  it("G1 反例：删掉一个 field 就报缺失", () => {
+  it("G1 双向覆盖：spec 少一个与 spec 多一个都报，方向写进 detail", () => {
     const text = specOf("text");
-    replaceSpec(
-      cloneSpec(text, (fields) => fields.filter((field) => field.key !== "text")),
-    );
 
-    const report = checkConsistency();
-    expect(report.ok).toBe(false);
-    expect(report.violations).toHaveLength(1);
-    const [violation] = report.violations;
-    expect(violation?.code).toBe("G1");
-    expect(violation?.element).toBe("text");
-    expect(violation?.field).toBe("text");
-  });
+    // 方向一：schema 有、spec 没声明
+    replaceSpec(cloneSpec(text, (fields) => fields.filter((field) => field.key !== "text")));
+    const missing = checkConsistency();
+    expect(missing.ok).toBe(false);
+    expect(missing.violations).toHaveLength(1);
+    expect(missing.violations[0]?.code).toBe("G1");
+    expect(missing.violations[0]?.element).toBe("text");
+    expect(missing.violations[0]?.field).toBe("text");
+    expect(missing.violations[0]?.detail).toContain("spec 少");
 
-  it("G1 反例：spec 多写一个 schema 里没有的 field 也要报", () => {
-    const text = specOf("text");
+    // 方向二：spec 写了 schema 里没有的 key（key 在类型上是 string，编译期拦不住）
     replaceSpec(
       cloneSpec(text, (fields) => [
         ...fields,
-        // key 在类型上是 string，所以这一条编译期拦不住，正是 G1 反向要抓的
         { key: "shadowOffset", label: "阴影偏移", control: "number", group: "appearance" },
       ]),
+    );
+    const surplus = checkConsistency();
+    expect(surplus.violations).toHaveLength(1);
+    expect(surplus.violations[0]?.code).toBe("G1");
+    expect(surplus.violations[0]?.element).toBe("text");
+    expect(surplus.violations[0]?.field).toBe("shadowOffset");
+    expect(surplus.violations[0]?.detail).toContain("spec 多");
+  });
+
+  it("G1 是叶子级（CHG-018）：删掉 style.fontFamily 必命中", () => {
+    const text = specOf("text");
+    // 根段比对下这条不会被发现：`style` 还被子键命中着。只有一层以上的叶子集合能把它抢出来
+    replaceSpec(
+      cloneSpec(text, (fields) => fields.filter((field) => field.key !== "style.fontFamily")),
     );
 
     const report = checkConsistency();
@@ -88,8 +98,58 @@ describe("checkConsistency", () => {
     const [violation] = report.violations;
     expect(violation?.code).toBe("G1");
     expect(violation?.element).toBe("text");
-    expect(violation?.field).toBe("shadowOffset");
-    expect(violation?.detail).toContain("spec 多");
+    expect(violation?.field).toBe("style.fontFamily");
+    expect(violation?.detail).toContain("spec 少");
+  });
+
+  it("G1 fail-closed：展不开的形状抛错，不跳过；能展开的不预设层数", () => {
+    // 这里的假节点照 zod v4 实例的公开形状写（def.type 判别 + shape / element / options），
+    // 本包 node_modules 里没有 zod，所以下钻逻辑只能跟这个结构对话，不能再造一份 schema
+    const stringLeaf = { def: { type: "string" } };
+    const arrayMember = {
+      def: { type: "object" },
+      shape: { tags: { def: { type: "array" }, element: stringLeaf } },
+    };
+    expect(() => collectLeafPaths("probe", arrayMember)).toThrow(/形状 "array" 定不下叶子集合/);
+
+    const recordMember = {
+      def: { type: "object" },
+      shape: { meta: { def: { type: "record" }, keyType: stringLeaf, valueType: stringLeaf } },
+    };
+    expect(() => collectLeafPaths("probe", recordMember)).toThrow(/形状 "record" 定不下叶子集合/);
+
+    const mixedUnionMember = {
+      def: { type: "object" },
+      shape: {
+        either: {
+          def: { type: "union" },
+          options: [stringLeaf, { def: { type: "object" }, shape: { a: stringLeaf } }],
+        },
+      },
+    };
+    expect(() => collectLeafPaths("probe", mixedUnionMember)).toThrow(/混合 union 值域不定/);
+
+    // 正向控制：三层嵌套照展开，字面量 union 算叶子，根段落在 NON_PANEL_FIELDS 的整段不进比对
+    const deepMember = {
+      def: { type: "object" },
+      shape: {
+        timing: { def: { type: "object" }, shape: { start: { def: { type: "number" } } } },
+        style: {
+          def: { type: "object" },
+          shape: {
+            shadow: {
+              def: { type: "object" },
+              shape: { blur: { def: { type: "number" } } },
+            },
+            weight: {
+              def: { type: "union" },
+              options: [{ def: { type: "literal" }, value: 400 }, { def: { type: "literal" }, value: 700 }],
+            },
+          },
+        },
+      },
+    };
+    expect(collectLeafPaths("probe", deepMember)).toEqual(["style.shadow.blur", "style.weight"]);
   });
 
   it("G1 附带：元素种类不齐（少注册一种）要报，且不影响其余三种的比对", () => {
