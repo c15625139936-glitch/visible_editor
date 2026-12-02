@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="use-iframe" content="true">
+<meta name="html-box-height-mode" content="auto">
+<meta name="description" content="系统分层依赖图：应用层两个 React 应用，共享层三个可复用包，服务层 Supabase 四项能力，外部层转码与对象存储">
+<title>系统分层与依赖</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #FFFFFF; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    color: #1F2329; -webkit-font-smoothing: antialiased; padding: 4px 0 0;
+  }
+  .wrap { width: 100%; max-width: 100%; padding: 0 2px; }
+  .cap { font-size: 16px; font-weight: 600; margin: 0 0 12px; }
+  .cap .dim { font-weight: 400; color: #646A73; font-size: 14px; margin-left: 6px; }
+
+  .layer { display: flex; align-items: stretch; gap: 12px; }
+  .badge {
+    width: 96px; flex: none; display: flex; align-items: center; justify-content: center;
+    font-size: 14px; color: #646A73; border-right: 1px solid #DEE3E8; padding: 8px 0;
+    text-align: center; line-height: 1.4;
+  }
+  .chips { flex: 1; display: flex; gap: 10px; flex-wrap: wrap; }
+  .chip {
+    flex: 1 1 0; min-width: 150px; border: 1px solid #DEE3E8; border-radius: 5px;
+    background: #FFFFFF; padding: 10px 12px;
+  }
+  .chip .t { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+  .chip .d { font-size: 14px; color: #646A73; line-height: 1.5; margin: 0; }
+
+  .app .chip { background: #F7F8FA; }
+  .lib .chip { background: #E8F0F2; border-color: #C9DBDF; }
+  .lib .chip .t { color: #1F3F4A; }
+  .svc .chip { background: #FFFFFF; }
+  .ext .chip { background: #FAFBFC; border-style: dashed; }
+
+  .arrow { height: 26px; display: flex; align-items: center; padding-left: 108px; }
+  .arrow span { font-size: 14px; color: #A5ADB6; }
+
+  .note { margin-top: 14px; font-size: 14px; line-height: 1.65; color: #646A73; }
+  .note b { color: #1F2329; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="cap">依赖自上而下，跨层调用一律禁止<span class="dim">共享层不感知宿主，才能被编辑器、播放页与导出共用</span></p>
+
+  <div class="layer app">
+    <div class="badge">L1 应用层</div>
+    <div class="chips">
+      <div class="chip"><p class="t">编辑器 app</p><p class="d">画布 + 时间轴界面<br>React 18 · 重交互</p></div>
+      <div class="chip"><p class="t">播放页 app</p><p class="d">只读渲染 · 演示与影片两种模式<br>可由分享链接免登录进入</p></div>
+      <div class="chip"><p class="t">Storybook</p><p class="d">组件隔离开发 · 视觉回归<br>交互用例内嵌示例文档</p></div>
+    </div>
+  </div>
+
+  <div class="arrow"><span>↓ 只依赖共享层，不直接拼 SQL</span></div>
+
+  <div class="layer lib">
+    <div class="badge">L2 共享层</div>
+    <div class="chips">
+      <div class="chip"><p class="t">@repo/schema</p><p class="d">Zod 文档模型 · 类型推导 · 版本迁移</p></div>
+      <div class="chip"><p class="t">@repo/renderer</p><p class="d">时钟 · 帧求值 · 渲染适配器（DOM / 离屏）</p></div>
+      <div class="chip"><p class="t">@repo/ui</p><p class="d">Radix 原语封装 · 设计令牌 · 无业务逻辑</p></div>
+    </div>
+  </div>
+
+  <div class="arrow"><span>↓ 通过 Supabase SDK 访问，权限交给 RLS</span></div>
+
+  <div class="layer svc">
+    <div class="badge">L3 服务层</div>
+    <div class="chips">
+      <div class="chip"><p class="t">Auth</p><p class="d">邮箱 OTP · OAuth<br>匿名仅用于读分享页</p></div>
+      <div class="chip"><p class="t">Postgres + RLS</p><p class="d">项目 / 版本快照 / 素材元信息<br>行级策略按 owner 收敛</p></div>
+      <div class="chip"><p class="t">Storage</p><p class="d">素材桶 · 导出成品桶<br>私有签名 URL</p></div>
+      <div class="chip"><p class="t">Edge Functions</p><p class="d">转码调度 · 分享令牌解析<br>导出兜底</p></div>
+    </div>
+  </div>
+
+  <div class="arrow"><span>↓ 由 Edge Function 以服务端身份调用</span></div>
+
+  <div class="layer ext">
+    <div class="badge">L4 外部层</div>
+    <div class="chips">
+      <div class="chip"><p class="t">转码 worker</p><p class="d">FFmpeg 容器，统一输出 H.264 / AAC</p></div>
+      <div class="chip"><p class="t">无头渲染</p><p class="d">Playwright 打开播放页逐帧截图，仅作导出兜底</p></div>
+    </div>
+  </div>
+
+  <p class="note">
+    <b>边界规则：</b>共享层不得 import 任何 <code>apps/*</code> 代码，<code>@repo/renderer</code> 不得依赖 React 或 Radix——它必须能跑在浏览器、Node 与 Edge Function 三处，这是"一份数据三种出口"的前提。素材与文档的读写统一走数据访问层，界面层不直接拼接 SQL。
+  </p>
+</div>
+</body>
+</html>

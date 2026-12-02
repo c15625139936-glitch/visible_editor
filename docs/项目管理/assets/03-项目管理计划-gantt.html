@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="use-iframe" content="true">
+<meta name="html-box-height-mode" content="auto">
+<meta name="description" content="13 周里程碑甘特图：四个交付阶段为主线，技术原型、组件库、云服务、测试四条支撑线并行推进">
+<title>里程碑甘特图</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #FFFFFF; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    color: #1F2329; -webkit-font-smoothing: antialiased; padding: 4px 0 0;
+  }
+  .wrap { width: 100%; max-width: 100%; padding: 0 2px; }
+  .cap { font-size: 16px; font-weight: 600; margin: 0 0 12px; }
+  .cap .dim { font-weight: 400; color: #646A73; font-size: 14px; margin-left: 6px; }
+
+  .axis { display: flex; margin-left: 156px; margin-bottom: 6px; }
+  .axis span {
+    flex: 1; text-align: center; font-size: 14px; color: #A5ADB6;
+    border-left: 1px solid #F0F2F5;
+  }
+
+  .row { display: flex; align-items: center; height: 40px; }
+  .lab { width: 156px; flex: none; font-size: 14px; color: #1F2329; padding-right: 12px; }
+  .lab small { display: block; color: #646A73; font-size: 14px; }
+  .track {
+    flex: 1; position: relative; height: 26px;
+    background:
+      repeating-linear-gradient(to right, #FFFFFF 0, #FFFFFF calc(100% / 13 - 1px), #F0F2F5 calc(100% / 13 - 1px), #F0F2F5 calc(100% / 13));
+    border-radius: 2px;
+  }
+  .bar {
+    position: absolute; top: 0; height: 26px; border-radius: 3px;
+    display: flex; align-items: center; padding: 0 8px; font-size: 14px; white-space: nowrap;
+    overflow: hidden;
+  }
+  .bar.main { background: #E8F0F2; border: 1px solid #C9DBDF; border-left: 3px solid #2F6B7F; color: #1F2329; }
+  .bar.support { background: #F2F4F7; border: 1px solid #E3E6EA; color: #646A73; }
+  .bar.acc { background: #FFFFFF; border: 1px dashed #C9DBDF; color: #646A73; }
+
+  .sep { height: 1px; background: #EEF0F3; margin: 10px 0; }
+  .note { margin-top: 12px; font-size: 14px; line-height: 1.65; color: #646A73; }
+  .note b { color: #1F2329; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="cap">13 周走完四个阶段<span class="dim">主线是交付阶段，四条支撑线并行，任何一条滞后都会顺延下一个里程碑</span></p>
+
+  <div class="axis">
+    <span>W1</span><span>W2</span><span>W3</span><span>W4</span><span>W5</span><span>W6</span><span>W7</span>
+    <span>W8</span><span>W9</span><span>W10</span><span>W11</span><span>W12</span><span>W13</span>
+  </div>
+
+  <div class="row">
+    <div class="lab">M1 能画<small>4 周 · 单场景画布</small></div>
+    <div class="track"><div class="bar main" style="left:0;width:30.77%">画布 · 文字图片 · 自动保存</div></div>
+  </div>
+  <div class="row">
+    <div class="lab">M2 能排<small>4 周 · 时间轴</small></div>
+    <div class="track"><div class="bar main" style="left:30.77%;width:30.77%">三层轨道 · 音视频 · 关键帧</div></div>
+  </div>
+  <div class="row">
+    <div class="lab">M3 能交付<small>3 周 · 播放与导出</small></div>
+    <div class="track"><div class="bar main" style="left:61.54%;width:23.08%">播放页 · 分享 · MP4</div></div>
+  </div>
+  <div class="row">
+    <div class="lab">M4 能长期用<small>2 周 · 打磨</small></div>
+    <div class="track"><div class="bar main" style="left:84.62%;width:15.38%">历史 · 模板 · 性能</div></div>
+  </div>
+
+  <div class="sep"></div>
+
+  <div class="row">
+    <div class="lab">技术原型<small>先验证再投入</small></div>
+    <div class="track"><div class="bar acc" style="left:0;width:30.77%">视频元素池 · 导出帧精确性</div></div>
+  </div>
+  <div class="row">
+    <div class="lab">组件库<small>Storybook 同步</small></div>
+    <div class="track"><div class="bar support" style="left:0;width:23.08%">Radix 封装 · 设计令牌</div></div>
+  </div>
+  <div class="row">
+    <div class="lab">云服务<small>表结构与 RLS</small></div>
+    <div class="track"><div class="bar support" style="left:0;width:15.38%">建库</div><div class="bar support" style="left:61.54%;width:15.38%">分享与导出</div></div>
+  </div>
+  <div class="row">
+    <div class="lab">测试与回归<small>随阶段滚动</small></div>
+    <div class="track"><div class="bar support" style="left:23.08%;width:76.92%">用例随功能同步编写 · 每周回归</div></div>
+  </div>
+
+  <p class="note">
+    <b>两条硬性前置：</b>W4 结束前必须拿到视频池与导出精度的验证结论，否则 M2 的时间轴与 M3 的导出都要改方案；W8 结束时若 M2 未通过验收，M3 不得启动，避免带着不稳定底座做交付。
+  </p>
+</div>
+</body>
+</html>

@@ -1,0 +1,82 @@
+<div class="wrap">
+  <div class="cap">图 1　角色 × 波次 的并行占用：空白处即空闲窗口，可被借调支援</div>
+  <div class="grid">
+    <div class="colhead"></div>
+    <div class="colhead">W0<span>契约</span></div>
+    <div class="colhead">W1<span>内核</span></div>
+    <div class="colhead">W2<span>视图</span></div>
+    <div class="colhead">W3<span>编排</span></div>
+    <div class="colhead">W4<span>交付</span></div>
+    <div class="colhead">W5<span>收尾</span></div>
+
+    <div class="role"><i class="d1"></i>R1 内核</div>
+    <div class="track">
+      <div class="seg main" style="left:0%;width:83.3%">契约 → 时钟求值 → 音视频 → 导出合成 → 预算打磨</div>
+    </div>
+
+    <div class="role"><i class="d2"></i>R2 编辑器逻辑</div>
+    <div class="track">
+      <div class="seg main" style="left:0%;width:16.6%">命令契约</div>
+      <div class="seg main" style="left:16.6%;width:16.6%">store/撤销</div>
+      <div class="seg main" style="left:50%;width:16.6%">编辑命令</div>
+    </div>
+
+    <div class="role"><i class="d3"></i>R3 编辑器视图</div>
+    <div class="track">
+      <div class="seg main" style="left:33.3%;width:16.6%">画布/面板</div>
+      <div class="seg main" style="left:50%;width:16.6%">时间轴视图</div>
+      <div class="seg soft" style="left:83.3%;width:16.6%">模板</div>
+    </div>
+
+    <div class="role"><i class="d4"></i>R4 通用组件</div>
+    <div class="track">
+      <div class="seg main" style="left:0%;width:16.6%">组件契约</div>
+      <div class="seg main" style="left:16.6%;width:16.6%">令牌/原语</div>
+      <div class="seg soft" style="left:66.6%;width:16.6%">播放控件</div>
+    </div>
+
+    <div class="role"><i class="d5"></i>R5 数据接入</div>
+    <div class="track">
+      <div class="seg main" style="left:0%;width:16.6%">建库/RLS</div>
+      <div class="seg main" style="left:33.3%;width:16.6%">data/保存</div>
+      <div class="seg main" style="left:66.6%;width:33.3%">分享 → 导出 → 转码 → 版本</div>
+    </div>
+
+    <div class="role"><i class="d6"></i>R6 应用组装</div>
+    <div class="track">
+      <div class="seg main" style="left:50%;width:16.6%">编辑器组装</div>
+      <div class="seg main" style="left:66.6%;width:16.6%">播放页</div>
+      <div class="seg soft" style="left:83.3%;width:16.6%">异常态</div>
+    </div>
+
+    <div class="role"><i class="d7"></i>R7 测试验收</div>
+    <div class="track">
+      <div class="seg soft" style="left:16.6%;width:16.6%">用例骨架</div>
+      <div class="seg soft" style="left:33.3%;width:16.6%">RLS 测试</div>
+      <div class="seg soft" style="left:66.6%;width:33.3%">E2E → 全量回归</div>
+    </div>
+  </div>
+  <div class="foot">深色块＝该角色在本波次有主场任务，须独立 agent 执行；浅色块＝轻量协作任务，可与相邻波次合并。</div>
+</div>
+
+<style>
+  .wrap { width: 100%; max-width: 920px; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: #1F2933; padding: 4px 0 8px; }
+  .cap { font-size: 15px; color: #5B6770; margin-bottom: 14px; }
+  .grid { display: grid; grid-template-columns: 128px repeat(6, 1fr); row-gap: 6px; border-top: 1px solid #DEE3E8; padding-top: 10px; }
+  .colhead { font-size: 13px; color: #2F6B7F; font-weight: 600; text-align: center; letter-spacing: .5px; padding-bottom: 4px; }
+  .colhead span { display: block; font-size: 12px; color: #7A8792; font-weight: 400; margin-top: 2px; }
+  .role { font-size: 14px; color: #1F2933; display: flex; align-items: center; gap: 6px; padding-right: 8px; }
+  .d1, .d2, .d3, .d4, .d5, .d6, .d7 { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
+  .d1 { background: #2F6B7F; } .d2 { background: #3F7D8C; } .d3 { background: #4E8E9B; } .d4 { background: #5F9AA6; }
+  .d5 { background: #6FA6B1; } .d6 { background: #8AB6BF; } .d7 { background: #D97706; }
+  .track { position: relative; height: 30px; grid-column: span 6; background: repeating-linear-gradient(to right, #F4F7F8 0, #F4F7F8 calc(16.66% - 1px), #E9EEF0 calc(16.66% - 1px), #E9EEF0 16.66%); border-radius: 3px; }
+  .seg { position: absolute; top: 0; height: 30px; border-radius: 3px; box-sizing: border-box; font-size: 12.5px; line-height: 30px; text-align: center; white-space: nowrap; overflow: hidden; padding: 0 6px; }
+  .seg.main { background: #2F6B7F; color: #FFFFFF; }
+  .seg.soft { background: #E8F0F2; color: #2F6B7F; border: 1px solid #CFDDDF; }
+  .foot { font-size: 13px; color: #5B6770; margin-top: 14px; line-height: 1.7; }
+  @media (max-width: 620px) {
+    .grid { grid-template-columns: 92px repeat(6, 1fr); }
+    .role { font-size: 12.5px; }
+    .seg { font-size: 11px; padding: 0 3px; }
+  }
+</style>

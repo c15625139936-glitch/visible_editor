@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="use-iframe" content="true">
+<meta name="html-box-height-mode" content="auto">
+<meta name="description" content="三层时间轴结构示意：L1 场景轨决定作品顺序，L2 场景内轨道用局部时间编排当前场景的元素与动画，L3 全局轨承载跨场景连续的音频与字幕">
+<title>三层时间轴结构</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #FFFFFF; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    color: #1F2329;
+    -webkit-font-smoothing: antialiased;
+    padding: 4px 0 0;
+  }
+  .wrap { width: 100%; max-width: 100%; padding: 0 2px; }
+  .diagram { position: relative; }
+  .cap { font-size: 16px; font-weight: 600; color: #1F2329; letter-spacing: .01em; }
+  .cap .dim { font-weight: 400; color: #646A73; font-size: 14px; margin-left: 6px; }
+  .band { padding-top: 2px; }
+  .gap { height: 20px; }
+  .sep { height: 1px; background: #DEE3E8; margin: 0 0 18px; }
+
+  /* L1 */
+  .scenes { display: flex; height: 46px; margin-top: 8px; gap: 4px; }
+  .scene {
+    display: flex; align-items: center; justify-content: center;
+    font-size: 16px; color: #1F2329;
+    background: #F2F4F7; border: 1px solid #DEE3E8; border-radius: 4px;
+  }
+  .scene.on { background: #E8F0F2; border: 1px solid #2F6B7F; color: #1F2329; font-weight: 600; }
+  .scene span.d { font-weight: 400; color: #646A73; font-size: 14px; margin-left: 6px; }
+
+  /* L2 */
+  .l2 { margin-left: 30.2%; width: 47.2%; margin-top: 0; }
+  .lane { margin-top: 7px; }
+  .lname { font-size: 14px; color: #646A73; margin: 0 0 4px; }
+  .track { position: relative; height: 24px; background: #FAFBFC; border-radius: 3px; }
+  .bar {
+    position: absolute; top: 0; bottom: 0;
+    background: #E8F0F2; border: 1px solid #C9DBDF; border-left: 3px solid #2F6B7F;
+    border-radius: 3px; display: flex; align-items: center; padding: 0 7px;
+    font-size: 14px; color: #1F2329; white-space: nowrap; overflow: hidden;
+  }
+  .bar.aud { background: #F2F4F7; border-left-color: #2F6B7F; }
+  .kf { position: relative; height: 24px; background: #FAFBFC; border-radius: 3px; }
+  .kf i {
+    position: absolute; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px;
+    background: #2F6B7F; border-radius: 2px; transform: rotate(45deg);
+  }
+
+  /* L3 */
+  .l3 { margin-top: 2px; }
+
+  /* playhead */
+  .ph {
+    position: absolute; top: 0; bottom: 0; left: 37.8%; width: 2px;
+    background: #D97706; z-index: 5;
+  }
+  .ph::before {
+    content: ""; position: absolute; top: -1px; left: -4px;
+    border-left: 5px solid transparent; border-right: 5px solid transparent;
+    border-top: 7px solid #D97706;
+  }
+  .note { margin-top: 14px; font-size: 14px; line-height: 1.65; color: #646A73; }
+  .note b { color: #1F2329; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="diagram">
+    <div class="ph"></div>
+
+    <!-- L1 -->
+    <div class="band">
+      <div class="cap">L1 场景轨<span class="dim">全局时间 0 → 26.5s，决定播放顺序</span></div>
+      <div class="scenes">
+        <div class="scene" style="width:30.2%">S1<span class="d">8.0s</span></div>
+        <div class="scene on" style="width:47.2%">S2<span class="d">12.5s</span></div>
+        <div class="scene" style="width:22.6%">S3<span class="d">6.0s</span></div>
+      </div>
+    </div>
+
+    <div class="gap"></div><div class="sep"></div>
+
+    <!-- L2 -->
+    <div class="band l2">
+      <div class="cap">L2 场景内轨道<span class="dim">仅在 S2 内展开，局部时间 0 → 12.5s</span></div>
+
+      <div class="lane">
+        <p class="lname">图层 · 标题文字</p>
+        <div class="track"><div class="bar" style="left:4%;width:84%">入场 0.5s → 退场 11.0s</div></div>
+      </div>
+
+      <div class="lane">
+        <p class="lname">图层 · 产品图</p>
+        <div class="track"><div class="bar" style="left:8%;width:88%">1.0s → 12.0s</div></div>
+      </div>
+
+      <div class="lane">
+        <p class="lname">图层 · 演示视频</p>
+        <div class="track"><div class="bar" style="left:16%;width:60%">2.0s → 9.5s</div></div>
+      </div>
+
+      <div class="lane">
+        <p class="lname">音频 · 本场景旁白</p>
+        <div class="track"><div class="bar aud" style="left:0;width:100%">0 → 12.5s</div></div>
+      </div>
+
+      <div class="lane">
+        <p class="lname">动画 · 关键帧</p>
+        <div class="kf">
+          <i style="left:4%"></i><i style="left:24%"></i><i style="left:40%"></i>
+          <i style="left:56%"></i><i style="left:72%"></i><i style="left:88%"></i>
+        </div>
+      </div>
+    </div>
+
+    <div class="gap"></div><div class="sep"></div>
+
+    <!-- L3 -->
+    <div class="band l3">
+      <div class="cap">L3 全局轨<span class="dim">全局时间 0 → 26.5s，可跨场景连续播放</span></div>
+
+      <div class="lane">
+        <p class="lname">音频 · 背景音乐</p>
+        <div class="track"><div class="bar aud" style="left:0;width:100%">0 → 26.5s，贯穿全部三个场景</div></div>
+      </div>
+
+      <div class="lane">
+        <p class="lname">字幕（可选）</p>
+        <div class="track"><div class="bar" style="left:30.2%;width:69.8%">从 S2 起启用</div></div>
+      </div>
+    </div>
+  </div>
+
+  <p class="note">
+    <b>播放头</b>始终以全局时间定位（此处为 10.0s），跨场景拖动时画布自动切到对应场景；进入 S2 后，L2 的局部时间重算为 2.0s，两层时间通过「场景起点」这一锚点换算。
+  </p>
+</div>
+</body>
+</html>
