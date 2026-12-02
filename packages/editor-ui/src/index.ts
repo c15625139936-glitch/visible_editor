@@ -1,11 +1,13 @@
 /**
  * @repo/editor-ui 对外入口。
  *
- * 目前对外的是面板生成层（X08，纯数据）、画布视口（T18，受控组件）
- * 与元素交互层（T19，绘制委托 `<SceneRenderer>`）。`<Inspector />` 等宿主组件
- * 在 T20 落地后再往这里加，依赖方向仍是 `ui ← editor-ui ← apps/editor`（01 第 3 节）。
+ * 目前对外的是面板生成层（X08，纯数据）、属性面板（T20）、画布视口（T18，受控组件）
+ * 与元素交互层（T19，绘制委托 `<SceneRenderer>`）。依赖方向仍是
+ * `ui ← editor-ui ← apps/editor`（01 第 3 节）。
  *
- * 值读写刻意不重新导出：`getFieldValue` / `setFieldValue` 已由 `@repo/element-spec`
+ * `FieldRow` 刻意不导出：宿主只要整块面板，单行的排布是包内细节，
+ * 放出去就等于承诺一套行级 API（折叠与分区归 T30，届时形状可能再变）。
+ * 值读写也刻意不重新导出：`getFieldValue` / `setFieldValue` 已由 `@repo/element-spec`
  * 提供（X04），面板 key 直接喂给那一对函数；在这里起别名会多出第三个名字。
  */
 export {
@@ -18,6 +20,8 @@ export {
   type PanelGroup,
   type PanelSpec,
 } from "./inspector/panel-spec";
+export { Inspector, type InspectorProps } from "./inspector/Inspector";
+export type { PatchValue } from "./inspector/value";
 export {
   MAX_SCALE,
   MIN_SCALE,

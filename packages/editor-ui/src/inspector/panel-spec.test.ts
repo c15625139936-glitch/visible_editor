@@ -250,24 +250,30 @@ function groupIdsOfFields(
 }
 
 describe("inspector 目录的边界", () => {
-  it("纯数据：目录里没有 React、没有 tsx、没有按元素种类分支", () => {
+  it("数据层零 React；组件层只有两个 tsx；全目录不按元素种类分支", () => {
     const here = new URL("./", import.meta.url);
     const files = readdirSync(here);
-    // .tsx 一出现就意味着有组件，面板组件是 T20 的事
-    expect(files.filter((name) => name.endsWith(".tsx"))).toEqual([]);
+    // X08 原本这条是“目录里零 .tsx”。T20 落地后必须改口径而不是改宽：
+    // 纯数据仍只限 panel-spec.ts 与 value.ts，React 只允许出现在两个组件文件里。
+    const components = files
+      .filter((name) => name.endsWith(".tsx") && !name.includes(".test."))
+      .sort();
+    expect(components).toEqual(["FieldRow.tsx", "Inspector.tsx"]);
 
-    const sources = files
-      .filter((name) => name.endsWith(".ts") && !name.includes(".test."))
-      .map((name) => fileURLToPath(new URL(name, here)));
-    expect(sources).not.toHaveLength(0);
-
-    for (const file of sources) {
+    const dataSources = ["panel-spec.ts", "value.ts"].map((name) =>
+      fileURLToPath(new URL(name, here)),
+    );
+    for (const file of dataSources) {
       const source = readFileSync(file, "utf8");
       // 逐文件报出文件名，否则失败信息只说 "expected false to be true"，看不出是哪份文件越界
       expect(
         /from "(react|react-dom)"/.test(source),
-        `${file} 里 import 了 React：inspector 必须是纯数据层（<Inspector /> 归 T20）`,
+        `${file} 里 import 了 React：inspector 的数据层必须能在 Node 里跑`,
       ).toBe(false);
+    }
+
+    for (const file of [...dataSources, ...components.map((name) => fileURLToPath(new URL(name, here)))]) {
+      const source = readFileSync(file, "utf8");
       // 按元素种类分支 = 面板硬编码，X08 明令禁止（验收 6：grep 不到类型的相等比较）
       expect(
         /\btype\s*===/.test(source),
