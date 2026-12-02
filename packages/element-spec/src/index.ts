@@ -1,2 +1,6 @@
 export * from "./types";
-export * from "./registry";
+export {
+  defineElementSpec,
+  getElementSpec,
+  listElementSpecs,
+} from "./registry";
