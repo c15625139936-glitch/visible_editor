@@ -6,8 +6,8 @@
  *
  * 两条硬纪律：
  * - **时间只来自 engine**。全局毫秒 → 场景 + 局部毫秒的换算由注入的 `resolveFrame`
- *   完成（宿主里就是 `locateFrame` + `resolveScene` 两行）。本文件不做任何
- *   三层换算，也不新增第二套求值（C3）。
+ *   完成（宿主里就是 `locateFrame` + `resolveScene` 两行，文档由宿主柯里化绑好，
+ *   CHG-017）。本文件不做任何三层换算，也不新增第二套求值（C3）。
  * - **绘制只有一棵树**。标记由 `<SceneRenderer>` 生成，与编辑画布、播放页同源；
  *   这里只负责把它光栅化成位图，不另画一遍（02 第 9.2 节否决逐元素自绘的原因）。
  *
@@ -27,26 +27,31 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const SVG_BLOB_TYPE = "image/svg+xml;charset=utf-8";
 
-/** 一帧要画什么：命中场景 + 该场景在 localT 时刻的快照 */
+/** 一帧要画什么：命中场景 + 该场景在 localT 时刻的快照（snapshot 与 engine 的 SceneSnapshot 结构一致） */
 export interface FrameTarget {
   scene: Scene;
   snapshot: RenderSnapshot;
 }
 
 /**
- * 宿主注入的时间入口。宿主侧的实现就是 engine 的两行组合：
+ * 宿主注入的求值入口。**不收 doc**：文档由宿主柯里化绑好（CHG-017），
+ * renderer 只把帧点 `t` 交出去，自己不再参与"哪一帧对应哪个场景"的判断。
+ *
+ * 宿主侧（允许依赖 engine 的地方）的接线就是：
  *
  * ```ts
- * // 导出宿主（editor-core / apps/exporter 这类允许依赖 engine 的地方）
- * const resolveFrame: ResolveFrame = (doc, t) => {
+ * const makeResolveFrame = (doc: Doc): ResolveFrame => (t) => {
  *   const frame = locateFrame(doc, t);
  *   if (!frame) return null;
  *   const scene = doc.scenes[frame.sceneIndex];
  *   return scene ? { scene, snapshot: resolveScene(scene, frame.localT) } : null;
  * };
  * ```
+ *
+ * 返回 null 表示"这一帧求不出内容"（文档为空、时长不一致），**不是丢帧**：
+ * renderToCanvas 会画一张同尺寸空帧保住帧序与时间戳。
  */
-export type ResolveFrame = (doc: Doc, t: number) => FrameTarget | null;
+export type ResolveFrame = (t: number) => FrameTarget | null;
 
 /** 光栅化入参：已建好的静态标记 + 目标像素尺寸 */
 export interface PaintInput {
@@ -69,7 +74,7 @@ export interface RenderToCanvasOptions {
   dpr: number;
   /** 导出帧率 */
   fps: number;
-  /** 时间入口，见 ResolveFrame */
+  /** 求值入口，见 ResolveFrame（文档由宿主自己绑进闭包） */
   resolveFrame: ResolveFrame;
   /**
    * 素材预取映射的读取入口（宿主把 url → 本地 blob 的表包成函数传进来）。
@@ -110,6 +115,22 @@ function buildFrameMarkup(
 }
 
 /**
+ * 空帧标记：一块与导出档同尺寸、填 `canvas.background` 的画布。
+ *
+ * 这是唯一一处不经 `<SceneRenderer>` 的标记，但它不含任何元素绘制——
+ * 不构成第二套绘制管线（判断口诀："这个能力播放页要不要"，答案是不需要，
+ * 它只是导出帧序里的一个占位时刻）。
+ */
+function buildEmptyFrameMarkup(canvas: Canvas): string {
+  return renderToStaticMarkup(
+    <div
+      data-role="empty-frame"
+      style={{ width: canvas.width, height: canvas.height, backgroundColor: canvas.background }}
+    />,
+  );
+}
+
+/**
  * 按文档逐帧渲染到位图，串行回调 onFrame。
  *
  * 中断语义：signal 置位后循环立即停止，不再产生新的 onFrame 调用；
@@ -141,11 +162,12 @@ export async function renderToCanvas(
   for (const t of frames) {
     if (signal?.aborted) return;
 
-    const target = resolveFrame(doc, t);
-    // 越界（文档为空、时长不一致）跳过该帧，不抛错拖垮整段导出
-    if (target === null) continue;
-
-    const markup = buildFrameMarkup(target, exportCanvas, resolveAsset);
+    const target = resolveFrame(t);
+    // null 走"空帧保时序"：造同尺寸背景色块照常回调，既不 continue 丢帧也不抛错中断
+    const markup =
+      target === null
+        ? buildEmptyFrameMarkup(exportCanvas)
+        : buildFrameMarkup(target, exportCanvas, resolveAsset);
     if (signal?.aborted) return;
 
     const bitmap = await paintFrame({ markup, width, height, dpr });

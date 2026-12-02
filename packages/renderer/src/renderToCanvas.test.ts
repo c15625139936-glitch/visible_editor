@@ -5,8 +5,9 @@
  * 建树与序列化入参仍然真跑——renderToStaticMarkup 在 node 里就能出字符串，
  * 所以未知类型兜底、素材解析次数这些结论都落在真实代码路径上。
  *
- * resolveFrame 用 @repo/engine 的 locateFrame + resolveScene 组装，
- * 与导出宿主的生产接线一模一样（engine 只在 devDependencies 里，产物无运行时边）。
+ * resolveFrame 用 @repo/engine 的 locateFrame + resolveScene 组装，宿主侧接线
+ * 一模一样（CHG-017：文档由宿主柯里化绑好，resolver 只收 t；engine 只在
+ * devDependencies 里，产物无运行时边）。
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { locateFrame, resolveScene } from "@repo/engine";
@@ -21,29 +22,41 @@ import {
 } from "./renderToCanvas";
 import { planFrames } from "./frames";
 
-/** 全局毫秒 → 命中场景 + 快照。宿主侧那段接线示例的可执行版本 */
-const resolveFrame: ResolveFrame = (doc, t) => {
-  const frame = locateFrame(doc, t);
-  if (frame === null) return null;
-  const scene = doc.scenes[frame.sceneIndex];
-  if (scene === undefined) return null;
-  return { scene, snapshot: resolveScene(scene, frame.localT) };
-};
+/**
+ * 全局毫秒 → 命中场景 + 快照。文档在工厂里绑好（宿主柯里化的可执行版本）；
+ * 传 getter 的形式的唯用途是让同一个 resolver 实例服务多个 doc（串味用例）。
+ */
+function makeResolveFrame(docOrGetter: Doc | (() => Doc)): ResolveFrame {
+  const get = typeof docOrGetter === "function" ? docOrGetter : () => docOrGetter;
+  return (t) => {
+    const doc = get();
+    const frame = locateFrame(doc, t);
+    if (frame === null) return null;
+    const scene = doc.scenes[frame.sceneIndex];
+    if (scene === undefined) return null;
+    return { scene, snapshot: resolveScene(scene, frame.localT) };
+  };
+}
 
 /**
  * node 里没有 ImageBitmap：renderToCanvas 只用到 close()（中断丢弃那一路），
- * 其余字段不参与逻辑，因此用最小替身。
+ * 其余字段不参与逻辑。传 input 时按"位图 = 逻辑尺寸 · dpr"填上宽高，
+ * 供空帧用例断言导出档确实递到了光栅化那一步。
  */
-function fakeBitmap(): ImageBitmap {
-  return { close: () => undefined } as unknown as ImageBitmap;
+function fakeBitmap(input?: PaintInput): ImageBitmap {
+  return {
+    width: input ? input.width * input.dpr : 0,
+    height: input ? input.height * input.dpr : 0,
+    close: () => undefined,
+  } as unknown as ImageBitmap;
 }
 
-function makeScene(id: string, elements: readonly Element[]): Scene {
+function makeScene(id: string, elements: readonly Element[], background = "#FFFFFF"): Scene {
   return {
     id,
     name: `场景 ${id}`,
     duration: 100,
-    background: "#FFFFFF",
+    background,
     elements: [...elements],
     audio: [],
     animations: [],
@@ -98,7 +111,7 @@ describe("renderToCanvas", () => {
     const seen: number[] = [];
     await renderToCanvas(
       doc,
-      { width: 1920, height: 1080, dpr: 1, fps: 25, resolveFrame },
+      { width: 1920, height: 1080, dpr: 1, fps: 25, resolveFrame: makeResolveFrame(doc) },
       async (t) => {
         inFlight += 1;
         maxConcurrent = Math.max(maxConcurrent, inFlight);
@@ -129,7 +142,7 @@ describe("renderToCanvas", () => {
     const seen: number[] = [];
     await renderToCanvas(
       doc,
-      { width: 640, height: 360, dpr: 2, fps: 25, resolveFrame, signal: controller.signal },
+      { width: 640, height: 360, dpr: 2, fps: 25, resolveFrame: makeResolveFrame(doc), signal: controller.signal },
       async (t) => {
         seen.push(t);
         if (seen.length === 2) controller.abort();
@@ -157,7 +170,7 @@ describe("renderToCanvas", () => {
         height: 720,
         dpr: 1,
         fps: 25,
-        resolveFrame,
+        resolveFrame: makeResolveFrame(doc),
         resolveAsset: (url) => {
           calls.push(url);
           return `local/${url.split("/").pop() ?? url}`;
@@ -197,7 +210,7 @@ describe("renderToCanvas", () => {
     await expect(
       renderToCanvas(
         doc,
-        { width: 1920, height: 1080, dpr: 1, fps: 25, resolveFrame },
+        { width: 1920, height: 1080, dpr: 1, fps: 25, resolveFrame: makeResolveFrame(doc) },
         async (t) => {
           seen.push(t);
         },
@@ -228,7 +241,7 @@ describe("renderToCanvas", () => {
 
     await renderToCanvas(
       doc,
-      { width: 960, height: 540, dpr: 2, fps: 25, resolveFrame },
+      { width: 960, height: 540, dpr: 2, fps: 25, resolveFrame: makeResolveFrame(doc) },
       async () => undefined,
     );
 
@@ -236,5 +249,81 @@ describe("renderToCanvas", () => {
     expect(markups[0]).toContain("width:480px");
     expect(markups[0]).toContain("width:960px");
     expect(markups[0]).toContain("height:540px");
+  });
+
+  it("resolver 返回 null 时画同尺寸空帧：不丢帧，位图尺寸照旧", async () => {
+    const doc = makeDoc([
+      makeScene("s1", [
+        createElement("text", { text: "甲", timing: { start: 0, duration: 100 } }, { id: "t1" }),
+      ]),
+    ]);
+    const base = makeResolveFrame(doc);
+    // 只在第 2 帧（t=40）求不出内容
+    const resolveFrame: ResolveFrame = (t) => (t === 40 ? null : base(t));
+
+    const inputs: PaintInput[] = [];
+    setPaintFrameForTests(async (input) => {
+      inputs.push(input);
+      return fakeBitmap(input);
+    });
+
+    const seen: { t: number; width: number; height: number }[] = [];
+    await renderToCanvas(
+      doc,
+      { width: 640, height: 360, dpr: 2, fps: 25, resolveFrame },
+      async (t, bitmap) => {
+        seen.push({ t, width: bitmap.width, height: bitmap.height });
+      },
+    );
+
+    const plan = planFrames({ duration: 100, fps: 25 });
+    // 不丢帧：null 那一帧仍回调一次，帧序与时间戳完全对齐 planFrames
+    expect(seen.map((frame) => frame.t)).toEqual(plan);
+    expect(inputs).toHaveLength(plan.length);
+    // 空帧只有一张，且走的是同一个 paintFrame 路径
+    expect(inputs.filter((input) => input.markup.includes('data-role="empty-frame"'))).toHaveLength(1);
+    expect(inputs[1]?.markup).toContain("width:640px");
+    expect(inputs[1]?.markup).toContain("height:360px");
+    expect(inputs[1]?.markup).toContain("background-color:#FFFFFF");
+    expect(inputs[1]?.markup).not.toContain("data-role=\"scene\"");
+    expect(inputs[0]?.markup).toContain('data-role="scene"');
+    // 位图尺寸始终 = 逻辑尺寸 · dpr，空帧也不例外
+    expect(seen.every((frame) => frame.width === 1280 && frame.height === 720)).toBe(true);
+  });
+
+  it("去掉 doc 入参后，同一 resolver 实例服务两个 doc 不串味", async () => {
+    const docA = makeDoc([
+      makeScene("sa", [createElement("text", { text: "A", timing: { start: 0, duration: 100 } }, { id: "ta" })], "#FF0000"),
+    ]);
+    const docB = makeDoc([
+      makeScene("sb", [createElement("text", { text: "B", timing: { start: 0, duration: 100 } }, { id: "tb" })], "#00FF00"),
+    ]);
+
+    // 宿主把"当前文档"放在可变引用里，一个 resolver 实例跑完两份文档
+    let bound: Doc = docA;
+    const shared = makeResolveFrame(() => bound);
+
+    const markups: string[] = [];
+    setPaintFrameForTests(async (input) => {
+      markups.push(input.markup);
+      return fakeBitmap(input);
+    });
+
+    await renderToCanvas(docA, { width: 640, height: 360, dpr: 1, fps: 25, resolveFrame: shared }, async () => undefined);
+    const runA = markups.splice(0);
+
+    bound = docB;
+    await renderToCanvas(docB, { width: 640, height: 360, dpr: 1, fps: 25, resolveFrame: shared }, async () => undefined);
+    const runB = markups.splice(0);
+
+    expect(runA).toHaveLength(3);
+    expect(runB).toHaveLength(3);
+    expect(runA.every((markup) => markup.includes('data-scene-id="sa"'))).toBe(true);
+    expect(runA.every((markup) => !markup.includes("sb") && !markup.includes(">B<"))).toBe(true);
+    expect(runB.every((markup) => markup.includes('data-scene-id="sb"'))).toBe(true);
+    expect(runB.every((markup) => !markup.includes("sa") && !markup.includes(">A<"))).toBe(true);
+    // 场景背景也跟着走，进一步排除"拿错了 scene 对象"
+    expect(runA[0]).toContain("background-color:#FF0000");
+    expect(runB[0]).toContain("background-color:#00FF00");
   });
 });
