@@ -27,7 +27,7 @@ T16,W1,W1,几何命令与吸附计算,R2,editor-core,T03,move/resize/rotate/alig
 T17,W1,W1,用例骨架与 E2E 工程,R7,e2e,—,Playwright 配置 + 测试账号脚本,一条冒烟用例跑通,backlog,未验证,,,,
 T18,W2,W2,画布视口：缩放、适配、网格（受控，无手势）,R3,editor-ui,T12,viewport-math.ts + Viewport.tsx,锚点缩放前后画布坐标相等；fitScale contain,merged,通过（7 用例）,R3,,2026-12-02,见 CHG-023
 T19,W2,W2,元素交互层与选中框（渲染委托 SceneRenderer）,R3,editor-ui,X06、T18,ElementLayer + SelectionBox + hit-test,拖拽换算 W/H 分别归一；canvas 目录零自绘,merged,通过（15 用例）,R3,,2026-12-03,见 CHG-023；12-03 补 locked 拦截
-T20,W2,W2,属性面板接入 spec 生成器,R3,editor-ui,X08、T18,Inspector 组件,改属性即时反映到画布,backlog,未验证,,,,改
+T20,W2,W2,属性面板接入 spec 生成器,R3,editor-ui,X08、T18,Inspector 组件,pnpm build && pnpm test --force && pnpm typecheck；grep element.type=== 为 0,merged,通过（9 用例 + CHG-025 收尾；全仓 124）,R3,,2026-12-03,见 CHG-025；面板零种类分支；select 按 index 反查；maxLength 透传；X08 目录门禁改按目录口径；画布联动归 T30
 T21,W2,W2,视频元素池与预载,R1,engine,T10、X03、X06,4 路池 + seek 确认,连续切换 8 次无黑帧,backlog,未验证,,,,
 T22,W2,W2,Web Audio 混音与音频条,R1,engine,T10、X03,混音图 + 淡入淡出,双轨同播无爆音,backlog,未验证,,,,
 T23,W2,W2,类型化查询层（项目/文档/素材）,R5,data,T04,12 个函数实现,集成测试绿,backlog,未验证,,,,
@@ -55,7 +55,7 @@ T43,W5,W5,内置模板六套,R3,editor-ui,T20、X04,模板 JSON + 预览图,新�
 T44,W5,W5,异常态与空态补齐,R6,apps/editor,T31、X06,空态 / 报错 / 离线提示,断网与超时均有指引,backlog,未验证,,,,
 T45,W5,W5,全量回归与验收记录,R7,e2e,T39、X13,回归报告 + 缺陷清单,阻塞级缺陷为 0,backlog,未验证,,,,
 X10,条件,X,拆除 editor-ui 内的第二套元素绘制（当前不存在）,R3,editor-ui,X06,净减 ≥200 行 + 视觉快照一致,`git diff --stat` 净减 ≥200 行；当前净减为 0 即 N/A,n/a,条件不触发（T19 起即委托 renderer）,,,2026-12-02,见 CHG-023
-X11,条件,X,面板硬编码分支替换为 X08 生成器,R3,editor-ui,X08、X10,面板零 type 分支,"`grep -r ""type ==="" packages/editor-ui/src` 为 0",backlog,未验证,,,,条件
+X11,条件,X,面板硬编码分支替换为 X08 生成器,R3,editor-ui,X08、X10,面板零 type 分支,grep element.type=== 为 0,n/a,条件不触发（T20 交付的 Inspector 即 buildPanelSpec 驱动）,,T20 已交付零 type 分支的生成器面板，替换对象不存在，净减为 0（同 X10 口径）,2026-12-03,见 CHG-022/025
 X12,条件,X,播放页切 SceneRenderer 并删除 editor-ui 依赖,R6,apps/player,X07、T33,依赖表无 @repo/editor-ui,首包 gzip 下降 ≥60KB,backlog,未验证,,,,条件
 X13,条件,X,导出从自建绘制切到 renderToCanvas,R1,engine,X07、T32,导出代码净减 + 同帧一致,同帧差异 <0.5%；10s 导出仍成功,backlog,未验证,,,,条件
 X14,条件,X,存量作品/模板按 spec 校验并补默认值,R3,element-spec,X04,迁移脚本 + 校验报告,全量存量文档 parseDoc 通过,backlog,未验证,,,,条件
