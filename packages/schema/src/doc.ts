@@ -21,8 +21,8 @@ export const DocSchema = z
     title: z.string().min(1).max(200),
     canvas: Canvas,
     scenes: z.array(Scene).min(1).max(LIMITS.scenes),
-    createdAt: z.iso.datetime().optional(),
-    updatedAt: z.iso.datetime().optional(),
+    createdAtMs: z.number().int().optional(),
+    updatedAtMs: z.number().int().optional(),
   })
   .superRefine((doc, ctx) => {
     const sceneIds = new Set<string>();
