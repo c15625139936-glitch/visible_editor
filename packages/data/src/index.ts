@@ -1,6 +1,8 @@
 /**
- * 占位入口。结构与导出条件已与 @repo/schema 对齐，
- * 用于验证构建链路；业务实现待对应波次填充。
+ * `@repo/data` 对外出口（T04）。
+ *
+ * 本波次只冻结形状：错误模型（errors）与 12 个方法签名（api），无实现。
+ * 依赖方向 `schema ← data ← apps/*`；这里只 value-import schema 的类型。
  */
-export const PACKAGE_NAME = "@repo/data";
-export const PACKAGE_STAGE = "scaffold" as const;
+export * from "./errors";
+export * from "./api";
