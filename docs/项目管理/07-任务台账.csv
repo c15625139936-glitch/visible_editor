@@ -29,8 +29,8 @@ T17,W1,W1,用例骨架与 E2E 工程,R7,e2e,—,Playwright 配置 + 测试账号
 T18,W2,W2,画布视口：缩放、适配、网格（受控，无手势）,R3,editor-ui,T12,viewport-math.ts + Viewport.tsx,锚点缩放前后画布坐标相等；fitScale contain,merged,通过（7 用例）,R3,,2026-12-02,见 CHG-023
 T19,W2,W2,元素交互层与选中框（渲染委托 SceneRenderer）,R3,editor-ui,X06、T18,ElementLayer + SelectionBox + hit-test,拖拽换算 W/H 分别归一；canvas 目录零自绘,merged,通过（15 用例）,R3,,2026-12-03,见 CHG-023；12-03 补 locked 拦截
 T20,W2,W2,属性面板接入 spec 生成器,R3,editor-ui,X08、T18,Inspector 组件,pnpm build && pnpm test --force && pnpm typecheck；grep element.type=== 为 0,merged,通过（9 用例 + CHG-025 收尾；全仓 124）,R3,,2026-12-03,见 CHG-025；面板零种类分支；select 按 index 反查；maxLength 透传；X08 目录门禁改按目录口径；画布联动归 T30
-T21,W2,W2,视频元素池与预载,R1,engine,T10、X03、X06,4 路池 + seek 确认,连续切换 8 次无黑帧,backlog,评审通过（4 项小修），待提交转 merged,,,2026-12-03,CHG-036；docs/项目管理/20-T21视频池派发书.md
-T21-fix,W2,W2,视频渲染器受控化（画面元素 = 池 seek 元素）,R3,renderer,T21,createDomVideo(existing?) + 去 loop + 暴露 ref,同 t 两次渲染 currentTime 相同；dispose 不销毁宿主元素,backlog,派发书已出（20 §12），待 T21 提交后开工,,,2026-12-03,CHG-037；元素唯一性
+T21,W2,W2,视频元素池与预载,R1,engine,T10、X03、X06,4 路池 + seek 确认,连续切换 8 次无黑帧,backlog,评审通过（4 项小修：B3 重写+B3b、opts.playing+B11、探针本地文件、A3 登记）；待提交,,,2026-12-03,CHG-036；探针 falseDraw=0/legitBlank=0/seeks=7（8 帧 400ms 步进）
+T21-fix,W2,W2,视频渲染器受控化（画面元素 = 池 seek 元素）,R3,renderer,T21,createDomVideo(existing?) + 去 loop + 暴露 ref,同 t 两次渲染 currentTime 相同；dispose 不销毁宿主元素,backlog,派发书已出，T21 提交后立即开工,,,2026-12-03,CHG-037；元素唯一性
 T22,W2,W2,Web Audio 混音与音频条,R1,engine,T10、X03,混音图 + 淡入淡出,双轨同播无爆音,backlog,未验证,,,,
 T23,W2,W2,类型化查询层（项目/文档/素材）,R5,data,T04,12 个函数实现,集成测试绿,merged,已验收,753d67e,,,D11 owner_id 默认；真库冒烟 5 条；A4 门禁排除测试；0002 迁移
 T24,W2,W2,自动保存与本地草稿,R5,data,T23,防抖保存 + 乐观锁,断网重连不丢改动,merged,已验收,e17f551,,,CHG-034；41 passed；B10 落盘失败降级；删未知文件已入纪律
