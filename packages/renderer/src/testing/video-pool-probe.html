@@ -1,0 +1,160 @@
+<!doctype html>
+<!--
+  T21 视频池探针（可跑、可读数）。目的：把"连续切换 8 次无黑帧"变成一个数字 falseDraw。
+
+  跑法（浏览器同源/CORS 是关键，跨域 mp4 会污染画布导致 getImageData 抛 SecurityError）：
+    1. pnpm --filter @repo/engine build          # 产出 packages/engine/dist/index.js（自带、无外部 import）
+    2. 在本目录起静态服务：pnpm exec vite --host  或  python3 -m http.server -p 5199
+    3. 打开 http://localhost:<port>/packages/renderer/src/testing/video-pool-probe.html
+    4. 粘贴 CORS 可达的 mp4（每行一条），点"连续切换 8 次"
+  不把 mp4 提交进仓库；页面只给 URL 输入框。
+
+  为什么这里内联一个 DOM 工厂而不 import @repo/renderer：
+    renderer 的 dist 运行时会 import @repo/schema / react（SceneRenderer 在导出链上），
+    裸 HTML 加载它要拖进整套 React，得不偿失。这里的工厂与 video-adapter.ts 逐行等价
+    （秒↔毫秒、事件解绑、dispose=pause+removeAttribute+load），并额外暴露 .element 供 drawImage。
+
+  判读（§6）：
+    falseDraw  —— 池声称"可画"却画出近纯黑，即"池撒谎了"。必须为 0。
+    legitBlank —— 池诚实返回 null、区域为黑（首帧未就绪等）。允许出现，但必须记数、不吞。
+    seeks      —— 池发出的 seek 次数。400ms 步进本就该每步 seek（>66 容差），这是性能体温计。
+-->
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>T21 · VideoPool 探针</title>
+    <style>
+      body { font: 14px/1.5 system-ui, sans-serif; margin: 24px; max-width: 860px; }
+      textarea { width: 100%; height: 96px; font-family: monospace; }
+      canvas { border: 1px solid #ccc; background: #000; display: block; margin: 12px 0; }
+      button { padding: 8px 16px; font-size: 14px; cursor: pointer; }
+      #out { font-family: monospace; white-space: pre; margin-top: 12px; padding: 12px; background: #f6f6f6; }
+      #out .bad { color: #c00; font-weight: 700; }
+    </style>
+  </head>
+  <body>
+    <h1>T21 视频池探针</h1>
+    <label>本地文件（推荐：同源 blob，不会被跨域污染画布）：</label>
+    <p><input type="file" id="file" accept="video/*" /></p>
+    <label>或粘贴远程素材 URL（每行一条，需 CORS 可达且带 Access-Control-Allow-Origin）：</label>
+    <textarea id="urls">https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4</textarea>
+    <p><button id="run">连续切换 8 次</button> <span id="status"></span></p>
+    <canvas id="stage" width="480" height="270"></canvas>
+    <div id="out">未运行</div>
+
+    <script type="module">
+      import { createVideoPool } from "../../../engine/dist/index.js";
+
+      // 与 video-adapter.ts 等价的 DOM 工厂，额外挂 .element。
+      function createDomVideo() {
+        const el = document.createElement("video");
+        el.muted = true;
+        el.playsInline = true;
+        el.preload = "auto";
+        el.crossOrigin = "anonymous"; // 远程 CORS 素材：不污染画布，才能 getImageData；blob 同源无影响
+        return {
+          element: el,
+          get src() { return el.src; },
+          set src(v) { el.setAttribute("src", v); },
+          get readyState() { return el.readyState; },
+          get durationMs() { return el.duration * 1000; },
+          get currentTimeMs() { return el.currentTime * 1000; },
+          set currentTimeMs(v) { el.currentTime = v / 1000; },
+          get paused() { return el.paused; },
+          set paused(v) { if (v) el.pause(); else el.play().catch(() => {}); },
+          play() { el.play().catch(() => {}); },
+          pause() { el.pause(); },
+          dispose() { el.pause(); el.removeAttribute("src"); el.load(); },
+          on(evt, fn) { el.addEventListener(evt, fn); return () => el.removeEventListener(evt, fn); },
+        };
+      }
+
+      const stage = document.getElementById("stage");
+      const ctx = stage.getContext("2d", { willReadFrequently: true });
+
+      // 5×5=25 点采样，统计近纯黑（r,g,b<16）的点。
+      function sampleBlack(rect) {
+        const { x, y, w, h } = rect;
+        let black = 0;
+        for (let r = 0; r < 5; r += 1) {
+          for (let c = 0; c < 5; c += 1) {
+            const px = Math.min(stage.width - 1, Math.floor(x + ((c + 0.5) / 5) * w));
+            const py = Math.min(stage.height - 1, Math.floor(y + ((r + 0.5) / 5) * h));
+            const d = ctx.getImageData(px, py, 1, 1).data;
+            if (d[0] < 16 && d[1] < 16 && d[2] < 16) black += 1;
+          }
+        }
+        return black;
+      }
+
+      const raf = () => new Promise((res) => requestAnimationFrame(res));
+      async function waitDrawable(pool, layerId, timeoutMs) {
+        const start = performance.now();
+        while (performance.now() - start < timeoutMs) {
+          const v = pool.frameFor(layerId);
+          if (v !== null) return v;
+          await raf();
+        }
+        return pool.frameFor(layerId);
+      }
+
+      async function run() {
+        // 优先本地文件（URL.createObjectURL 同源，不跨域）；否则用粘贴的远程 URL。
+        const file = document.getElementById("file").files[0];
+        const urls = file
+          ? [URL.createObjectURL(file)]
+          : document.getElementById("urls").value.split("\n").map((s) => s.trim()).filter(Boolean);
+        if (urls.length === 0) { document.getElementById("status").textContent = "请先选文件或填 URL"; return; }
+        const out = document.getElementById("out");
+        const status = document.getElementById("status");
+        out.textContent = "运行中…";
+
+        const pool = createVideoPool({ createVideo: createDomVideo, now: () => performance.now() });
+        const layer = { layerId: "probe", src: urls[0], layerStartMs: 0, mediaOffsetMs: 0, rate: 1, zIndex: 1 };
+        const rect = { x: 0, y: 0, w: stage.width, h: stage.height };
+
+        let falseDraw = 0;
+        let legitBlank = 0;
+        let tainted = false;
+        const log = [];
+
+        for (let i = 0; i < 8; i += 1) {
+          const t = i * 400;
+          // 探针模拟时间轴在跑：传 playing=true，让池 play() 元素（否则池会 pause，
+          // 而暂停的游离 <video> 几乎不 paint → 帧全变 legitBlank）。超容差处仍会 seek。
+          pool.apply(pool.plan(t, [layer], { playing: true }));
+          const video = await waitDrawable(pool, "probe", 2000);
+          ctx.clearRect(0, 0, stage.width, stage.height);
+          if (video !== null) ctx.drawImage(video.element, rect.x, rect.y, rect.w, rect.h);
+          let black;
+          try {
+            black = sampleBlack(rect);
+          } catch (err) {
+            tainted = true;
+            log.push(`  step${i}: 画布被污染（跨域素材），无法取样 —— ${err.name}`);
+            break;
+          }
+          const nearAllBlack = black >= 24;
+          if (video !== null && nearAllBlack) { falseDraw += 1; log.push(`  step${i} t=${t}: 非null 但黑 —— FALSE DRAW`); }
+          else if (video === null && nearAllBlack) { legitBlank += 1; log.push(`  step${i} t=${t}: null + 黑（诚实空帧）`); }
+          else { log.push(`  step${i} t=${t}: 正常有画面 (black=${black}/25)`); }
+        }
+
+        const seeks = pool.counters().seeks;
+        pool.destroy();
+
+        const cls = falseDraw === 0 ? "" : "bad";
+        out.innerHTML =
+          `falseDraw: <span class="${cls}">${falseDraw}</span>\n` +
+          `legitBlank: ${legitBlank}\n` +
+          `seeks: ${seeks}\n` +
+          (tainted ? `\n判定中断：素材跨域污染画布。请用同源/CORS 可达的 mp4 或经 Vite 代理。\n` : "") +
+          `\n逐帧：\n` + log.join("\n");
+        status.textContent = falseDraw === 0 ? (tainted ? "取样失败(跨域)" : "通过：falseDraw=0") : "失败：falseDraw>0";
+      }
+
+      document.getElementById("run").addEventListener("click", run);
+    </script>
+  </body>
+</html>
