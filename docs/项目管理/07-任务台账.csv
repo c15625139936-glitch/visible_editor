@@ -5,7 +5,7 @@ T03,W0-B,W0,命令表冻结（18 条命令与参数）,R2,editor-core,T02,comman
 T04,W0-B,W0,data 层 12 个函数签名,R5,data,T01,api.ts 12 签名 + errors.ts 错误模型,tsc --noEmit 且 A2 计数=12 且 A3-A5 空输出 + A6 反证,merged,通过（tsc 16/16；A2=12；A3-A5 空 + A6 反证；全仓 140）,R5,,,派发书 13-T04data派发书.md；扣 CHG-029；commit 4795df1；A5 反证暴露 schema ISO 时间戳
 T04-fix,W0-B,W0,时间表示统一：Doc 时间戳改整数毫秒,R1,schema,T04,createdAtMs / updatedAtMs（z.number().int()）,改前 z.iso.datetime 非空、改后为空；无残留旧名；门禁基线 140,backlog,评审通过（改前 2 行→改后空；F3 空 + createdAtMs 反向命中；全仓 140）,R1,,2026-12-03,见 CHG-030 落地补记；不升 SCHEMA_VERSION；代码待提交后转 merged
 T05,W0-A,W0,组件清单与设计令牌,R4,ui,—,14 原语 + 6 业务组件清单,清单评审通过,merged,通过（随 T08 交付）,R4,,2026-12-02,范围随 CHG-019 收敛
-T06,W0-B,W0,建库：表、RLS、索引、存储桶,R5,supabase,T01,migrations + policies,`supabase db reset`,backlog,未验证,,,,
+T06,W0-B,W0,建库：表、RLS、索引、存储桶,R5,supabase,T01,migrations + policies,`supabase db reset`,backlog,未验证,,,,派发书 16；本地优先，云端暂不建(CHG-032)
 X01,W0-A,W0,新建 element-spec 与 renderer 两包骨架 + 3 条 depcruise 规则,R1,根配置,—,两包可 build、可被 exports 解析,`pnpm build && pnpm check:exports && pnpm lint:pkg`,merged,部分通过,R1,,2026-12-02,depcruise 规则延至 B3 前
 X02,W0-B,W0,元素规格类型 + 注册表协议 + schema 导出 AnimatableProperty,R1,element-spec,T01、X01,types.ts / defineElementSpec / registerElementSpec,单测绿；故意写错 animatable 时 tsc 报错,merged,通过,R1,,2026-12-02,3 用例；建议补 registry reset API
 X03,W0-X,W0-X,四种元素（text/image/video/shape）完整 spec,R3,element-spec,X02,4 份 spec + 注册,createElement() 后四种均通过 schema 校验,merged,通过,R3,,2026-12-02,四元素 text/image/video/shape；group 非元素类型（CHG-012）
@@ -40,7 +40,7 @@ T27,W3,W3,关键帧命令与插值选择,R2,editor-core,T26、X02,关键帧增�
 T28,W3,W3,三层轨道渲染与虚拟化,R3,editor-ui,T12、X02,Timeline 组件,1000 条块滚动 60fps,backlog,未验证,,,,
 T29,W3,W3,条块拖拽 / 分割 / 吸附视图,R3,editor-ui,T28,交互层与吸附参考线,拖拽 200 次无错位,backlog,未验证,,,,
 T30,W3,W3,编辑器五区组装,R6,apps/editor,T18、T20,EditorProvider + 五区组件,pnpm build && pnpm test --force && pnpm typecheck,merged,通过（4 用例；全仓 128）,R6,,2026-12-03,见 CHG-026 落地补记；拖动靠宿主自批（onTransformChange 缺结束出口，挂账）；A1 待真机 1440/1280 复核
-T30-fix,W3,W3,画布适配容器（fitScale 初始化 scale）,R6,apps/editor,T30,容器测量 + fitScale + 零尺寸守卫,grep -rn "scale = 1" apps/editor/src 为 0,merged,通过（128 passed / 16 任务）,R1,,2026-12-03,见 CHG-027；commit a2af939；F3 真鼠标逐帧跟手待人工冒烟
+T30-fix,W3,W3,画布适配容器（fitScale 初始化 scale）,R6,apps/editor,T30,容器测量 + fitScale + 零尺寸守卫,"grep -rn ""scale = 1"" apps/editor/src 为 0",merged,通过（128 passed / 16 任务）,R1,,2026-12-03,见 CHG-027；commit a2af939；F3 真鼠标逐帧跟手待人工冒烟
 T31,W3,W3,场景切换与左右栏联动,R6,apps/editor,T30,场景态与选中态同步逻辑,切场景后选中态清空,backlog,未验证,,,,
 T32,W3,W3,导出合成：复用 renderToCanvas（帧序/编码/进度）,R1,engine,X07、T12、T21,compositor + frame encoder,10s 视频导出成功,backlog,未验证,,,,改
 T33,W4,W4,播放页双模式（直挂 SceneRenderer）,R6,apps/player,X07、T32,player 路由 + 模式切换,同一文档两种模式可播,backlog,未验证,,,,改
