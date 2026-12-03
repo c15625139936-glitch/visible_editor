@@ -31,8 +31,8 @@ T19,W2,W2,元素交互层与选中框（渲染委托 SceneRenderer）,R3,editor-
 T20,W2,W2,属性面板接入 spec 生成器,R3,editor-ui,X08、T18,Inspector 组件,pnpm build && pnpm test --force && pnpm typecheck；grep element.type=== 为 0,merged,通过（9 用例 + CHG-025 收尾；全仓 124）,R3,,2026-12-03,见 CHG-025；面板零种类分支；select 按 index 反查；maxLength 透传；X08 目录门禁改按目录口径；画布联动归 T30
 T21,W2,W2,视频元素池与预载,R1,engine,T10、X03、X06,4 路池 + seek 确认,连续切换 8 次无黑帧,backlog,未验证,,,,
 T22,W2,W2,Web Audio 混音与音频条,R1,engine,T10、X03,混音图 + 淡入淡出,双轨同播无爆音,backlog,未验证,,,,
-T23,W2,W2,类型化查询层（项目/文档/素材）,R5,data,T04,12 个函数实现,集成测试绿,backlog,未验证,,,,派发书 17；单测用假 client，真库验 RLS 归 T25
-T24,W2,W2,自动保存与本地草稿,R5,data,T23,防抖保存 + 乐观锁,断网重连不丢改动,backlog,未验证,,,,
+T23,W2,W2,类型化查询层（项目/文档/素材）,R5,data,T04,12 个函数实现,集成测试绿,merged,已验收,753d67e,,,D11 owner_id 默认；真库冒烟 5 条；A4 门禁排除测试；0002 迁移
+T24,W2,W2,自动保存与本地草稿,R5,data,T23,防抖保存 + 乐观锁,断网重连不丢改动,backlog,未验证,,,,派发书 18；CHG-034；不碰 React/window
 T25,W2,W2,RLS 越权矩阵集成测试,R7,e2e,T06,双账号用例集,所有拒绝路径断言通过,backlog,未验证,,,,
 X08,W2,W2,属性面板生成器（只产 PanelSpec，零 React）,R3,editor-ui,X04、T08,panel-spec.ts + CONTROL_BINDINGS,四种元素面板零硬编码；临时加字段即自动出现,merged,通过（9 用例）,R3,asset 降级为 URL 输入（T21/T22）,2026-12-02,见 CHG-022
 T26,W3,W3,时间轴编辑命令（trim/split/move/reorder）,R2,editor-core,T14,四条命令实现,命令单测 + 撤销一致,backlog,未验证,,,,
