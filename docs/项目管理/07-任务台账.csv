@@ -1,7 +1,7 @@
 ﻿id,batch,wave,task,role,package,depends_on,handoff,accept_cmd,status,accept_result,owner,blocked_reason,updated_at,note
 T01,W0-A,W0,文档模型 v2 全量 Zod schema 与迁移骨架,R1,schema,—,`doc.ts` 全类型 + SCHEMA_VERSION,单测绿，可解析三场景 fixture,merged,通过,R1,,2026-12-02,6 用例通过，四件套齐
 T02,W0-A,W0,engine 公开签名冻结（只签名不实现）,R1,engine,—,Clock / Frame / resolve 签名,`tsc --noEmit`,merged,通过,R1,,2026-12-02,静态帧；locateFrame + resolveScene 两级入口；props 为覆盖表
-T03,W0-B,W0,命令表冻结（18 条命令与参数）,R2,editor-core,T02,`commands.ts` 类型定义,`tsc --noEmit`,backlog,未验证,,,,
+T03,W0-B,W0,命令表冻结（18 条命令与参数）,R2,editor-core,T02,commands.ts 18 条类型 + COMMAND_KINDS,tsc；长度=18 且编译期穷尽；C3-C5 空输出配反证；C6 JSON 往返,backlog,未验证,,,,派发书 15-T03命令表派发书.md；裁定见 CHG-031；逆操作只写类型不实现
 T04,W0-B,W0,data 层 12 个函数签名,R5,data,T01,api.ts 12 签名 + errors.ts 错误模型,tsc --noEmit 且 A2 计数=12 且 A3-A5 空输出 + A6 反证,merged,通过（tsc 16/16；A2=12；A3-A5 空 + A6 反证；全仓 140）,R5,,,派发书 13-T04data派发书.md；扣 CHG-029；commit 4795df1；A5 反证暴露 schema ISO 时间戳
 T04-fix,W0-B,W0,时间表示统一：Doc 时间戳改整数毫秒,R1,schema,T04,createdAtMs / updatedAtMs（z.number().int()）,改前 z.iso.datetime 非空、改后为空；无残留旧名；门禁基线 140,backlog,评审通过（改前 2 行→改后空；F3 空 + createdAtMs 反向命中；全仓 140）,R1,,2026-12-03,见 CHG-030 落地补记；不升 SCHEMA_VERSION；代码待提交后转 merged
 T05,W0-A,W0,组件清单与设计令牌,R4,ui,—,14 原语 + 6 业务组件清单,清单评审通过,merged,通过（随 T08 交付）,R4,,2026-12-02,范围随 CHG-019 收敛
