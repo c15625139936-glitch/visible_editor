@@ -1,0 +1,276 @@
+/**
+ * editor-core 命令表（T03 / CHG-031）：**只冻结形状，不写执行**。
+ *
+ * 18 条文档命令（作品 1 / 场景 7 / 元素 6 / 关键帧 4）的类型、`COMMAND_KINDS`
+ * 表、`CommandResult` 与 `ApplyCommand` / `InvertCommand` 类型别名。
+ * `applyCommand` / `invertCommand` 的实现归 T26（时间轴）与 T27（关键帧）。
+ *
+ * 八条裁定落到类型上：
+ * - D1 纯数据：每个命令都是 `readonly` 字段的对象，**无函数字段、无闭包**，可 JSON 往返。
+ * - D2/D3 逆由推导：逆不写在命令里（无 `undo()`），由 `InvertCommand` 从
+ *   `(docBefore, cmd)` 算出，返回**命令或命令序列或 null**（`scene.split` → 序列）。
+ * - D4 复合原子：`scene.add` 直接携带完整 `Scene`；`scene.remove` 的逆带整场景快照。
+ * - D5 零 id 生成：`newSceneId` / `element` 等一律由调用方提供，本包不产 id。
+ * - D6 单位：时间整数毫秒（`...Ms`）；`element.transform` 四值全 0–1 相对。
+ * - D7 无会话态：命令不含 selection / playhead / 视图缩放。
+ * - D8 校验前置：`ApplyCommand` 返回 `CommandResult`，失败 `ok:false`，不抛。
+ */
+import type { AnimatableProperty, Doc, Element, Scene } from "@repo/schema";
+
+/** 元素包围盒，四值全 0–1 相对（CHG-013 / D6）。 */
+export type Transform = {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+};
+
+/** 18 个命令 kind，一律 `<域>.<动作>`（§4，逐字）。 */
+export type CommandKind =
+  | "canvas.set"
+  | "scene.add" | "scene.remove" | "scene.move" | "scene.split"
+  | "scene.trim" | "scene.rename" | "scene.duplicate"
+  | "element.add" | "element.remove" | "element.reorder"
+  | "element.transform" | "element.patch" | "element.flags"
+  | "keyframe.add" | "keyframe.remove" | "keyframe.move" | "keyframe.setValue";
+
+/** 运行时的 kind 清单；`satisfies` 保证每一项都是合法 `CommandKind`。 */
+export const COMMAND_KINDS = [
+  "canvas.set",
+  "scene.add", "scene.remove", "scene.move", "scene.split",
+  "scene.trim", "scene.rename", "scene.duplicate",
+  "element.add", "element.remove", "element.reorder",
+  "element.transform", "element.patch", "element.flags",
+  "keyframe.add", "keyframe.remove", "keyframe.move", "keyframe.setValue",
+] as const satisfies readonly CommandKind[];
+
+// 编译期双向锁死 `COMMAND_KINDS` 与 `CommandKind` 完全一致：
+// 数组漏列 / 多列任一 kind，这里都取值为 false，`_Assert` 约束即报错——
+// 让"18"有编译期保障，而不是靠数 grep（§5）。
+type _KindsInArray = (typeof COMMAND_KINDS)[number];
+type _Assert<T extends true> = T;
+export type _COMMAND_KINDS_ARE_EXHAUSTIVE = _Assert<
+  [_KindsInArray] extends [CommandKind]
+    ? [CommandKind] extends [_KindsInArray]
+      ? true
+      : false
+    : false
+>;
+
+/* ------------------------------------------------------------------ *
+ * 作品（1）
+ * ------------------------------------------------------------------ */
+
+/** 改画布尺寸。`width` / `height` 应为整数 ≥ 1（校验在 T26 的 `applyCommand`）。 */
+export type CanvasSetCommand = {
+  readonly kind: "canvas.set";
+  readonly width: number;
+  readonly height: number;
+};
+
+/* ------------------------------------------------------------------ *
+ * 场景（7）
+ * ------------------------------------------------------------------ */
+
+/** 插入完整场景（D4：不许"先建空再 patch"）。逆：`scene.remove{ sceneId }`。 */
+export type SceneAddCommand = {
+  readonly kind: "scene.add";
+  readonly index: number;
+  readonly scene: Scene;
+};
+
+/** 删除场景。逆：`scene.add{ index, scene: 快照 }`（快照含全部元素，D4）。 */
+export type SceneRemoveCommand = {
+  readonly kind: "scene.remove";
+  readonly sceneId: string;
+};
+
+/** 移动场景顺序。逆：`scene.move{ sceneId, toIndex: fromIndex }`。 */
+export type SceneMoveCommand = {
+  readonly kind: "scene.move";
+  readonly sceneId: string;
+  readonly toIndex: number;
+};
+
+/**
+ * 拆分场景。切点 `atLocalMs` 是**场景内局部时间**（D6）。
+ * 逆：**命令序列**（D3）——`[scene.remove{新}, scene.remove{原}, scene.add{原 index, 原快照}]`。
+ */
+export type SceneSplitCommand = {
+  readonly kind: "scene.split";
+  readonly sceneId: string;
+  readonly newSceneId: string;
+  readonly atLocalMs: number;
+};
+
+/** 改场景时长。缩短时超出时长的关键帧保留、不静默删除（数据保护①）。逆：原 `durationMs`。 */
+export type SceneTrimCommand = {
+  readonly kind: "scene.trim";
+  readonly sceneId: string;
+  readonly durationMs: number;
+};
+
+/** 改场景名。逆：原 `name`。 */
+export type SceneRenameCommand = {
+  readonly kind: "scene.rename";
+  readonly sceneId: string;
+  readonly name: string;
+};
+
+/** 复制场景。`newSceneId` 由调用方提供（D5）。逆：`scene.remove{ newSceneId }`。 */
+export type SceneDuplicateCommand = {
+  readonly kind: "scene.duplicate";
+  readonly sceneId: string;
+  readonly newSceneId: string;
+};
+
+/* ------------------------------------------------------------------ *
+ * 元素（6）
+ * ------------------------------------------------------------------ */
+
+/** 插入元素（可带插入位 `index`）。逆：`element.remove{ sceneId, elementId }`。 */
+export type ElementAddCommand = {
+  readonly kind: "element.add";
+  readonly sceneId: string;
+  readonly element: Element;
+  readonly index?: number;
+};
+
+/** 删除元素。逆：`element.add{ index, element: 快照 }`。 */
+export type ElementRemoveCommand = {
+  readonly kind: "element.remove";
+  readonly sceneId: string;
+  readonly elementId: string;
+};
+
+/** 重排元素层级。逆：`element.reorder{ ..., toIndex: 原索引 }`。 */
+export type ElementReorderCommand = {
+  readonly kind: "element.reorder";
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly toIndex: number;
+};
+
+/**
+ * 改元素包围盒：一次拖动一次写（T19/T30 口径），四值全 0–1 相对（D6）。
+ * 逆：原 `transform`。
+ */
+export type ElementTransformCommand = {
+  readonly kind: "element.transform";
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly transform: Transform;
+};
+
+/**
+ * 按 `path` 改单个普通字段。`path` 白名单：只许 `transform.*`、`name` 及
+ * `type` 之外的普通字段；**禁止** `props`（只由 T27 写）/ `localAnim` / `id` / `type`，
+ * 越界视为 `VALIDATION` 失败，不静默忽略（数据保护③）。逆：`{ path, value: 原值 }`。
+ */
+export type ElementPatchCommand = {
+  readonly kind: "element.patch";
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly path: string;
+  readonly value: unknown;
+};
+
+/** 改元素标记位（锁定 / 隐藏）。逆：原 flags。 */
+export type ElementFlagsCommand = {
+  readonly kind: "element.flags";
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly locked?: boolean;
+  readonly hidden?: boolean;
+};
+
+/* ------------------------------------------------------------------ *
+ * 关键帧（4）
+ * ------------------------------------------------------------------ */
+
+/** 新增关键帧。`property` 用 schema 的 `AnimatableProperty`（7 成员），不手写字符串。逆：`keyframe.remove`。 */
+export type KeyframeAddCommand = {
+  readonly kind: "keyframe.add";
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly property: AnimatableProperty;
+  readonly atMs: number;
+  readonly value: unknown;
+};
+
+/** 删除关键帧（同 add 但无 `value`）。逆：`keyframe.add{ value: 原值 }`。 */
+export type KeyframeRemoveCommand = {
+  readonly kind: "keyframe.remove";
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly property: AnimatableProperty;
+  readonly atMs: number;
+};
+
+/**
+ * 平移关键帧时间。`toMs` 若已有同属性关键帧 → `VALIDATION` 失败，
+ * 不合并不覆盖（数据保护②）。逆：`keyframe.move{ ..., fromMs: toMs, toMs: fromMs }`。
+ */
+export type KeyframeMoveCommand = {
+  readonly kind: "keyframe.move";
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly property: AnimatableProperty;
+  readonly fromMs: number;
+  readonly toMs: number;
+};
+
+/** 改关键帧取值。逆：原 `value`。 */
+export type KeyframeSetValueCommand = {
+  readonly kind: "keyframe.setValue";
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly property: AnimatableProperty;
+  readonly atMs: number;
+  readonly value: unknown;
+};
+
+/** 18 条命令的判别联合（按 kind 收窄）。 */
+export type DocCommand =
+  | CanvasSetCommand
+  | SceneAddCommand
+  | SceneRemoveCommand
+  | SceneMoveCommand
+  | SceneSplitCommand
+  | SceneTrimCommand
+  | SceneRenameCommand
+  | SceneDuplicateCommand
+  | ElementAddCommand
+  | ElementRemoveCommand
+  | ElementReorderCommand
+  | ElementTransformCommand
+  | ElementPatchCommand
+  | ElementFlagsCommand
+  | KeyframeAddCommand
+  | KeyframeRemoveCommand
+  | KeyframeMoveCommand
+  | KeyframeSetValueCommand;
+
+/** 应用失败的分类（D8）。 */
+export type CommandFailure = {
+  readonly kind: "VALIDATION" | "NOT_FOUND";
+  readonly message: string;
+};
+
+/** 应用结果：成功带新 `Doc`，失败带 `CommandFailure`，不抛异常（D8 / CHG-029 同向）。 */
+export type CommandResult =
+  | { readonly ok: true; readonly doc: Doc }
+  | { readonly ok: false; readonly error: CommandFailure };
+
+/** 应用命令的形状契约。实现归 T26 / T27：先 validate 再改，不合法返回 `ok:false`。 */
+export type ApplyCommand = (doc: Doc, command: DocCommand) => CommandResult;
+
+/**
+ * 从"改动前文档 + 命令"**推导**逆操作（D2），不是命令自带的 `undo()`。
+ * 返回值三态（D3）：单条逆命令 / 命令序列（如 `scene.split` 的三条逆）/ `null`（不可逆）。
+ * 本任务只声明此类型；推导实现归 T14 / T26 / T27。每条命令的具体逆见各自类型的注释。
+ */
+export type InvertCommand = (
+  docBefore: Doc,
+  command: DocCommand,
+) => DocCommand | readonly DocCommand[] | null;

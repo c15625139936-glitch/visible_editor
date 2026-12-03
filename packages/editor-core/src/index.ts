@@ -1,6 +1,8 @@
 /**
- * 占位入口。结构与导出条件已与 @repo/schema 对齐，
- * 用于验证构建链路；业务实现待对应波次填充。
+ * `@repo/editor-core` 对外出口（T03 / CHG-031）。
+ *
+ * 本波次只冻结命令表形状（18 条命令类型 + `COMMAND_KINDS` + 结果/逆操作类型别名），
+ * 无执行实现——`applyCommand` / `invertCommand` 归 T26 / T27 / T14。
+ * 依赖方向 `schema ← editor-core`；这里只 type-import schema 的类型。
  */
-export const PACKAGE_NAME = "@repo/editor-core";
-export const PACKAGE_STAGE = "scaffold" as const;
+export * from "./commands";
