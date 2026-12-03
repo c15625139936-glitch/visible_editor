@@ -1,0 +1,296 @@
+/**
+ * `@repo/data` 查询层实现（CHG-033 / T23）：把 T04 冻结的 12 个签名接上 Supabase。
+ *
+ * 三条硬约束（派发书核心）：
+ * ① `saveDoc` 用 `update … eq(version, expected)` 一条语句同时"判定 + 推进"，禁 upsert、禁先读后写；
+ * ② `beginAssetUpload` 先插行、后换签名 URL，顺序反了会产生永久孤儿文件；
+ * ③ 错误码在 `result.ts` 一处映射（23514→VALIDATION、23505→CONFLICT），此文件不重复写码字面量。
+ *
+ * 所有写入时间取自 `deps.now()`（D5），src 内不使用墙钟 API（Date 的当前时间）。
+ * 每个方法都包 try/catch：断网/抛错一律翻译成 `ok:false`，绝不 reject（CHG-029 D1）。
+ */
+import { describeIssues, safeParseDoc } from "@repo/schema";
+import type {
+  Asset,
+  AssetId,
+  AssetSummary,
+  AssetUrl,
+  BeginAssetUploadResult,
+  CreateDataApi,
+  DataApi,
+  DocRecord,
+  Project,
+  ProjectId,
+  ProjectSummary,
+} from "./api";
+import type { DataResult } from "./errors";
+import { fail, ok, toDataError, toResult } from "./result";
+import {
+  assetCommitRow,
+  assetPendingRow,
+  docInsertRow,
+  docUpdateRow,
+  projectInsertRow,
+  projectUpdateRow,
+  readStoragePath,
+  toAsset,
+  toAssetSummary,
+  toDocRecord,
+  toProject,
+  toProjectSummary,
+  type Row,
+} from "./rows";
+
+const BUCKET = "assets";
+/** 签名 URL 有效期：5 分钟。传给 Supabase 是秒，写进 expiresAtMs 是毫秒。 */
+const SIGNED_URL_TTL_MS = 300_000;
+/** 新建项目的默认画布；契约 createProject 只给 name，尺寸取此默认（见交接的偏离说明）。 */
+const DEFAULT_CANVAS: Project["canvas"] = { width: 1920, height: 1080 };
+
+function rowsOf(data: unknown): Row[] {
+  return Array.isArray(data) ? (data as Row[]) : [];
+}
+
+export const createDataApi: CreateDataApi = (deps) => {
+  const { client, now } = deps;
+
+  async function getDocInternal(projectId: ProjectId): Promise<DataResult<DocRecord>> {
+    const { data, error } = await client.from("docs").select("*").eq("project_id", projectId).single();
+    if (error) return toResult<DocRecord>(error);
+    return ok(toDocRecord(data as Row));
+  }
+
+  // 冲突时读现状塞进 cause.current（errors.ts 约定 current 是 DocRecord，不是 DataResult）。
+  async function conflictOn(projectId: ProjectId): Promise<DataResult<DocRecord>> {
+    const res = await getDocInternal(projectId);
+    const current = res.ok ? res.data : null;
+    return fail<DocRecord>({
+      code: "CONFLICT",
+      message: "文档已被其他会话修改",
+      cause: { current },
+    });
+  }
+
+  const api: DataApi = {
+    async listProjects() {
+      try {
+        const { data, error } = await client
+          .from("projects")
+          .select("id,name,updated_at_ms")
+          .order("updated_at_ms", { ascending: false });
+        if (error) return toResult<ProjectSummary[]>(error);
+        return ok(rowsOf(data).map(toProjectSummary));
+      } catch (err) {
+        return toResult<ProjectSummary[]>(err);
+      }
+    },
+
+    async getProject(projectId) {
+      try {
+        const { data, error } = await client.from("projects").select("*").eq("id", projectId).single();
+        if (error) return toResult<Project>(error);
+        return ok(toProject(data as Row));
+      } catch (err) {
+        return toResult<Project>(err);
+      }
+    },
+
+    async createProject(input) {
+      try {
+        const id = crypto.randomUUID();
+        // owner_id 不在插入行里：由 0002 的 DB 默认值 auth.uid() 提供（D11），
+        // 与 projects_insert_own 的 with check 自洽；service_role/anon 下会撞 NOT NULL 明确失败。
+        const { data, error } = await client
+          .from("projects")
+          .insert(projectInsertRow(id, input.name, DEFAULT_CANVAS, now()))
+          .select("*")
+          .single();
+        if (error) return toResult<Project>(error);
+        return ok(toProject(data as Row));
+      } catch (err) {
+        return toResult<Project>(err);
+      }
+    },
+
+    async updateProjectSettings(projectId, patch) {
+      try {
+        const { data, error } = await client
+          .from("projects")
+          .update(projectUpdateRow(patch, now()))
+          .eq("id", projectId)
+          .select("*")
+          .single();
+        if (error) return toResult<Project>(error);
+        return ok(toProject(data as Row));
+      } catch (err) {
+        return toResult<Project>(err);
+      }
+    },
+
+    async getDoc(projectId) {
+      try {
+        return await getDocInternal(projectId);
+      } catch (err) {
+        return toResult<DocRecord>(err);
+      }
+    },
+
+    async saveDoc(projectId, doc, expectedVersion) {
+      try {
+        // D8：写前校验，坏文档不进库。
+        const parsed = safeParseDoc(doc);
+        if (!parsed.success) {
+          return fail<DocRecord>({
+            code: "VALIDATION",
+            message: describeIssues(parsed.error),
+            cause: parsed.error,
+          });
+        }
+        const validated = parsed.data;
+
+        if (expectedVersion === 0) {
+          const { data, error } = await client
+            .from("docs")
+            .insert(docInsertRow(projectId, validated, now()))
+            .select("*")
+            .single();
+          if (error) {
+            const mapped = toDataError(error);
+            // 并发 insert 撞主键 -> CONFLICT 带 current（不是裸错误）。
+            return mapped.code === "CONFLICT" ? await conflictOn(projectId) : fail<DocRecord>(mapped);
+          }
+          return ok(toDocRecord(data as Row));
+        }
+
+        // 一条 update 同时判定 version 是否仍为 expected、并推进到 expected+1。
+        const { data, error } = await client
+          .from("docs")
+          .update(docUpdateRow(validated, expectedVersion + 1, now()))
+          .eq("project_id", projectId)
+          .eq("version", expectedVersion)
+          .select("*");
+        if (error) return toResult<DocRecord>(error);
+        const updated = rowsOf(data);
+        if (updated.length === 0) return await conflictOn(projectId); // 0 行即冲突
+        return ok(toDocRecord(updated[0] as Row));
+      } catch (err) {
+        return toResult<DocRecord>(err);
+      }
+    },
+
+    async listAssets(projectId) {
+      try {
+        const { data, error } = await client
+          .from("assets")
+          .select("*")
+          .eq("project_id", projectId)
+          .not("ready_at_ms", "is", null)
+          .order("created_at_ms", { ascending: false });
+        if (error) return toResult<AssetSummary[]>(error);
+        return ok(rowsOf(data).map(toAssetSummary));
+      } catch (err) {
+        return toResult<AssetSummary[]>(err);
+      }
+    },
+
+    async getAsset(assetId) {
+      try {
+        const { data, error } = await client
+          .from("assets")
+          .select("*")
+          .eq("id", assetId)
+          .not("ready_at_ms", "is", null)
+          .single();
+        if (error) return toResult<Asset>(error);
+        return ok(toAsset(data as Row));
+      } catch (err) {
+        return toResult<Asset>(err);
+      }
+    },
+
+    async getAssetUrl(assetId) {
+      try {
+        const { data, error } = await client
+          .from("assets")
+          .select("storage_path")
+          .eq("id", assetId)
+          .not("ready_at_ms", "is", null)
+          .single();
+        if (error) return toResult<AssetUrl>(error);
+        const path = readStoragePath(data as Row);
+        const signed = await client.storage.from(BUCKET).createSignedUrl(path, SIGNED_URL_TTL_MS / 1000);
+        if (signed.error || !signed.data) return toResult<AssetUrl>(signed.error ?? new Error("empty signed url"));
+        return ok({ url: signed.data.signedUrl, expiresAtMs: now() + SIGNED_URL_TTL_MS });
+      } catch (err) {
+        return toResult<AssetUrl>(err);
+      }
+    },
+
+    async beginAssetUpload(input) {
+      try {
+        const assetId = crypto.randomUUID();
+        const path = `${input.projectId}/${assetId}/${input.fileName}`;
+        // 步骤 1：先插 pending 行（ready_at_ms = null）。
+        const inserted = await client
+          .from("assets")
+          .insert(
+            assetPendingRow({
+              id: assetId,
+              projectId: input.projectId,
+              fileName: input.fileName,
+              mimeType: input.mimeType,
+              byteSize: input.byteSize,
+              storagePath: path,
+              createdAtMs: now(),
+            }),
+          )
+          .select("*")
+          .single();
+        if (inserted.error) return toResult<BeginAssetUploadResult>(inserted.error);
+        // 步骤 2：行已落库，再换签名上传 URL；此步失败可重试（行不算孤儿，因为已有记录）。
+        const signed = await client.storage.from(BUCKET).createSignedUploadUrl(path);
+        if (signed.error || !signed.data) {
+          return toResult<BeginAssetUploadResult>(signed.error ?? new Error("empty upload url"));
+        }
+        return ok({ assetId, uploadUrl: signed.data.signedUrl, expiresAtMs: now() + SIGNED_URL_TTL_MS });
+      } catch (err) {
+        return toResult<BeginAssetUploadResult>(err);
+      }
+    },
+
+    async commitAssetUpload(assetId, meta) {
+      try {
+        // 只填仍处于 pending（ready_at_ms is null）的行，避免重复 commit 覆盖已就绪素材。
+        const { data, error } = await client
+          .from("assets")
+          .update(assetCommitRow(meta, now()))
+          .eq("id", assetId)
+          .is("ready_at_ms", null)
+          .select("*")
+          .single();
+        if (error) return toResult<Asset>(error);
+        return ok(toAsset(data as Row));
+      } catch (err) {
+        return toResult<Asset>(err);
+      }
+    },
+
+    async deleteAsset(assetId) {
+      try {
+        const { data, error } = await client.from("assets").select("storage_path").eq("id", assetId).single();
+        if (error) return toResult<void>(error);
+        const path = readStoragePath(data as Row);
+        // D9：先删对象再删行——反了会在删行成功后删对象失败时留下永久孤儿文件。
+        const removed = await client.storage.from(BUCKET).remove([path]);
+        if (removed.error) return toResult<void>(removed.error);
+        const { error: delError } = await client.from("assets").delete().eq("id", assetId);
+        if (delError) return toResult<void>(delError);
+        return ok(undefined);
+      } catch (err) {
+        return toResult<void>(err);
+      }
+    },
+  };
+
+  return api;
+};

@@ -9,6 +9,7 @@
  * `DataDeps` 只留一个可注入的 `now`，不提前绑定任何后端客户端（D7）。
  */
 import type { Doc } from "@repo/schema";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import type { DataResult } from "./errors";
 
 export type ProjectId = string;
@@ -105,4 +106,5 @@ export type CreateDataApi = (deps: DataDeps) => DataApi;
 
 export type DataDeps = {
   readonly now: () => number;
+  readonly client: SupabaseClient;
 };

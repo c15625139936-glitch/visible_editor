@@ -6,3 +6,4 @@
  */
 export * from "./errors";
 export * from "./api";
+export { createDataApi } from "./create-data-api";
