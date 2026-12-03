@@ -69,6 +69,17 @@ describe("A3 乐观锁真冲突", () => {
       expect(cause.current?.version).toBe(1);
     }
   });
+
+  it("越权/不可见 0 行：docs 无可见行时 saveDoc 回 NOT_FOUND，绝不 CONFLICT、不带 cause.current（CHG-035 D6）", async () => {
+    const { api } = setup();
+    // docs 表空：模拟 B 的 update 被 RLS 过滤命中 0 行，重读也 NOT_FOUND。
+    const res = await api.saveDoc("not-mine", doc, 1);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error.code).toBe("NOT_FOUND");
+      expect(res.error.cause).toBeUndefined();
+    }
+  });
 });
 
 describe("A4 时间只有 deps.now", () => {

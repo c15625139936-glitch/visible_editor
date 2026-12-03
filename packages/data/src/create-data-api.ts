@@ -61,13 +61,19 @@ export const createDataApi: CreateDataApi = (deps) => {
   }
 
   // 冲突时读现状塞进 cause.current（errors.ts 约定 current 是 DocRecord，不是 DataResult）。
+  // CHG-035 D6：重读也拿不到时（行被 RLS 过滤 = 不是我的，或根本不存在），必须回 NOT_FOUND
+  // 且不带 cause——CONFLICT+current 会把 A 的整份文档泄漏给 B，也让 B 能枚举存在性。
+  // "看得见但版本不对" 才是真正的乐观锁 CONFLICT。
   async function conflictOn(projectId: ProjectId): Promise<DataResult<DocRecord>> {
     const res = await getDocInternal(projectId);
-    const current = res.ok ? res.data : null;
+    if (!res.ok) {
+      // 重读也失败：不回带 cause（避免任何 cause.current 残留）；也不把 NOT_FOUND 篡改成 CONFLICT。
+      return fail<DocRecord>({ code: res.error.code, message: res.error.message });
+    }
     return fail<DocRecord>({
       code: "CONFLICT",
       message: "文档已被其他会话修改",
-      cause: { current },
+      cause: { current: res.data },
     });
   }
 
