@@ -43,7 +43,7 @@ T29,W3,W3,条块拖拽 / 分割 / 吸附视图,R3,editor-ui,T28,交互层与吸�
 T30,W3,W3,编辑器五区组装,R6,apps/editor,T18、T20,EditorProvider + 五区组件,pnpm build && pnpm test --force && pnpm typecheck,merged,通过（4 用例；全仓 128）,R6,,2026-12-03,见 CHG-026 落地补记；拖动靠宿主自批（onTransformChange 缺结束出口，挂账）；A1 待真机 1440/1280 复核
 T30-fix,W3,W3,画布适配容器（fitScale 初始化 scale）,R6,apps/editor,T30,容器测量 + fitScale + 零尺寸守卫,"grep -rn ""scale = 1"" apps/editor/src 为 0",merged,通过（128 passed / 16 任务）,R1,,2026-12-03,见 CHG-027；commit a2af939；F3 真鼠标逐帧跟手待人工冒烟
 T31,W3,W3,场景切换与左右栏联动,R6,apps/editor,T30,场景态与选中态同步逻辑,切场景后选中态清空,backlog,未验证,,,,
-T32,W3,W3,导出合成：复用 renderToCanvas（帧序/编码/进度）,R1,engine,X07、T12、T21,compositor + frame encoder,10s 视频导出成功,backlog,未验证,,,,改
+T32,W3,W3,导出合成：复用 renderToCanvas（帧序/编码/进度）,R1,renderer,X07、T12、T21,compositor + frame encoder,10s 视频导出成功,backlog,未验证,,,,派发书 22 已出（CHG-039）；依赖 X07/T12/T21 全 merged
 T33,W4,W4,播放页双模式（直挂 SceneRenderer）,R6,apps/player,X07、T32,player 路由 + 模式切换,同一文档两种模式可播,backlog,未验证,,,,改
 T34,W4,W4,播放控件（进度/音量/全屏/倍速）,R4,ui,T33,PlaybackControls,控件与时钟同步,backlog,未验证,,,,
 T35,W4,W4,Storybook 视觉回归接入,R4,storybook,T09、X06,基线截图 + CI 步骤,样式变更产出 diff,backlog,未验证,,,,
