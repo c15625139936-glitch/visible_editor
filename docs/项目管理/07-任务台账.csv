@@ -31,7 +31,7 @@ T19,W2,W2,元素交互层与选中框（渲染委托 SceneRenderer）,R3,editor-
 T20,W2,W2,属性面板接入 spec 生成器,R3,editor-ui,X08、T18,Inspector 组件,pnpm build && pnpm test --force && pnpm typecheck；grep element.type=== 为 0,merged,通过（9 用例 + CHG-025 收尾；全仓 124）,R3,,2026-12-03,见 CHG-025；面板零种类分支；select 按 index 反查；maxLength 透传；X08 目录门禁改按目录口径；画布联动归 T30
 T21,W2,W2,视频元素池与预载,R1,engine,T10、X03、X06,4 路池 + seek 确认,连续切换 8 次无黑帧,merged,通过（B2–B11 + M1–M6 破坏全红；探针 falseDraw=0/legitBlank=0/seeks=7；engine 30）,4029bff,,2026-12-03,CHG-036；探针 video-pool-probe.html；B3 恒真式入 10 第八条
 T21-fix,W2,W2,视频渲染器受控化（画面元素 = 池 seek 元素）,R3,renderer,T21,createDomVideo(existing?) + 去 loop + 暴露 ref,同 t 两次渲染 currentTime 相同；dispose 不销毁宿主元素,merged,通过（落地自检 2/5/3；构建反证 exit=2；M6.4 真红；--force 全绿 engine35/renderer40）,e2d16c0,,2026-12-11,CHG-037 D1–D12；装配契约 A1–A6 见 20 §12.16
-T22,W2,W2,Web Audio 混音与音频条,R1,engine,T10、X03,混音图 + 淡入淡出,双轨同播无爆音,backlog,派发书已出，待执行,,,2026-12-11,CHG-038；docs/项目管理/21-T22音频混音派发书.md
+T22,W2,W2,Web Audio 混音与音频条,R1,engine,T10、X03,混音图 + 淡入淡出,双轨同播无爆音,merged,e831dd5,,,2026-12-11,boundaryJump 0.086351 / 对照组 0.263520 = 3.052x；slopeRef 0.086394；engine 62、renderer 55
 T23,W2,W2,类型化查询层（项目/文档/素材）,R5,data,T04,12 个函数实现,集成测试绿,merged,已验收,753d67e,,,D11 owner_id 默认；真库冒烟 5 条；A4 门禁排除测试；0002 迁移
 T24,W2,W2,自动保存与本地草稿,R5,data,T23,防抖保存 + 乐观锁,断网重连不丢改动,merged,已验收,e17f551,,,CHG-034；41 passed；B10 落盘失败降级；删未知文件已入纪律
 T25,W2,W2,RLS 越权矩阵集成测试,R7,data,T06,双账号用例集,所有拒绝路径断言通过,merged,通过（36 格单值断言；M6 三条各红；逼出 T23 conflictOn 越权泄漏）,a01331e,,,CHG-035；探针 testing/probe-storage-select.mjs 已留可复跑
