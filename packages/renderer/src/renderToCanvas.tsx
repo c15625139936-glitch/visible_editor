@@ -12,8 +12,10 @@
  *   这里只负责把它光栅化成位图，不另画一遍（02 第 9.2 节否决逐元素自绘的原因）。
  * - **视频帧来自池，不来自渲染树里的 `<video>`**（T32 阶段 A / CHG-039）。
  *   标记里的 `<video>` 只是占位（`preload="none"`，不参与解码）；帧由宿主注入的池
- *   按 `plan(t)` 给出、且池确认 seek 完成后才拍进位图。取不到帧一律
- *   `console.warn` + 同尺寸空位，绝不画旧帧。
+ *   按 `plan(t)` 给出、且池确认 seek 完成后才拍进位图。池跑在**导出模式**
+ *   （CHG-040：每帧必 seek、以 `seeked` + `readyState >= 2` 判可画，不看漂移）；
+ *   等帧超时直接抛错，绝不画旧帧、也不留空位。只有结构性缺席（层不在 plan /
+ *   媒体时间越下界 / 池没有解码器）才是显式降级。
  *
  * 背压：`onFrame` 一律 await，并发恒为 1——编码器通常是单线程串行消费，
  * 提前算下一帧只会堆内存。
@@ -144,9 +146,11 @@ export interface OffscreenVideoOptions {
   /** 未命中账本时是否自建游离解码器。导出必须 true；传 false 仅用于反证（missed 暴涨） */
   allowSelfBuild?: boolean;
   /**
-   * 池的 limits 覆盖。导出要把 `seekToleranceMs` 压到极小：默认 66ms 是播放态防抖
-   * 用的，导出要逐帧精确；但不能给 0——`currentTime` 的双精度噪声（`0.033 * 1000`）
-   * 会把"已到位"误判成"没到位"。
+   * 池的 limits 覆盖（maxDecoders / prefetchAheadMs 等）。
+   *
+   * 导出模式由本文件**强制打开**（`exportMode: true`，CHG-040）：每帧必 seek、
+   * 不以 currentTime 漂移判可画。`seekToleranceMs` 在导出模式下不参与判可画，
+   * 留着只是给宿主一个可覆盖的字段。
    */
   limits?: VideoPoolLimitsLike;
   /** 结束（含中断、抛错）时回传计数，供宿主断言 `selfBuilt === 层数`、`missed === 0` */
@@ -172,7 +176,8 @@ function createVideoWiring(options: OffscreenVideoOptions | undefined): VideoWir
       createVideo: (ctx) => adapterHost.createVideo(ctx),
       now: () => options.now(),
     },
-    options.limits,
+    // 导出模式强制打开（CHG-040）：宿主传进来的 limits 覆盖不了这一条
+    { ...options.limits, exportMode: true },
   );
   return {
     pool,
@@ -319,12 +324,16 @@ async function decodeImages(root: HTMLElement): Promise<void> {
   );
 }
 
-/** 单帧单层等帧的预算；超了按显式降级处理（console.warn + 空位），不静默吞 */
-const VIDEO_FRAME_WAIT_MS = 5000;
+/**
+ * 单帧单层等帧的预算（CHG-040）。导出不允许降级留空位：超了直接抛错。
+ * 1s 是"这一帧取不到"的硬线——再长就是拖住整轮导出，而不是在等一个能来的帧。
+ */
+const VIDEO_FRAME_WAIT_MS = 1000;
 /** 轮询 `frameFor` 的间隔：池只暴露"能不能画"，不暴露 seek 事件，只能轮询 */
 const VIDEO_FRAME_POLL_MS = 4;
 
-type PoolFrameResult =
+/** @internal 与 resolvePoolFrame 一起导出供单测使用，不从包入口 re-export */
+export type PoolFrameResult =
   | { readonly kind: "frame"; readonly surface: PooledVideoSurface }
   | { readonly kind: "missing"; readonly reason: string };
 
@@ -334,8 +343,13 @@ type PoolFrameResult =
  * 四种"不该等"的情况立刻返回 missing，不空转等满预算：层不在 plan 里 /
  * 被解码器上限挤掉 / 媒体时间越下界 / 池一个解码器都没有（工厂未交出元素，
  * 例如 allowSelfBuild=false 且无登记 —— 等也等不到）。
+ *
+ * **等帧超时抛错**（CHG-040）：导出留空位就是交出一帧缺视频的画面，而且静默；
+ * 超时属于"该来没来"，必须让宿主看到。结构性缺席才走 missing + warn。
+ *
+ * @internal 光栅化那一步在 node 里跑不了，超时这条只能靠本函数单测盖。
  */
-async function resolvePoolFrame(video: PaintVideoInput, layerId: string): Promise<PoolFrameResult> {
+export async function resolvePoolFrame(video: PaintVideoInput, layerId: string): Promise<PoolFrameResult> {
   const planned = video.plan.layers.find((layer) => layer.layerId === layerId);
   if (planned === undefined) return { kind: "missing", reason: "该层不在本帧 plan 里" };
   if (!planned.assigned) return { kind: "missing", reason: "被解码器上限挤掉" };
@@ -349,7 +363,10 @@ async function resolvePoolFrame(video: PaintVideoInput, layerId: string): Promis
     const surface = video.pool.frameFor(layerId);
     if (isPooledVideoSurface(surface)) return { kind: "frame", surface };
     if (performance.now() >= deadline) {
-      return { kind: "missing", reason: `等帧超时（${VIDEO_FRAME_WAIT_MS}ms）` };
+      // 导出不许降级留空位（CHG-040）：等不到就是这一帧取不到，抛错让宿主看见
+      throw new Error(
+        `导出失败：视频层 ${layerId} 在 t=${video.plan.tMs}ms 等帧超时（${VIDEO_FRAME_WAIT_MS}ms），导出不允许留空位`,
+      );
     }
     await new Promise<void>((resolve) => {
       setTimeout(resolve, VIDEO_FRAME_POLL_MS);

@@ -238,6 +238,11 @@ export interface VideoPoolLimitsLike {
   readonly maxDecoders?: number;
   readonly seekToleranceMs?: number;
   readonly prefetchAheadMs?: number;
+  /**
+   * 导出模式（CHG-040）：每帧必 seek、不以 currentTime 漂移判可画。
+   * 导出路径由 renderToCanvas 强制打开，宿主不必传。
+   */
+  readonly exportMode?: boolean;
 }
 
 /** 与 engine 的 `VideoPoolDeps` 结构一致，刻意不 import；`createVideo` 收的是本文件的适配器。 */

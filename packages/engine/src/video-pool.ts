@@ -55,6 +55,19 @@ export interface VideoPoolLimits {
   maxDecoders?: number;
   seekToleranceMs?: number;
   prefetchAheadMs?: number;
+  /**
+   * 导出模式（CHG-040）。默认 false = 播放语义。
+   *
+   * true 时两条语义一起换掉：
+   * - **每帧必 seek**：目标媒体时间与当前位置只要不相等就 seek，不看 `seekToleranceMs`。
+   *   那个容差是为播放防抖设计的（CHG-036 D5），导出用它就是“够近了就不动”，
+   *   交出去的其实是上一帧的画面。
+   * - **不以漂移判可画**：`frameFor` 只认 `seeked` 已确认（无 pending seek）且
+   *   `readyState >= 2`。浏览器 seek 落点常落在相邻帧时间戳上，按漂移判会永远判不可画。
+   *
+   * 越界（目标不在 [0, 时长]）仍然判不可画——那是 CHG-036 D3 的显式空白，不是降级。
+   */
+  exportMode?: boolean;
 }
 
 /** 一帧里某个 video 层的输入。池不认识 doc，只认这些值（§11.4）。 */
@@ -164,6 +177,7 @@ export function createVideoPool(deps: VideoPoolDeps, overrides?: VideoPoolLimits
   const maxDecoders = overrides?.maxDecoders ?? DEFAULT_MAX_DECODERS;
   const seekToleranceMs = overrides?.seekToleranceMs ?? DEFAULT_SEEK_TOLERANCE_MS;
   const prefetchAheadMs = overrides?.prefetchAheadMs ?? DEFAULT_PREFETCH_AHEAD_MS;
+  const exportMode = overrides?.exportMode ?? false;
 
   const slots = new Map<string, Slot>();
   const counters = {
@@ -288,7 +302,8 @@ export function createVideoPool(deps: VideoPoolDeps, overrides?: VideoPoolLimits
     slot.targetMediaTimeMs = targetMs;
     const drift = targetMs - slot.video.currentTimeMs;
     if (drift === 0) return;
-    if (Math.abs(drift) > seekToleranceMs) {
+    // 导出模式不看容差：非零漂移一律 seek（CHG-040）。
+    if (exportMode || Math.abs(drift) > seekToleranceMs) {
       seekSlot(slot, targetMs);
       return;
     }
@@ -384,7 +399,11 @@ export function createVideoPool(deps: VideoPoolDeps, overrides?: VideoPoolLimits
     // 三条件同时成立才可画（§4.4）：readyState≥2 + 无 pending seek +（暂停态误差≤容差）。
     const ready = slot.video.readyState >= 2;
     const noPending = !slot.pendingSeek;
-    const pausedOk = slot.video.paused === false || (target !== null && Math.abs(target - slot.video.currentTimeMs) <= seekToleranceMs);
+    // 导出模式（CHG-040）去掉漂移这一条：以 seeked 已确认 + readyState 为准。
+    const pausedOk =
+      exportMode ||
+      slot.video.paused === false ||
+      (target !== null && Math.abs(target - slot.video.currentTimeMs) <= seekToleranceMs);
 
     if (slot.state === "errored" || outOfBounds || !ready || !noPending || !pausedOk) {
       // 不计数：frameFor 只回答"能不能画"，计数权在 apply（避免同帧双计）。
@@ -436,7 +455,7 @@ export function createVideoPool(deps: VideoPoolDeps, overrides?: VideoPoolLimits
   }
 
   function limits(): Required<VideoPoolLimits> {
-    return { maxDecoders, seekToleranceMs, prefetchAheadMs };
+    return { maxDecoders, seekToleranceMs, prefetchAheadMs, exportMode };
   }
 
   function destroy(): void {

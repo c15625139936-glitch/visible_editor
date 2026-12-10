@@ -12,6 +12,7 @@ import {
   type VideoCreateContext,
   type VideoLayer,
   type VideoLike,
+  type VideoPoolLimits,
 } from "./video-pool";
 
 class FakeVideo implements VideoLike {
@@ -82,10 +83,7 @@ class FakeVideo implements VideoLike {
   }
 }
 
-function harness(
-  limits?: { maxDecoders?: number; seekToleranceMs?: number; prefetchAheadMs?: number },
-  videoInit?: { initialPaused?: boolean },
-) {
+function harness(limits?: VideoPoolLimits, videoInit?: { initialPaused?: boolean }) {
   const created: FakeVideo[] = [];
   const ctxs: VideoCreateContext[] = [];
   let clock = 0;
@@ -396,5 +394,95 @@ describe("B13 工厂可返回 null（CHG-037 D7）", () => {
     expect(pool.counters().droppedFrames).toBe(1);
     expect(pool.frameFor("L1")).toBeNull();
     expect(pool.counters().droppedFrames).toBe(1); // frameFor 不得再计
+  });
+});
+
+/**
+ * 导出模式（CHG-040）。
+ *
+ * 导出是逐帧一次性取图，没有“上一次位置”可利用：容差内不 seek 就是把上一帧当本帧；
+ * 而 seek 落点常落在相邻帧时间戳上，按漂移判可画会永远判不可画（实测 4 个空白帧）。
+ * 所以导出模式两条语义一起换：非零漂移必 seek + 只认 seeked 与 readyState。
+ */
+describe("导出模式（CHG-040）", () => {
+  const steps = [0, 16, 32, 48];
+
+  it("每帧必 seek：漂移全在 66ms 容差内也逐帧 seek（首帧漂移为 0 不 seek）", () => {
+    const { pool } = harness({ exportMode: true });
+    const layers = [layer({ layerId: "a", src: "s1" })];
+    for (const t of steps) pool.apply(pool.plan(t, layers));
+    // 4 帧里首帧目标 0、位置 0 → 不 seek；后 3 帧漂移 16/32/48。
+    expect(pool.counters().seeks).toBe(3);
+  });
+
+  it("同一串帧在播放语义下 seeks === 0（反证：判据会红）", () => {
+    const { pool } = harness();
+    const layers = [layer({ layerId: "a", src: "s1" })];
+    for (const t of steps) pool.apply(pool.plan(t, layers));
+    expect(pool.counters().seeks).toBe(0);
+  });
+
+  it("不以漂移判可画：seek 落点偏到相邻帧时间戳仍然可画", () => {
+    const { pool, created } = harness({ exportMode: true, seekToleranceMs: 0.001 });
+    const layers = [layer({ layerId: "a", src: "s1" })];
+    pool.apply(pool.plan(0, layers));
+    const v = created[0];
+    if (v === undefined) throw new Error("expected fake");
+    pool.apply(pool.plan(400, layers));
+    v.confirmSeek(0);
+    v.currentTimeMs = 360; // 落点偏 40ms，远超 1µs 容差
+    expect(pool.frameFor("a")).not.toBeNull();
+  });
+
+  it("播放语义下同样的落点判不可画（反证）", () => {
+    const { pool, created } = harness({ seekToleranceMs: 0.001 });
+    const layers = [layer({ layerId: "a", src: "s1" })];
+    pool.apply(pool.plan(0, layers));
+    const v = created[0];
+    if (v === undefined) throw new Error("expected fake");
+    pool.apply(pool.plan(400, layers));
+    v.confirmSeek(0);
+    v.currentTimeMs = 360;
+    expect(pool.frameFor("a")).toBeNull();
+  });
+
+  it("仍以 seeked 为准：pending seek 时不可画，确认后才可画", () => {
+    const { pool, created } = harness({ exportMode: true });
+    const layers = [layer({ layerId: "a", src: "s1" })];
+    pool.apply(pool.plan(0, layers));
+    const v = created[0];
+    if (v === undefined) throw new Error("expected fake");
+    pool.apply(pool.plan(400, layers));
+    expect(pool.frameFor("a")).toBeNull();
+    v.confirmSeek(0);
+    expect(pool.frameFor("a")).not.toBeNull();
+  });
+
+  it("仍以 readyState 为准：readyState < 2 不可画", () => {
+    const { pool, created } = harness({ exportMode: true });
+    const layers = [layer({ layerId: "a", src: "s1" })];
+    pool.apply(pool.plan(0, layers));
+    const v = created[0];
+    if (v === undefined) throw new Error("expected fake");
+    v.readyState = 1;
+    expect(pool.frameFor("a")).toBeNull();
+  });
+
+  it("越界仍然是显式空白，不因导出模式变成可画", () => {
+    const { pool, created } = harness({ exportMode: true });
+    const layers = [layer({ layerId: "a", src: "s1" })];
+    pool.apply(pool.plan(0, layers));
+    const v = created[0];
+    if (v === undefined) throw new Error("expected fake");
+    v.durationMs = 500;
+    pool.apply(pool.plan(900, layers));
+    v.confirmSeek(0);
+    expect(pool.frameFor("a")).toBeNull();
+  });
+
+  it("limits() 把 exportMode 暴露给宿主", () => {
+    const { pool } = harness({ exportMode: true });
+    expect(pool.limits().exportMode).toBe(true);
+    expect(harness().pool.limits().exportMode).toBe(false);
   });
 });

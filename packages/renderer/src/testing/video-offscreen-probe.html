@@ -11,8 +11,10 @@
     2. 仓库根目录起服务：pnpm exec vite --port 5199 --strictPort
        （必须 vite：本页 import 的是 TS/TSX 源码；素材走同源，避免污染画布）
     3. 打开 http://127.0.0.1:5199/packages/renderer/src/testing/video-offscreen-probe.html
-    4. 三个按钮分开跑（第 3 组最慢，单跑）：
-       第 1 组 = A1 / A2；第 2 组 = A3；第 3 组 = 两个对照组 + 反证组
+    4. 按钮分开跑（第 2/3/5/6/7 组最慢，单跑）：
+       第 1 组 = A1 / A2；第 2 组 = A3；第 3 组 = allowSelfBuild=false 对照；
+       第 4 组 = 参照帧定位；第 5 组 = 每帧 reset 反证；
+       第 6 组 = A6.1 反证（宿主把池退回播放态语义）；第 7 组 = A6.1；第 8 组 = A6.3 + 反证
     素材：tmp/t32-stage-a/clip.webm（ffmpeg testsrc2，320x180@30fps，10s，VP8）。
     testsrc2 自带帧号与时间码，首帧与 1.5s 帧必然不同 —— A1 的对照组靠它成立。
 
@@ -21,6 +23,10 @@
         对照组 diff(export@0, preview@1500) 必须 > 0.5%，否则素材是静止帧、判据失效
     A2  3s/1 层：selfBuilt === 1、missed === 0；对照 allowSelfBuild=false → missed 暴涨
     A3  10s@30fps/2 层：selfBuilt === 2（不是 600）；反证组每帧 reset → selfBuilt 变 600
+    A6.1 10s@30fps/2 层：seeks === frames*layers - layers（598，算出来的不是观察的）、
+         warns === 0、droppedFrames === 0；反证组把池退回播放态语义 → seeks 掉下来 → 判据红
+    A6.2 单帧等帧超时（> 1s）必须抛错、不留空位 —— 本页只验 warns === 0，抛错那条在 node 单测里
+    A6.3 同一 t 两次导出位图相等；反证：第二次把 seek 目标错开一帧（mediaOffsetMs=33）→ 不等
 
   三条防"假绿"的护栏：
     - 元素盒实测：预览树上量到的盒必须等于 BOX，否则裁剪框与真实画面错位，比的是错位像素
@@ -57,7 +63,9 @@
       <button id="run3">第 3 组：allowSelfBuild=false 对照</button>
       <button id="run5">第 5 组：每帧 reset 反证（最慢）</button>
       <button id="run4">第 4 组：参照帧定位</button>
-      <button id="run6">第 6 组：容差 66ms 对比</button>
+      <button id="run6">第 6 组：A6.1 反证（退回播放态）</button>
+      <button id="run7">第 7 组：A6.1</button>
+      <button id="run8">第 8 组：A6.3 + 反证</button>
       <span id="status"></span>
     </p>
     <div id="out">未运行</div>
@@ -158,8 +166,12 @@
        * doc → 池的层清单。本页**唯一**一份换算，导出与预览共用：
        * layerStartMs 是全局毫秒（场景起点 + timing.start），与 plan(t) 的 t 同一时间轴。
        * 场景起点按"场景首尾相接、累加 duration"算，与 engine 的 locateFrame 同口径。
+       *
+       * `mediaOffsetMs` 只给反证用：把 seek 目标整体错开若干毫秒（schema 里没有这个字段，
+       * 正常导出恒为 0）。仍然是同一个函数，不另写一份换算。
        */
-      function makeLayersFor(doc) {
+      function makeLayersFor(doc, options = {}) {
+        const mediaOffsetMs = options.mediaOffsetMs ?? 0;
         return (t, target) => {
           let sceneStartMs = 0;
           for (const scene of doc.scenes) {
@@ -175,7 +187,7 @@
               layerId: element.id,
               src: element.src,
               layerStartMs: sceneStartMs + element.timing.start,
-              mediaOffsetMs: 0,
+              mediaOffsetMs,
               rate: 1,
               zIndex: element.zIndex,
             });
@@ -274,6 +286,21 @@
         }
       }
 
+      /** 整帧读回（A6.3 比的是整张导出位图，不是裁剪框） */
+      async function fullFromBitmap(bitmap) {
+        const surface = document.createElement("canvas");
+        surface.width = CANVAS.width;
+        surface.height = CANVAS.height;
+        const ctx = surface.getContext("2d", { willReadFrequently: true });
+        ctx.drawImage(bitmap, 0, 0);
+        try {
+          return ctx.getImageData(0, 0, CANVAS.width, CANVAS.height);
+        } catch (error) {
+          lastCropError = `${error.name}: ${error.message}`;
+          return null;
+        }
+      }
+
       async function imageDataFromUrl(url, width, height) {
         const image = new Image();
         await new Promise((resolve, reject) => {
@@ -359,9 +386,12 @@
       async function exportFrames(doc, options) {
         const {
           keepT,
+          keepFull = false,
           allowSelfBuild = true,
           breakReuse = false,
           seekToleranceMs = SEEK_TOLERANCE_MS,
+          poolLimits = null,
+          seekShiftMs = 0,
         } = options;
         let captured = null;
         let counters = null;
@@ -383,7 +413,11 @@
               resolveFrame: makeResolveFrame(doc),
               video: {
                 createPool: (deps, limits) => {
-                  const pool = createVideoPool(deps, limits);
+                  // poolLimits 是反证用的宿主侧破坏：把 renderToCanvas 强制打开的导出模式关掉
+                  const pool = createVideoPool(
+                    deps,
+                    poolLimits === null ? limits : { ...limits, ...poolLimits },
+                  );
                   if (!breakReuse) return pool;
                   // 反证组：每帧先 reset 掉全部槽位，逼池重新自建（selfBuilt 必须变成 600）
                   return {
@@ -398,7 +432,7 @@
                   };
                 },
                 now: () => performance.now(),
-                layersFor: makeLayersFor(doc),
+                layersFor: makeLayersFor(doc, { mediaOffsetMs: seekShiftMs }),
                 allowSelfBuild,
                 limits: { seekToleranceMs },
                 onCounters: (value) => {
@@ -408,7 +442,9 @@
             },
             async (t, bitmap) => {
               frames += 1;
-              if (keepT !== undefined && t === keepT) captured = await cropFromBitmap(bitmap);
+              if (keepT !== undefined && t === keepT) {
+                captured = keepFull ? await fullFromBitmap(bitmap) : await cropFromBitmap(bitmap);
+              }
               bitmap.close();
             },
           );
@@ -588,23 +624,75 @@
       }
 
       /**
-       * 第 6 组：同一个 10s/2 层导出，把 seek 容差换成池默认的 66ms。
+       * 第 6 组：A6.1 反证。
        *
-       * 要量的是“等帧超时”到底来自哪里：容差 1µs 时 `frameFor` 要求 seek 后
-       * `|target - currentTime| <= 0.001`；如果浏览器的 `currentTime` 落在相邻帧边界上，
-       * 这一帧就永远判不可画。换成 66ms 看降级帧是否消失，同时看 seeks 数掉多少——
-       * 掉得多说明容差内根本不发 seek，画的是旧帧。
+       * renderToCanvas 强制把池的导出模式打开（CHG-040）；这里由宿主在装配处把它关掉、
+       * 并把容差退回池默认的 66ms——就是评审里那条"零告警但画旧帧"的假好。
+       * 判据 seeks === frames*layers - layers 在这条路径上必须不成立，否则判据没有牙齿。
        */
       async function group6() {
-        begin("—— 第 6 组：10s@30fps / 2 层，seekToleranceMs=66（池默认容差）——");
-        const run = await exportFrames(doc10(), { seekToleranceMs: 66 });
+        begin("—— 第 6 组：A6.1 反证（宿主把池退回播放态语义：exportMode=false + 容差 66ms）——");
+        const run = await exportFrames(doc10(), {
+          poolLimits: { exportMode: false, seekToleranceMs: 66 },
+        });
+        const expected = run.frames * 2 - 2;
         log(
-          `容差 66ms：selfBuilt=${run.counters.adapter.selfBuilt} missed=${run.counters.adapter.missed} ` +
-            `poolCreated=${run.counters.pool.created} seeks=${run.counters.pool.seeks} ` +
-            `droppedFrames=${run.counters.pool.droppedFrames} frames=${run.frames} warns=${run.warns.length}`,
+          `退回播放态：seeks=${run.counters.pool.seeks}（A6.1 期望 ${expected}） ` +
+            `warns=${run.warns.length} droppedFrames=${run.counters.pool.droppedFrames} frames=${run.frames}`,
         );
         for (const warn of run.warns.slice(0, 12)) log(`  warn：${warn}`);
-        finish([["容差 66ms 下没有降级帧（warns===0）", run.warns.length === 0]]);
+        finish([
+          [`反证成立：seeks !== ${expected}（判据会红）`, run.counters.pool.seeks !== expected],
+        ]);
+      }
+
+      /** 第 7 组：A6.1 —— 每帧必 seek、零告警、零丢帧 */
+      async function group7() {
+        begin("—— 第 7 组：A6.1（10s@30fps / 2 层，池跑导出模式）——");
+        const run = await exportFrames(doc10(), {});
+        const layers = 2;
+        const expected = run.frames * layers - layers;
+        log(`期望 seeks = frames*layers - layers = ${run.frames}*${layers}-${layers} = ${expected}（算出来的）`);
+        log(
+          `A6.1：seeks=${run.counters.pool.seeks} warns=${run.warns.length} ` +
+            `droppedFrames=${run.counters.pool.droppedFrames} frames=${run.frames} ` +
+            `selfBuilt=${run.counters.adapter.selfBuilt} missed=${run.counters.adapter.missed}`,
+        );
+        for (const warn of run.warns.slice(0, 12)) log(`  warn：${warn}`);
+        if (run.warns.length > 12) log(`  …… 共 ${run.warns.length} 条`);
+        finish([
+          [`A6.1 seeks === ${expected}`, run.counters.pool.seeks === expected],
+          ["A6.1 warns === 0", run.warns.length === 0],
+          ["A6.1 droppedFrames === 0", run.counters.pool.droppedFrames === 0],
+          ["A6.1 frames === 300", run.frames === 300],
+        ]);
+      }
+
+      /**
+       * 第 8 组：A6.3 —— 导出内确定性。
+       *
+       * 同一 t 导两次（各自新建池与账本），整张位图必须逐像素相等；
+       * 第三次把 seek 目标错开一帧（mediaOffsetMs=33），必须不等——否则"相等"是恒真式。
+       */
+      async function group8() {
+        begin("—— 第 8 组：A6.3（同一 t 两次导出位图相等）+ 反证（seek 目标错开一帧）——");
+        const doc = doc3();
+        const first = await exportFrames(doc, { keepT: A1_T, keepFull: true });
+        const second = await exportFrames(doc, { keepT: A1_T, keepFull: true });
+        const shifted = await exportFrames(doc, { keepT: A1_T, keepFull: true, seekShiftMs: 33 });
+        if (first.captured === null || second.captured === null || shifted.captured === null) {
+          log(`读不回导出像素；原因：${lastCropError ?? "未知"}`);
+          finish([["A6.3 同一 t 两次导出位图相等", false]]);
+          return;
+        }
+        const same = diffStats(first.captured, second.captured);
+        const broken = diffStats(second.captured, shifted.captured);
+        log(`A6.3 diff(第一次, 第二次)：${fmt(same)}`);
+        log(`反证 diff(第二次, seek 错开一帧)：${fmt(broken)}`);
+        finish([
+          ["A6.3 同一 t 两次导出位图逐像素相等", same.error === undefined && same.maxDelta === 0],
+          ["反证：seek 目标错开一帧 → 不等", broken.error === undefined && broken.maxDelta > 0],
+        ]);
       }
 
       function wire(buttonId, fn) {
@@ -622,6 +710,8 @@
       wire("run5", group5);
       wire("run4", group4);
       wire("run6", group6);
+      wire("run7", group7);
+      wire("run8", group8);
     </script>
   </body>
 </html>

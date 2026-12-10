@@ -16,6 +16,7 @@ import { SCHEMA_VERSION } from "@repo/schema";
 import type { Doc, Element, Scene } from "@repo/schema";
 import {
   renderToCanvas,
+  resolvePoolFrame,
   setPaintFrameForTests,
   SNAPSHOT_DATA_URL_MAX_LENGTH,
   assertSnapshotUrlWithinLimit,
@@ -578,5 +579,84 @@ describe("快照 data URL 长度守卫", () => {
     expect(() => assertSnapshotUrlWithinLimit("x".repeat(SNAPSHOT_DATA_URL_MAX_LENGTH + 1))).toThrow(
       /超过/,
     );
+  });
+});
+
+/**
+ * 等帧超时必须抛错（CHG-040 · A6.2）。
+ *
+ * 光栅化那一步在 node 里跑不了，但"等帧"只是异步轮询，可以直接盖：池一直给不出帧时，
+ * 导出必须抛错而不是返回 missing——留空位就是交出一帧缺视频的画面，而且是静默的。
+ * 结构性缺席（层不在 plan / 被挤掉 / 越下界 / 池没有解码器）仍然走 missing，不抛。
+ */
+describe("等帧超时必须抛错（CHG-040）", () => {
+  const baseLayer = {
+    layerId: "vid-1",
+    src: "local/clip.mp4",
+    zIndex: 0,
+    // 越下界那条用例要传 null，所以这里得把联合类型写出来，不能让 1500 把类型收窄成 number
+    targetMediaTimeMs: 1500 as number | null,
+    assigned: true,
+  };
+  const planOf = (layer: typeof baseLayer): VideoFramePlan => ({
+    tMs: 1500,
+    layers: [layer],
+    overflow: 0,
+    playing: false,
+  });
+  const poolNeverDraws = (decoders = 1): VideoPoolLike => ({
+    plan: () => planOf(baseLayer),
+    apply: () => undefined,
+    frameFor: () => null,
+    counters: () => ({
+      decoders,
+      created: 1,
+      disposed: 0,
+      seeks: 0,
+      droppedFrames: 0,
+      overflow: 0,
+    }),
+    destroy: () => undefined,
+  });
+
+  it("池一直给不出帧 → 超时抛错，不返回 missing（不许留空位）", async () => {
+    const started = performance.now();
+    await expect(
+      resolvePoolFrame({ pool: poolNeverDraws(), plan: planOf(baseLayer) }, "vid-1"),
+    ).rejects.toThrow(/等帧超时/);
+    // 预算是 1s：掉回 5s 就是"超时留空位"那条老路
+    expect(performance.now() - started).toBeLessThan(3000);
+  });
+
+  it("层不在本帧 plan 里 → 立刻 missing，不空转也不抛", async () => {
+    const result = await resolvePoolFrame(
+      { pool: poolNeverDraws(), plan: planOf(baseLayer) },
+      "vid-未知",
+    );
+    expect(result.kind).toBe("missing");
+  });
+
+  it("被解码器上限挤掉 → missing", async () => {
+    const result = await resolvePoolFrame(
+      { pool: poolNeverDraws(), plan: planOf({ ...baseLayer, assigned: false }) },
+      "vid-1",
+    );
+    expect(result.kind).toBe("missing");
+  });
+
+  it("媒体时间越下界 → missing（CHG-036 D3 的显式空白）", async () => {
+    const result = await resolvePoolFrame(
+      { pool: poolNeverDraws(), plan: planOf({ ...baseLayer, targetMediaTimeMs: null }) },
+      "vid-1",
+    );
+    expect(result.kind).toBe("missing");
+  });
+
+  it("池没有解码器（allowSelfBuild=false 且无登记）→ missing", async () => {
+    const result = await resolvePoolFrame(
+      { pool: poolNeverDraws(0), plan: planOf(baseLayer) },
+      "vid-1",
+    );
+    expect(result.kind).toBe("missing");
   });
 });
