@@ -41,8 +41,12 @@ export interface VideoCreateContext {
 }
 
 export interface VideoPoolDeps {
-  /** 建一个绑定到该 (layerId, src) 的视频表面；适配器按 ctx.layerId 接管已有元素。 */
-  createVideo(ctx: VideoCreateContext): VideoLike;
+  /**
+   * 建一个绑定到该 (layerId, src) 的视频表面；适配器按 ctx.layerId 接管已有元素。
+   * 返回 null = 该层本帧没有可用元素（CHG-037 D7：未登记该 layerId 且宿主不自建），
+   * 池据此把该层判为本帧不可用：不占槽位、不牺牲在用槽位、下一帧再试。
+   */
+  createVideo(ctx: VideoCreateContext): VideoLike | null;
   /** 唯一时间源；池内部任何"现在"都走它。 */
   now(): number;
 }
@@ -185,9 +189,13 @@ export function createVideoPool(deps: VideoPoolDeps, overrides?: VideoPoolLimits
     counters.disposed += 1;
   }
 
-  /** 造一个绑定到 (layerId, src) 的槽位并挂事件。 */
-  function makeSlot(layerId: string, src: string): Slot {
+  /**
+   * 造一个绑定到 (layerId, src) 的槽位并挂事件。
+   * 工厂返回 null（CHG-037 D7）时不建槽位、不绑元素，直接返回 null。
+   */
+  function makeSlot(layerId: string, src: string): Slot | null {
     const video = deps.createVideo({ layerId, src });
+    if (video === null) return null;
     video.src = src;
     const slot: Slot = {
       layerId,
@@ -239,13 +247,19 @@ export function createVideoPool(deps: VideoPoolDeps, overrides?: VideoPoolLimits
       existing.lastSeen = frameTick;
       return existing;
     }
+    // 先建后淘汰：工厂返回 null（D7）时，绝不为它白白牺牲一个在用的槽位。
+    // 代价是同一 tick 内瞬时多持有 1 个元素、随后立刻淘汰归还；slots.size 始终 ≤ maxDecoders。
+    const slot = makeSlot(layerId, src);
+    if (slot === null) return null;
     if (slots.size >= maxDecoders) {
       const victim = pickEvictionVictim(keepKeys);
-      if (victim === null) return null;
+      if (victim === null) {
+        releaseSlot(slot); // 腾不出位（不应发生）：把刚建的还回去，不留游离元素
+        return null;
+      }
       slots.delete(slotKey(victim.layerId, victim.src));
       releaseSlot(victim);
     }
-    const slot = makeSlot(layerId, src);
     slots.set(key, slot);
     return slot;
   }
@@ -337,7 +351,8 @@ export function createVideoPool(deps: VideoPoolDeps, overrides?: VideoPoolLimits
     for (const layer of needed) {
       const slot = ensureSlot(layer.layerId, layer.src, keepKeys);
       if (slot === null) {
-        // 全是本帧需要的、腾不出位（不应发生，兜底计一次 dropped）。
+        // 该层本帧拿不到槽位（工厂返回 null 或腾不出位）：按（层×帧）只计一次；
+        // frameFor 不再计数，避免同一帧双计。
         counters.droppedFrames += 1;
         continue;
       }
@@ -355,7 +370,7 @@ export function createVideoPool(deps: VideoPoolDeps, overrides?: VideoPoolLimits
       if (slot === null || candidate.lastSeen > slot.lastSeen) slot = candidate;
     }
     if (slot === null) {
-      counters.droppedFrames += 1;
+      // 不计数：droppedFrames 只在 apply 里按（层×帧）计一次。
       return null;
     }
 
@@ -372,7 +387,7 @@ export function createVideoPool(deps: VideoPoolDeps, overrides?: VideoPoolLimits
     const pausedOk = slot.video.paused === false || (target !== null && Math.abs(target - slot.video.currentTimeMs) <= seekToleranceMs);
 
     if (slot.state === "errored" || outOfBounds || !ready || !noPending || !pausedOk) {
-      counters.droppedFrames += 1;
+      // 不计数：frameFor 只回答"能不能画"，计数权在 apply（避免同帧双计）。
       return null;
     }
     return slot.video;
@@ -391,6 +406,9 @@ export function createVideoPool(deps: VideoPoolDeps, overrides?: VideoPoolLimits
     for (const { layer } of candidates) {
       if (slots.size >= maxDecoders) break; // 预载也算进 maxDecoders（§4.5）
       const slot = makeSlot(layer.layerId, layer.src);
+      // D7：预载的多是"未来场景"的层，画面元素还没挂载；未登记且不自建时跳过，
+      // 不占位、不计 loaded —— 这正是"预载造成的游离"的入口。
+      if (slot === null) continue;
       slot.targetMediaTimeMs = null; // 预载不 seek
       slots.set(slotKey(layer.layerId, layer.src), slot);
       loaded += 1;

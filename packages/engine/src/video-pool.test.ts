@@ -354,3 +354,47 @@ describe("B12 工厂上下文（CHG-037 D6）", () => {
     expect(ctxs).toHaveLength(1);
   });
 });
+
+describe("B13 工厂可返回 null（CHG-037 D7）", () => {
+  it("工厂返回 null：该层本帧不可用，不占槽位、不建游离元素，登记后下一帧成功", () => {
+    let registered = false;
+    const created: FakeVideo[] = [];
+    let clock = 0;
+    const pool = createVideoPool({
+      createVideo: () => {
+        if (!registered) return null;
+        const v = new FakeVideo(() => clock, true);
+        created.push(v);
+        return v;
+      },
+      now: () => clock,
+    });
+    const layers = [layer({ layerId: "L1", src: "s1" })];
+
+    pool.apply(pool.plan(0, layers));
+    expect(pool.counters().decoders).toBe(0); // 没占槽位
+    expect(created).toHaveLength(0); // 也没有游离元素被建出来
+    expect(pool.frameFor("L1")).toBeNull(); // 本帧不可用
+
+    registered = true; // 该层挂载并 register 到位后再试
+    pool.apply(pool.plan(0, layers));
+    expect(pool.counters().decoders).toBe(1);
+    expect(created).toHaveLength(1);
+  });
+
+  it("prefetch 遇 null：不占位、不计 loaded", () => {
+    const pool = createVideoPool({ createVideo: () => null, now: () => 0 });
+    const loaded = pool.prefetch(0, [layer({ layerId: "L1", src: "s1" })]);
+    expect(loaded).toBe(0);
+    expect(pool.counters().decoders).toBe(0);
+  });
+
+  it("droppedFrames 单帧只 +1：apply 计一次，frameFor 不再计数", () => {
+    const pool = createVideoPool({ createVideo: () => null, now: () => 0 });
+    const layers = [layer({ layerId: "L1", src: "s1" })];
+    pool.apply(pool.plan(0, layers));
+    expect(pool.counters().droppedFrames).toBe(1);
+    expect(pool.frameFor("L1")).toBeNull();
+    expect(pool.counters().droppedFrames).toBe(1); // frameFor 不得再计
+  });
+});

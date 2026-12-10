@@ -27,7 +27,7 @@
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
-    "build": "vite build",
+    "build": "vite build && tsc --noEmit -p tsconfig.json",
     "dev": "vite build --watch",
     "test": "vitest run --passWithNoTests",
     "typecheck": "tsc -p tsconfig.json",

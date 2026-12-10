@@ -32,6 +32,13 @@ export type { FramePlanOptions } from "./frames";
 export { renderToCanvas } from "./renderToCanvas";
 export { createDomVideo } from "./video-adapter";
 export type { VideoLikeAdapter } from "./video-adapter";
+export { createVideoAdapterHost } from "./video-adapter";
+export type {
+  VideoAdapterCounters,
+  VideoAdapterHost,
+  VideoAdapterHostOptions,
+  VideoCreateContext,
+} from "./video-adapter";
 export type {
   FrameSink,
   FrameTarget,

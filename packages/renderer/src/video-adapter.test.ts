@@ -8,7 +8,7 @@
  * - 自建元素才走完整拆除。
  */
 import { describe, expect, it, vi } from "vitest";
-import { createDomVideo } from "./video-adapter";
+import { createDomVideo, createVideoAdapterHost } from "./video-adapter";
 
 interface FakeCalls {
   setAttribute: string[];
@@ -117,5 +117,70 @@ describe("createDomVideo 归属语义（CHG-037 D4）", () => {
     expect(calls.load).toBe(1);
 
     vi.unstubAllGlobals();
+  });
+});
+
+describe("createVideoAdapterHost 接管账本（CHG-037 D6 / D7）", () => {
+  it("命中登记节点：接管画面元素，不新建，selfBuilt 与 missed 均为 0", () => {
+    const createElement = vi.fn(() => {
+      throw new Error("命中登记节点时不应 createElement");
+    });
+    vi.stubGlobal("document", { createElement });
+
+    const host = createVideoAdapterHost();
+    const { el } = makeFakeElement();
+    host.register("L1", el);
+
+    const adapter = host.createVideo({ layerId: "L1", src: "https://cdn.test/a.mp4" });
+
+    expect(adapter?.element).toBe(el); // 画面里的元素 = 池 seek 的元素（D1）
+    expect(createElement).not.toHaveBeenCalled();
+    expect(host.counters()).toEqual({ selfBuilt: 0, missed: 0 });
+
+    vi.unstubAllGlobals();
+  });
+
+  it("F5：默认 host 未命中 → 返回 null、createElement 0 次、missed===1、selfBuilt===0", () => {
+    const createElement = vi.fn(() => {
+      throw new Error("默认不自建：未命中时不应 createElement");
+    });
+    vi.stubGlobal("document", { createElement });
+
+    const host = createVideoAdapterHost(); // 默认 allowSelfBuild=false
+    const adapter = host.createVideo({ layerId: "not-mounted", src: "https://cdn.test/a.mp4" });
+
+    expect(adapter).toBeNull();
+    expect(createElement).not.toHaveBeenCalled(); // 不再偷偷建游离元素
+    expect(host.counters().missed).toBe(1); // 时序问题可见，不静默
+    expect(host.counters().selfBuilt).toBe(0);
+
+    vi.unstubAllGlobals();
+  });
+
+  it("F6：{ allowSelfBuild: true } 未命中 → 自建、selfBuilt===1、missed===0", () => {
+    const { el } = makeFakeElement();
+    vi.stubGlobal("document", { createElement: () => el });
+
+    const host = createVideoAdapterHost({ allowSelfBuild: true }); // 导出/离屏（T32）
+    const adapter = host.createVideo({ layerId: "offscreen", src: "https://cdn.test/a.mp4" });
+
+    expect(adapter?.element).toBe(el);
+    expect(host.counters().selfBuilt).toBe(1);
+    expect(host.counters().missed).toBe(0);
+
+    vi.unstubAllGlobals();
+  });
+
+  it("register(layerId, null) 撤销后，默认 host 再取同 layerId 返回 null 并计 missed", () => {
+    const { el } = makeFakeElement();
+    const host = createVideoAdapterHost();
+    host.register("L1", el);
+    expect(host.createVideo({ layerId: "L1", src: "s1" })?.element).toBe(el);
+    expect(host.counters().missed).toBe(0);
+
+    host.register("L1", null); // 卸载撤销
+    expect(host.createVideo({ layerId: "L1", src: "s1" })).toBeNull();
+    expect(host.counters().missed).toBe(1);
+    expect(host.counters().selfBuilt).toBe(0);
   });
 });

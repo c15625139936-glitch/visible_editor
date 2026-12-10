@@ -5,7 +5,11 @@
  * "renderer 不在运行时依赖 engine" 这条边界（见 index.ts 与 SceneRenderer 里
  * "结构一致、刻意不 import" 的先例），本文件自带一份结构等价的返回类型，
  * 由同时依赖 engine 与 renderer 的宿主在装配处做鸭子类型对齐：
- *   createVideoPool({ createVideo: () => createDomVideo(), now })
+ *   const host = createVideoAdapterHost();
+ *   createVideoPool({ createVideo: host.createVideo, now })
+ * 池新建槽位时带 ctx = { layerId, src }（CHG-037 D6）；host.createVideo 据此从唯一账本
+ * 接管画面元素。未命中时默认**不自建**、返回 null 并计 missed（CHG-037 D7）——
+ * 预载装的是未来场景的层，必然未挂载，一律自建会把游离元素绑进槽位，双元素问题复发。
  *
  * 适配器只做四件事：接管已有元素（可选）、currentTime 秒↔毫秒、事件包成解绑函数、
  * dispose 按归属分语义。**自建**元素才 pause → removeAttribute("src") → load()
@@ -98,6 +102,79 @@ export function createDomVideo(existing?: HTMLVideoElement): VideoLikeAdapter {
       const off = (): void => el.removeEventListener(event, fn);
       bound.push(off);
       return off;
+    },
+  };
+}
+
+/**
+ * 池新建解码器时给的上下文。与 `@repo/engine` 的 `VideoCreateContext` 结构一致，
+ * **刻意不 import**（守运行时依赖方向），靠宿主装配处鸭子类型对齐。
+ */
+export interface VideoCreateContext {
+  readonly layerId: string;
+  readonly src: string;
+}
+
+/** 适配器侧的可见计数：把"多出一个游离元素"与"时序错了"都变成可断言的数字，不静默。 */
+export interface VideoAdapterCounters {
+  /** 仅 allowSelfBuild 时自建的游离元素数；预览路径应恒为 0。 */
+  selfBuilt: number;
+  /** 未命中登记且未允许自建 → 返回 null 的次数。预览路径必须趋近 0，大于 0 即时序错。 */
+  missed: number;
+}
+
+export interface VideoAdapterHostOptions {
+  /**
+   * 默认 false：未命中 `ctx.layerId` 返回 null（CHG-037 D7）。
+   * 只有导出/离屏（T32）显式传 true 才自建并计 `selfBuilt`。
+   */
+  allowSelfBuild?: boolean;
+}
+
+/**
+ * 宿主装配用的 DOM 适配器工厂（CHG-037 D1 / D6 / D7）。
+ * 唯一的 `layerId → 画面元素` 账本；宿主不得再维护第二张映射表去配对。
+ */
+export interface VideoAdapterHost {
+  /**
+   * 直接当作 `createVideoPool` 的 `deps.createVideo`。
+   * 命中登记节点 → 接管（owned=false，dispose 不清宿主 src）；
+   * 未命中 → 默认返回 null 并计 `missed`；仅 `allowSelfBuild` 时自建并计 `selfBuilt`。
+   */
+  createVideo(ctx: VideoCreateContext): VideoLikeAdapter | null;
+  /**
+   * 登记/撤销画面节点；`el` 为 null（卸载）时删除该 layerId。
+   *
+   * 装配纪律（写进 T30 派发书）：`onVideoElement` 交的 `element.id` 必须与池后面传的
+   * `VideoLayer.layerId` 是**同一个字符串**，装配处不得做任何变换（trim / 转型 / 拼前缀都算）——
+   * 账本按原样字符串精确匹配。
+   */
+  register(layerId: string, el: HTMLVideoElement | null): void;
+  counters(): VideoAdapterCounters;
+}
+
+export function createVideoAdapterHost(opts?: VideoAdapterHostOptions): VideoAdapterHost {
+  const byLayer = new Map<string, HTMLVideoElement>();
+  const allowSelfBuild = opts?.allowSelfBuild ?? false;
+  let selfBuilt = 0;
+  let missed = 0;
+  return {
+    createVideo(ctx) {
+      const existing = byLayer.get(ctx.layerId);
+      if (existing !== undefined) return createDomVideo(existing);
+      if (!allowSelfBuild) {
+        missed += 1;
+        return null;
+      }
+      selfBuilt += 1;
+      return createDomVideo();
+    },
+    register(layerId, el) {
+      if (el === null) byLayer.delete(layerId);
+      else byLayer.set(layerId, el);
+    },
+    counters() {
+      return { selfBuilt, missed };
     },
   };
 }

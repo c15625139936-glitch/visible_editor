@@ -83,7 +83,9 @@ export class FakeSupabaseClient {
     return new FakeQueryBuilder(this, table);
   }
 
-  readonly storage = {
+  // 显式注解：字段初始化式里的箭头函数 return this，推断类型会引用不可访问的 this（TS2527）。
+  // 注解成具体类名即可，不是逻辑错。
+  readonly storage: { from(bucket: string): FakeSupabaseClient } = {
     from: (bucket: string) => {
       this.currentBucket = bucket;
       return this;
