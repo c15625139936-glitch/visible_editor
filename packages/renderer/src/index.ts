@@ -30,20 +30,31 @@ export type { ElementRendererFn, RegisteredElementRenderer } from "./renderers";
 export { planFrames, totalDuration } from "./frames";
 export type { FramePlanOptions } from "./frames";
 export { renderToCanvas } from "./renderToCanvas";
-export { createDomVideo } from "./video-adapter";
-export type { VideoLikeAdapter } from "./video-adapter";
-export { createVideoAdapterHost } from "./video-adapter";
+export { createDomVideo, createVideoAdapterHost, isPooledVideoSurface } from "./video-adapter";
 export type {
+  PlannedVideoLayer,
+  PooledVideoSurface,
   VideoAdapterCounters,
   VideoAdapterHost,
   VideoAdapterHostOptions,
   VideoCreateContext,
+  VideoFramePlan,
+  VideoLayerInput,
+  VideoLikeAdapter,
+  VideoPlanOptionsLike,
+  VideoPoolCountersLike,
+  VideoPoolDepsLike,
+  VideoPoolLimitsLike,
+  VideoPoolLike,
 } from "./video-adapter";
 export type {
   FrameSink,
   FrameTarget,
+  OffscreenVideoCounters,
+  OffscreenVideoOptions,
   PaintFrame,
   PaintInput,
+  PaintVideoInput,
   RenderToCanvasOptions,
   ResolveFrame,
 } from "./renderToCanvas";

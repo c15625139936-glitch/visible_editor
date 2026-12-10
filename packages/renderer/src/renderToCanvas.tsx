@@ -4,12 +4,16 @@
  * 三步，且只有这三步：
  *   planFrames → 逐帧 mountFrame(t)（建树标记 + 光栅化）→ await onFrame(t, bitmap)
  *
- * 两条硬纪律：
+ * 三条硬纪律：
  * - **时间只来自 engine**。全局毫秒 → 场景 + 局部毫秒的换算由注入的 `resolveFrame`
  *   完成（宿主里就是 `locateFrame` + `resolveScene` 两行，文档由宿主柯里化绑好，
  *   CHG-017）。本文件不做任何三层换算，也不新增第二套求值（C3）。
  * - **绘制只有一棵树**。标记由 `<SceneRenderer>` 生成，与编辑画布、播放页同源；
  *   这里只负责把它光栅化成位图，不另画一遍（02 第 9.2 节否决逐元素自绘的原因）。
+ * - **视频帧来自池，不来自渲染树里的 `<video>`**（T32 阶段 A / CHG-039）。
+ *   标记里的 `<video>` 只是占位（`preload="none"`，不参与解码）；帧由宿主注入的池
+ *   按 `plan(t)` 给出、且池确认 seek 完成后才拍进位图。取不到帧一律
+ *   `console.warn` + 同尺寸空位，绝不画旧帧。
  *
  * 背压：`onFrame` 一律 await，并发恒为 1——编码器通常是单线程串行消费，
  * 提前算下一帧只会堆内存。
@@ -22,10 +26,23 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Canvas, Doc, Scene } from "@repo/schema";
 import { SceneRenderer, type RenderSnapshot } from "./SceneRenderer";
 import { planFrames, totalDuration } from "./frames";
+import {
+  createVideoAdapterHost,
+  isPooledVideoSurface,
+  type PooledVideoSurface,
+  type VideoAdapterCounters,
+  type VideoAdapterHost,
+  type VideoFramePlan,
+  type VideoLayerInput,
+  type VideoPoolCountersLike,
+  type VideoPoolDepsLike,
+  type VideoPoolLike,
+  type VideoPoolLimitsLike,
+} from "./video-adapter";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const XHTML_NS = "http://www.w3.org/1999/xhtml";
-const SVG_BLOB_TYPE = "image/svg+xml;charset=utf-8";
+const SVG_DATA_URL_PREFIX = "data:image/svg+xml;charset=utf-8,";
 
 /** 一帧要画什么：命中场景 + 该场景在 localT 时刻的快照（snapshot 与 engine 的 SceneSnapshot 结构一致） */
 export interface FrameTarget {
@@ -53,6 +70,12 @@ export interface FrameTarget {
  */
 export type ResolveFrame = (t: number) => FrameTarget | null;
 
+/** 视频层取帧所需的池与本帧 plan（宿主未注入 video 接线时缺席） */
+export interface PaintVideoInput {
+  readonly pool: VideoPoolLike;
+  readonly plan: VideoFramePlan;
+}
+
 /** 光栅化入参：已建好的静态标记 + 目标像素尺寸 */
 export interface PaintInput {
   markup: string;
@@ -60,6 +83,8 @@ export interface PaintInput {
   width: number;
   height: number;
   dpr: number;
+  /** 缺席 = 本帧不取视频帧（视频层走显式降级） */
+  video?: PaintVideoInput | undefined;
 }
 
 /** 模块内可替换的"标记 → 位图"实现。测试替身走这个口子，生产实现是 DOM 快照 */
@@ -83,6 +108,79 @@ export interface RenderToCanvasOptions {
   resolveAsset?: ((url: string) => string) | undefined;
   /** 中断信号：置位后不再回调 onFrame，已创建的位图与离屏容器就地清理 */
   signal?: AbortSignal | undefined;
+  /**
+   * 视频层接线（T32 阶段 A）。不传即"本次导出没有视频帧"：视频层走显式降级，
+   * 不再画持有帧。详见 OffscreenVideoOptions。
+   */
+  video?: OffscreenVideoOptions | undefined;
+}
+
+/** 导出结束时回传给宿主的计数：适配器账本 + 池计数 */
+export interface OffscreenVideoCounters {
+  readonly adapter: VideoAdapterCounters;
+  readonly pool: VideoPoolCountersLike;
+}
+
+/**
+ * 离屏 video 接线（T32 阶段 A / CHG-039）。
+ *
+ * 三条纪律：
+ * - **池由宿主注入**（`createPool`）：renderer 不在运行时依赖 engine，池的所有权
+ *   归本次导出，结束（正常 / 中断 / 抛错）时由本文件 destroy。
+ * - **层清单由宿主给**（`layersFor`）：T21 D1「池不认识 doc，从 doc 读字段的念头
+ *   归调用方」；CHG-016「媒体时间属 engine 的 L2 求值，renderer 自己用
+ *   `timing.start` 算违反 C3」。`layerStartMs` 必须是**全局**毫秒
+ *   （场景起点 + `timing.start`），与 `plan(t)` 的 `t` 同一时间轴。
+ * - **`allowSelfBuild` 默认 true**：导出没有渲染树可接管，账本必然未命中
+ *   （CHG-037 D7 的自建分支只在这里开）；预览路径不传这个选项。
+ */
+export interface OffscreenVideoOptions {
+  /** 建池工厂：宿主传 engine 的 `createVideoPool`（鸭子类型，不 import engine） */
+  createPool: (deps: VideoPoolDepsLike, limits?: VideoPoolLimitsLike) => VideoPoolLike;
+  /** 池的唯一时间源，透传（导出用 `() => performance.now()` 即可） */
+  now(): number;
+  /** 本帧的视频层清单；`t` 就是 planFrames 给的那个全局毫秒，不额外取整 */
+  layersFor(t: number, target: FrameTarget): readonly VideoLayerInput[];
+  /** 未命中账本时是否自建游离解码器。导出必须 true；传 false 仅用于反证（missed 暴涨） */
+  allowSelfBuild?: boolean;
+  /**
+   * 池的 limits 覆盖。导出要把 `seekToleranceMs` 压到极小：默认 66ms 是播放态防抖
+   * 用的，导出要逐帧精确；但不能给 0——`currentTime` 的双精度噪声（`0.033 * 1000`）
+   * 会把"已到位"误判成"没到位"。
+   */
+  limits?: VideoPoolLimitsLike;
+  /** 结束（含中断、抛错）时回传计数，供宿主断言 `selfBuilt === 层数`、`missed === 0` */
+  onCounters?: ((counters: OffscreenVideoCounters) => void) | undefined;
+}
+
+/** 本次导出的视频接线：池 + 层清单入口 + 计数回传 */
+interface VideoWiring {
+  readonly pool: VideoPoolLike;
+  readonly layersFor: (t: number, target: FrameTarget) => readonly VideoLayerInput[];
+  /** 计数要在 destroy 之前读（池 destroy 后调 counters 抛 POOL_DESTROYED） */
+  report(): void;
+}
+
+function createVideoWiring(options: OffscreenVideoOptions | undefined): VideoWiring | null {
+  if (options === undefined) return null;
+  const adapterHost: VideoAdapterHost = createVideoAdapterHost({
+    allowSelfBuild: options.allowSelfBuild ?? true,
+  });
+  const pool = options.createPool(
+    {
+      // 三个都包一层箭头：不靠"被拆出来的方法恰好不用 this"这种运气
+      createVideo: (ctx) => adapterHost.createVideo(ctx),
+      now: () => options.now(),
+    },
+    options.limits,
+  );
+  return {
+    pool,
+    layersFor: (t, target) => options.layersFor(t, target),
+    report: () => {
+      options.onCounters?.({ adapter: adapterHost.counters(), pool: pool.counters() });
+    },
+  };
 }
 
 /** 帧出口。bitmap 的所有权移交回调方，用完请自行 close() */
@@ -110,6 +208,8 @@ function buildFrameMarkup(
       snapshot={target.snapshot}
       canvas={canvas}
       resolveAsset={resolveAsset}
+      // 导出树里的 <video> 只是占位：帧由池给，占位节点不得去抢解码器
+      videoPreload="none"
     />,
   );
 }
@@ -159,24 +259,48 @@ export async function renderToCanvas(
     return mapped;
   };
 
-  for (const t of frames) {
-    if (signal?.aborted) return;
+  // 视频层接线：账本在这里建（导出没有渲染树可接管，必须自建），池由宿主注入
+  const wiring = createVideoWiring(options.video);
 
-    const target = resolveFrame(t);
-    // null 走"空帧保时序"：造同尺寸背景色块照常回调，既不 continue 丢帧也不抛错中断
-    const markup =
-      target === null
-        ? buildEmptyFrameMarkup(exportCanvas)
-        : buildFrameMarkup(target, exportCanvas, resolveAsset);
-    if (signal?.aborted) return;
+  try {
+    for (const t of frames) {
+      if (signal?.aborted) return;
 
-    const bitmap = await paintFrame({ markup, width, height, dpr });
-    if (signal?.aborted) {
-      bitmap.close();
-      return;
+      const target = resolveFrame(t);
+      // null 走"空帧保时序"：造同尺寸背景色块照常回调，既不 continue 丢帧也不抛错中断
+      const markup =
+        target === null
+          ? buildEmptyFrameMarkup(exportCanvas)
+          : buildFrameMarkup(target, exportCanvas, resolveAsset);
+
+      // 视频层：把**同一个 t**（planFrames 的原始值，不额外取整、不换算）交给池，
+      // 让"渲染求值"与"媒体时钟"共用一个时间源
+      let video: PaintVideoInput | undefined;
+      if (target !== null && wiring !== null) {
+        const plan = wiring.pool.plan(t, wiring.layersFor(t, target), { playing: false });
+        wiring.pool.apply(plan);
+        video = { pool: wiring.pool, plan };
+      }
+      if (signal?.aborted) return;
+
+      const bitmap = await paintFrame({
+        markup,
+        width,
+        height,
+        dpr,
+        ...(video === undefined ? {} : { video }),
+      });
+      if (signal?.aborted) {
+        bitmap.close();
+        return;
+      }
+
+      await onFrame(t, bitmap);
     }
-
-    await onFrame(t, bitmap);
+  } finally {
+    // 无论正常导完、中断还是抛错，都要回传计数并归还解码器
+    wiring?.report();
+    wiring?.pool.destroy();
   }
 }
 
@@ -195,57 +319,110 @@ async function decodeImages(root: HTMLElement): Promise<void> {
   );
 }
 
+/** 单帧单层等帧的预算；超了按显式降级处理（console.warn + 空位），不静默吞 */
+const VIDEO_FRAME_WAIT_MS = 5000;
+/** 轮询 `frameFor` 的间隔：池只暴露"能不能画"，不暴露 seek 事件，只能轮询 */
+const VIDEO_FRAME_POLL_MS = 4;
+
+type PoolFrameResult =
+  | { readonly kind: "frame"; readonly surface: PooledVideoSurface }
+  | { readonly kind: "missing"; readonly reason: string };
+
 /**
- * video 单独处理：先把当前帧 drawImage 到 canvas，再用 <img> 位图贴回树，
- * 不让 <video> 进 foreignObject（那里的 video 兼容性问题成谜）。
+ * 按本帧 plan 向池要这一层的可画表面。
  *
- * 注意：这里画的是元素**当前持有**的那一帧（预取副本的首帧或 poster）。
- * "第 t 毫秒对应视频内部第几秒"属媒体时钟，由 engine 求值给出，不在 renderer 里算；
- * 该字段（如 ResolvedElement 上的媒体时间）落地前，导出只能用首帧 / poster。
+ * 四种"不该等"的情况立刻返回 missing，不空转等满预算：层不在 plan 里 /
+ * 被解码器上限挤掉 / 媒体时间越下界 / 池一个解码器都没有（工厂未交出元素，
+ * 例如 allowSelfBuild=false 且无登记 —— 等也等不到）。
  */
-async function replaceVideosWithBitmaps(root: HTMLElement): Promise<void> {
-  for (const video of [...root.querySelectorAll("video")]) {
-    const box = video.getBoundingClientRect();
+async function resolvePoolFrame(video: PaintVideoInput, layerId: string): Promise<PoolFrameResult> {
+  const planned = video.plan.layers.find((layer) => layer.layerId === layerId);
+  if (planned === undefined) return { kind: "missing", reason: "该层不在本帧 plan 里" };
+  if (!planned.assigned) return { kind: "missing", reason: "被解码器上限挤掉" };
+  if (planned.targetMediaTimeMs === null) return { kind: "missing", reason: "媒体时间越下界" };
+  if (video.pool.counters().decoders === 0) {
+    return { kind: "missing", reason: "池没有任何解码器（工厂未交出元素）" };
+  }
+
+  const deadline = performance.now() + VIDEO_FRAME_WAIT_MS;
+  for (;;) {
+    const surface = video.pool.frameFor(layerId);
+    if (isPooledVideoSurface(surface)) return { kind: "frame", surface };
+    if (performance.now() >= deadline) {
+      return { kind: "missing", reason: `等帧超时（${VIDEO_FRAME_WAIT_MS}ms）` };
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, VIDEO_FRAME_POLL_MS);
+    });
+  }
+}
+
+/** 把池交回的那一帧画成 PNG data URL；跨域污染时抛可定位的错 */
+function readFrameDataUrl(source: HTMLVideoElement, width: number, height: number): string {
+  const surface = document.createElement("canvas");
+  surface.width = width;
+  surface.height = height;
+  const ctx = surface.getContext("2d");
+  if (ctx === null) {
+    throw new Error("导出失败：离屏 canvas 取不到 2D 上下文");
+  }
+  try {
+    ctx.drawImage(source, 0, 0, width, height);
+    return surface.toDataURL("image/png");
+  } catch (error) {
+    // 跨域视频会污染 canvas：这正是 02 第 9.2 节要求导出走预取本地副本的原因
+    throw new Error(
+      `导出失败：视频帧无法读取，素材需同源或已预取为本地副本（${String(error)}）`,
+    );
+  }
+}
+
+/**
+ * video 层按池的 plan 取帧贴回树（T32 阶段 A / CHG-039）。
+ *
+ * 与被替掉的"持有帧"语义的根本差别：帧的位置由 `plan(t)` 算出的目标媒体时间决定，
+ * 并等池确认 seek 完成（`frameFor` 非 null）才拍；拿不到就显式降级，不画旧帧。
+ * `<video>` 不进 foreignObject（那里的 video 兼容性问题成谜），一律换成 `<img>` 位图。
+ */
+async function paintVideoFrames(root: HTMLElement, video: PaintVideoInput | undefined): Promise<void> {
+  for (const node of [...root.querySelectorAll("video")]) {
+    // layerId 直接取渲染树上的 data-element-id（SceneRenderer 已写好），
+    // 不在本文件另建 layerId → 元素 的表（装配契约 A5）
+    const layerId =
+      node.closest('[data-element-type="video"]')?.getAttribute("data-element-id") ?? null;
+    const box = node.getBoundingClientRect();
     const drawWidth = Math.max(1, Math.round(box.width));
     const drawHeight = Math.max(1, Math.round(box.height));
-    const fit = video.style.objectFit || "cover";
+    const fit = node.style.objectFit || "cover";
 
-    let src: string | null = null;
-    if (video.readyState >= 2) {
-      const surface = document.createElement("canvas");
-      surface.width = drawWidth;
-      surface.height = drawHeight;
-      const ctx = surface.getContext("2d");
-      if (ctx === null) {
-        throw new Error("导出失败：离屏 canvas 取不到 2D 上下文");
-      }
-      try {
-        ctx.drawImage(video, 0, 0, drawWidth, drawHeight);
-        src = surface.toDataURL("image/png");
-      } catch (error) {
-        // 跨域视频会污染 canvas：这正是 02 第 9.2 节要求导出走预取本地副本的原因
-        throw new Error(
-          `导出失败：视频帧无法读取，素材需同源或已预取为本地副本（${String(error)}）`,
-        );
-      }
-    } else if (video.poster) {
-      src = video.poster;
-    }
+    const result: PoolFrameResult =
+      video === undefined
+        ? { kind: "missing", reason: "宿主未注入 video 接线" }
+        : layerId === null
+          ? { kind: "missing", reason: "标记里取不到 data-element-id" }
+          : await resolvePoolFrame(video, layerId);
 
-    if (src === null) {
-      // 既没解码好也没 poster：留同尺寸的空位，保持这一帧的其余内容照画
-      video.replaceWith(document.createElement("span"));
+    if (result.kind === "missing") {
+      console.warn(
+        `导出降级：视频层 ${layerId ?? "(未知)"} 在 t=${video?.plan.tMs ?? "?"}ms 取不到帧（${result.reason}），该层留同尺寸空位`,
+      );
+      const blank = document.createElement("span");
+      blank.setAttribute("data-role", "video-frame-missing");
+      if (layerId !== null) blank.setAttribute("data-layer-id", layerId);
+      node.replaceWith(blank);
       continue;
     }
 
     const image = document.createElement("img");
-    image.src = src;
+    image.src = readFrameDataUrl(result.surface.element, drawWidth, drawHeight);
     image.alt = "";
+    image.setAttribute("data-role", "video-frame");
+    if (layerId !== null) image.setAttribute("data-layer-id", layerId);
     image.setAttribute(
       "style",
       `display:block;width:100%;height:100%;object-fit:${fit}`,
     );
-    video.replaceWith(image);
+    node.replaceWith(image);
     try {
       await image.decode();
     } catch {
@@ -254,10 +431,56 @@ async function replaceVideosWithBitmaps(root: HTMLElement): Promise<void> {
   }
 }
 
-/** 生产实现：DOM 快照 → SVG foreignObject → ImageBitmap */
+/**
+ * 把快照 DOM 序列化成 **XML 良构** 的标记。
+ *
+ * 这里不能用 `innerHTML`：那是 HTML 序列化，void 元素（`<img>` / `<br>` / `<source>`）
+ * 不闭合，嵌进 SVG 的 `foreignObject` 后 XML 解析器直接报
+ * "Opening and ending tag mismatch"，整张快照光栅化失败（`image.onerror`）。
+ * `XMLSerializer` 按 XML 规则输出：void 元素自闭合，属性值与文本一律转义。
+ *
+ * 只序列化 host 的**子节点**：host 自己的 `position:fixed;left:-100000px`
+ * 是测量用的定位，不能进快照。
+ */
+function serializeSnapshotXml(root: HTMLElement): string {
+  const serializer = new XMLSerializer();
+  const parts: string[] = [];
+  for (const node of root.childNodes) parts.push(serializer.serializeToString(node));
+  return parts.join("");
+}
+
+/**
+ * 单帧快照 data URL 的硬上限（阶段 A 评审 §14.2 的守卫）。
+ *
+ * 实测 data: URL 到 10MB 仍然 origin-clean，32MB 以上没测过——不给"更大也行"的默认，
+ * 超过就显式失败，绝不静默降级。4K 帧在阶段 B 会碰到这条。
+ */
+export const SNAPSHOT_DATA_URL_MAX_LENGTH = 32 * 1024 * 1024;
+
+/**
+ * data URL 长度守卫。纯函数：光栅化那一步在 node 里跑不了，守卫本身必须能被单测覆盖。
+ *
+ * @internal 与 setPaintFrameForTests 同口径：不从包入口 re-export，生产代码只在本文件调用。
+ */
+export function assertSnapshotUrlWithinLimit(url: string): void {
+  if (url.length > SNAPSHOT_DATA_URL_MAX_LENGTH) {
+    throw new Error(
+      `导出失败：单帧快照 data URL 长 ${url.length} 字符，超过 ${SNAPSHOT_DATA_URL_MAX_LENGTH} 上限`,
+    );
+  }
+}
+
+/**
+ * 生产实现：DOM 快照 → SVG foreignObject → ImageBitmap。
+ *
+ * 快照用 **data: URL** 装进 `<img>`，不用 blob: URL——实测（Chromium 148）：
+ * 同一份含 `foreignObject` 的 SVG，blob: URL 画进 canvas 会把画布标成跨域污染
+ * （`getImageData` / `toDataURL` 抛 SecurityError，交出去的位图读不回像素），
+ * 换成 data: URL 就是 origin-clean 的；`crossOrigin="anonymous"` 救不了 blob 那条路。
+ * 实测 data: URL 到 10MB 仍然 clean，再大没测过——所以挂了 `assertSnapshotUrlWithinLimit`。
+ */
 async function paintDomSnapshot(input: PaintInput): Promise<ImageBitmap> {
-  const { markup, width, height, dpr } = input;
-  const objectUrls: string[] = [];
+  const { markup, width, height, dpr, video } = input;
 
   const host = document.createElement("div");
   host.setAttribute("data-role", "export-frame");
@@ -269,17 +492,17 @@ async function paintDomSnapshot(input: PaintInput): Promise<ImageBitmap> {
 
   try {
     await decodeImages(host);
-    await replaceVideosWithBitmaps(host);
+    await paintVideoFrames(host, video);
 
     const svg =
       `<svg xmlns="${SVG_NS}" width="${width}" height="${height}" ` +
       `viewBox="0 0 ${width} ${height}">` +
       `<foreignObject width="100%" height="100%">` +
       `<div xmlns="${XHTML_NS}" style="width:${width}px;height:${height}px;overflow:hidden;">` +
-      `${host.innerHTML}</div></foreignObject></svg>`;
+      `${serializeSnapshotXml(host)}</div></foreignObject></svg>`;
 
-    const url = URL.createObjectURL(new Blob([svg], { type: SVG_BLOB_TYPE }));
-    objectUrls.push(url);
+    const url = `${SVG_DATA_URL_PREFIX}${encodeURIComponent(svg)}`;
+    assertSnapshotUrlWithinLimit(url);
 
     const image = new Image();
     image.width = width;
@@ -303,7 +526,6 @@ async function paintDomSnapshot(input: PaintInput): Promise<ImageBitmap> {
 
     return await createImageBitmap(surface);
   } finally {
-    for (const url of objectUrls) URL.revokeObjectURL(url);
     host.remove();
   }
 }

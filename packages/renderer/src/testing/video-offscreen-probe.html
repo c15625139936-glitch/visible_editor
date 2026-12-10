@@ -1,0 +1,627 @@
+<!doctype html>
+<!--
+  T32 阶段 A · 离屏视频层探针（可跑、可读数）。
+
+  目的：把"离屏导出能拿到视频层的中段帧"变成五个数字（A1–A3 在本页读，A4/A5 是代码门禁）。
+  本页 import **产品源码**（../renderToCanvas.tsx、../SceneRenderer.tsx、../video-adapter.ts），
+  不内联副本 —— T21 的教训：探针自建一份、产品另写一份 = 验过的行为不保证产品。
+
+  跑法：
+    1. pnpm build                                   # 引擎/模型/规格的 dist（探针按包名 import）
+    2. 仓库根目录起服务：pnpm exec vite --port 5199 --strictPort
+       （必须 vite：本页 import 的是 TS/TSX 源码；素材走同源，避免污染画布）
+    3. 打开 http://127.0.0.1:5199/packages/renderer/src/testing/video-offscreen-probe.html
+    4. 三个按钮分开跑（第 3 组最慢，单跑）：
+       第 1 组 = A1 / A2；第 2 组 = A3；第 3 组 = 两个对照组 + 反证组
+    素材：tmp/t32-stage-a/clip.webm（ffmpeg testsrc2，320x180@30fps，10s，VP8）。
+    testsrc2 自带帧号与时间码，首帧与 1.5s 帧必然不同 —— A1 的对照组靠它成立。
+
+  判读：
+    A1  diff(export@1500, preview@1500) 逐像素差异 < 0.5%   主口径 = strict（任一通道 delta>0）
+        对照组 diff(export@0, preview@1500) 必须 > 0.5%，否则素材是静止帧、判据失效
+    A2  3s/1 层：selfBuilt === 1、missed === 0；对照 allowSelfBuild=false → missed 暴涨
+    A3  10s@30fps/2 层：selfBuilt === 2（不是 600）；反证组每帧 reset → selfBuilt 变 600
+
+  三条防"假绿"的护栏：
+    - 元素盒实测：预览树上量到的盒必须等于 BOX，否则裁剪框与真实画面错位，比的是错位像素
+    - 非背景像素占比：两条路径若都降级成空位，diff 会是 0% —— 占比必须 > 50% 才算比的是画面
+    - 参照组：export@1500 与 ffmpeg 独立解出的第 45 帧比对（不经过池），
+      用来抓"池 seek 到了相邻帧"——A1 的两条路径共用同一套时间语义，抓不到这种错
+
+  口径纪律：`layersFor` 是本页唯一的 doc → 层清单换算（场景起点累加 + timing.start，
+  全局毫秒），导出与预览**共用同一个函数**，避免两套时间语义。schema 目前没有
+  mediaOffsetMs / rate 字段，本页恒给 0 / 1。
+-->
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>T32 阶段 A · 离屏视频层探针</title>
+    <style>
+      body { font: 14px/1.6 system-ui, sans-serif; margin: 24px; max-width: 980px; }
+      button { padding: 8px 16px; font-size: 14px; cursor: pointer; margin-right: 8px; }
+      #out { font-family: monospace; white-space: pre-wrap; margin-top: 12px; padding: 12px; background: #f6f6f6; }
+      #status { font-weight: 700; margin-left: 8px; }
+      #status.bad { color: #c00; }
+    </style>
+  </head>
+  <body>
+    <h1>T32 阶段 A · 离屏视频层探针</h1>
+    <p>
+      导出路径（renderToCanvas + 池）与预览路径（SceneRenderer + onVideoElement + 池）取同一帧比对。
+      素材 <code>tmp/t32-stage-a/clip.webm</code>（320x180@30fps，10s，带帧号）。
+    </p>
+    <p>
+      <button id="run1">第 1 组：A1 / A2</button>
+      <button id="run2">第 2 组：A3</button>
+      <button id="run3">第 3 组：allowSelfBuild=false 对照</button>
+      <button id="run5">第 5 组：每帧 reset 反证（最慢）</button>
+      <button id="run4">第 4 组：参照帧定位</button>
+      <button id="run6">第 6 组：容差 66ms 对比</button>
+      <span id="status"></span>
+    </p>
+    <div id="out">未运行</div>
+
+    <script type="module">
+      import { createVideoPool, locateFrame, resolveScene } from "@repo/engine";
+      import { createElement } from "@repo/element-spec";
+      import { SCHEMA_VERSION } from "@repo/schema";
+      import { createElement as reactCreateElement } from "react";
+      import { createRoot } from "react-dom/client";
+      import { renderToCanvas } from "../renderToCanvas.tsx";
+      import { SceneRenderer } from "../SceneRenderer.tsx";
+      import { createVideoAdapterHost, isPooledVideoSurface } from "../video-adapter.ts";
+
+      const CLIP = new URL("/tmp/t32-stage-a/clip.webm", location.href).href;
+      const REF_1500 = new URL("/tmp/t32-stage-a/ref-t1500.png", location.href).href;
+
+      /** 导出档：640x360，dpr=1；元素盒正好 320x180 = 素材原生尺寸（1:1，不重采样） */
+      const CANVAS = { width: 640, height: 360 };
+      const BOX = { x: 64, y: 36, width: 320, height: 180 };
+      /**
+       * geometry 的口径（geometry.ts 头注）：left/top 按各轴铺满画布，**宽高只按画布宽等比**。
+       * 所以 height 写 0.5 得到的是 320x320，不是 320x180；要 180px 高必须写 180 / 640 = 0.28125。
+       */
+      const TRANSFORM = { x: 0.1, y: 0.1, width: 0.5, height: 0.28125, rotation: 0 };
+      /**
+       * seek 容差压到 1µs：默认 66ms 是播放态防抖用的，导出要逐帧精确；
+       * 但不能给 0 —— currentTime 的双精度噪声（0.033 * 1000 = 33.000000000000004）
+       * 会把"已到位"误判成"没到位"。两条路径用同一个值，口径才一致。
+       */
+      const SEEK_TOLERANCE_MS = 0.001;
+      const A1_T = 1500;
+
+      const out = document.getElementById("out");
+      const statusEl = document.getElementById("status");
+      let lines = [];
+      function log(line) {
+        lines.push(line);
+        out.textContent = lines.join("\n");
+      }
+      function begin(title) {
+        lines = [];
+        statusEl.textContent = "运行中";
+        statusEl.className = "";
+        log(`环境：${navigator.userAgent}`);
+        log(title);
+        log("");
+      }
+      function finish(verdicts) {
+        log("");
+        log("—— 判据 ——");
+        let allPass = true;
+        for (const [label, pass] of verdicts) {
+          log(`${label}：${pass ? "通过" : "不通过"}`);
+          if (!pass) allPass = false;
+        }
+        log("");
+        log(`status: ${allPass ? "PASS" : "FAIL"}`);
+        statusEl.textContent = allPass ? "通过" : "不通过";
+        statusEl.className = allPass ? "" : "bad";
+      }
+
+      function makeDoc(sceneDuration, elements) {
+        return {
+          version: SCHEMA_VERSION,
+          id: "t32-stage-a",
+          title: "T32 阶段 A 探针",
+          canvas: { width: CANVAS.width, height: CANVAS.height, background: "#FFFFFF", fps: 30 },
+          scenes: [
+            {
+              id: "s1",
+              name: "场景 s1",
+              duration: sceneDuration,
+              background: "#FFFFFF",
+              elements,
+              audio: [],
+              animations: [],
+            },
+          ],
+        };
+      }
+
+      function videoElement(id, zIndex, timing) {
+        return createElement("video", { src: CLIP, transform: TRANSFORM, timing, zIndex }, { id });
+      }
+
+      function makeResolveFrame(doc) {
+        return (t) => {
+          const frame = locateFrame(doc, t);
+          if (frame === null) return null;
+          const scene = doc.scenes[frame.sceneIndex];
+          if (scene === undefined) return null;
+          return { scene, snapshot: resolveScene(scene, frame.localT) };
+        };
+      }
+
+      /**
+       * doc → 池的层清单。本页**唯一**一份换算，导出与预览共用：
+       * layerStartMs 是全局毫秒（场景起点 + timing.start），与 plan(t) 的 t 同一时间轴。
+       * 场景起点按"场景首尾相接、累加 duration"算，与 engine 的 locateFrame 同口径。
+       */
+      function makeLayersFor(doc) {
+        return (t, target) => {
+          let sceneStartMs = 0;
+          for (const scene of doc.scenes) {
+            if (scene.id === target.scene.id) break;
+            sceneStartMs += scene.duration;
+          }
+          const layers = [];
+          for (const resolved of target.snapshot.elements) {
+            if (!resolved.visible) continue;
+            const element = resolved.element;
+            if (element.type !== "video") continue;
+            layers.push({
+              layerId: element.id,
+              src: element.src,
+              layerStartMs: sceneStartMs + element.timing.start,
+              mediaOffsetMs: 0,
+              rate: 1,
+              zIndex: element.zIndex,
+            });
+          }
+          return layers;
+        };
+      }
+
+      async function waitDrawable(pool, layerId, timeoutMs) {
+        const deadline = performance.now() + timeoutMs;
+        for (;;) {
+          const surface = pool.frameFor(layerId);
+          if (isPooledVideoSurface(surface)) return surface;
+          if (performance.now() >= deadline) return null;
+          await new Promise((resolve) => setTimeout(resolve, 4));
+        }
+      }
+
+      /** 两个 ImageData 的逐像素差异。strict = 任一通道 delta > 0 的像素占比（主口径） */
+      function diffStats(a, b) {
+        if (a.width !== b.width || a.height !== b.height) {
+          return { error: `尺寸不一致 ${a.width}x${a.height} vs ${b.width}x${b.height}` };
+        }
+        const total = a.width * a.height;
+        let strict = 0;
+        let over4 = 0;
+        let over16 = 0;
+        let maxDelta = 0;
+        let sumAbs = 0;
+        for (let i = 0; i < total; i += 1) {
+          const o = i * 4;
+          const delta = Math.max(
+            Math.abs(a.data[o] - b.data[o]),
+            Math.abs(a.data[o + 1] - b.data[o + 1]),
+            Math.abs(a.data[o + 2] - b.data[o + 2]),
+            Math.abs(a.data[o + 3] - b.data[o + 3]),
+          );
+          if (delta > 0) strict += 1;
+          if (delta > 4) over4 += 1;
+          if (delta > 16) over16 += 1;
+          if (delta > maxDelta) maxDelta = delta;
+          sumAbs += delta;
+        }
+        return {
+          pixels: total,
+          strictPct: (strict / total) * 100,
+          over4Pct: (over4 / total) * 100,
+          over16Pct: (over16 / total) * 100,
+          maxDelta,
+          meanAbsDelta: sumAbs / total,
+        };
+      }
+
+      function fmt(stats) {
+        if (stats.error !== undefined) return `ERROR ${stats.error}`;
+        return (
+          `strict=${stats.strictPct.toFixed(4)}% over4=${stats.over4Pct.toFixed(4)}% ` +
+          `over16=${stats.over16Pct.toFixed(4)}% maxDelta=${stats.maxDelta} ` +
+          `meanAbs=${stats.meanAbsDelta.toFixed(4)} (${stats.pixels}px)`
+        );
+      }
+
+      /** 与左上角像素不同的像素占比：全空位 / 纯色时接近 0，用来识别"两边都降级"的假绿 */
+      function nonUniformPct(image) {
+        const base = [image.data[0], image.data[1], image.data[2]];
+        const total = image.width * image.height;
+        let diff = 0;
+        for (let i = 0; i < total; i += 1) {
+          const o = i * 4;
+          if (
+            image.data[o] !== base[0] ||
+            image.data[o + 1] !== base[1] ||
+            image.data[o + 2] !== base[2]
+          ) {
+            diff += 1;
+          }
+        }
+        return (diff / total) * 100;
+      }
+
+      /** 最近一次读回导出像素失败的原因（位图被污染时 getImageData 抛 SecurityError） */
+      let lastCropError = null;
+
+      async function cropFromBitmap(bitmap) {
+        const surface = document.createElement("canvas");
+        surface.width = CANVAS.width;
+        surface.height = CANVAS.height;
+        const ctx = surface.getContext("2d", { willReadFrequently: true });
+        ctx.drawImage(bitmap, 0, 0);
+        try {
+          return ctx.getImageData(BOX.x, BOX.y, BOX.width, BOX.height);
+        } catch (error) {
+          // 不直接 console.warn：exportFrames 会把 warn 收进计数，避免与"视频层降级"混淆
+          lastCropError = `${error.name}: ${error.message}`;
+          return null;
+        }
+      }
+
+      async function imageDataFromUrl(url, width, height) {
+        const image = new Image();
+        await new Promise((resolve, reject) => {
+          image.onload = resolve;
+          image.onerror = () => reject(new Error(`参照图加载失败：${url}`));
+          image.src = url;
+        });
+        const surface = document.createElement("canvas");
+        surface.width = width;
+        surface.height = height;
+        const ctx = surface.getContext("2d", { willReadFrequently: true });
+        ctx.drawImage(image, 0, 0, width, height);
+        return ctx.getImageData(0, 0, width, height);
+      }
+
+      /** 预览路径：真 DOM 树 + onVideoElement 登记 + 池 seek（allowSelfBuild 默认 false） */
+      async function renderPreviewAt(doc, t) {
+        const adapterHost = createVideoAdapterHost();
+        const pool = createVideoPool(
+          { createVideo: adapterHost.createVideo, now: () => performance.now() },
+          { seekToleranceMs: SEEK_TOLERANCE_MS },
+        );
+        const frame = locateFrame(doc, t);
+        const scene = doc.scenes[frame.sceneIndex];
+        const snapshot = resolveScene(scene, frame.localT);
+
+        const host = document.createElement("div");
+        host.style.cssText =
+          `position:fixed;left:-100000px;top:0;width:${CANVAS.width}px;height:${CANVAS.height}px;overflow:hidden;`;
+        document.body.appendChild(host);
+        const root = createRoot(host);
+        root.render(
+          reactCreateElement(SceneRenderer, {
+            scene,
+            snapshot,
+            canvas: doc.canvas,
+            onVideoElement: (elementId, el) => adapterHost.register(elementId, el),
+          }),
+        );
+        // 等 React 提交 + ref 接驳（ref 回调在 commit 阶段跑）
+        await new Promise((resolve) => setTimeout(resolve, 120));
+
+        // 元素盒实测：裁剪框 BOX 是算出来的，这里量一次真值，错位就直接判红
+        const node = host.querySelector('[data-element-type="video"]');
+        const hostRect = host.getBoundingClientRect();
+        const nodeRect = node === null ? null : node.getBoundingClientRect();
+        const measuredBox =
+          nodeRect === null
+            ? null
+            : {
+                x: Math.round(nodeRect.left - hostRect.left),
+                y: Math.round(nodeRect.top - hostRect.top),
+                width: Math.round(nodeRect.width),
+                height: Math.round(nodeRect.height),
+              };
+
+        const layers = makeLayersFor(doc)(t, { scene, snapshot });
+        const layerId = layers[0].layerId;
+        pool.apply(pool.plan(t, layers, { playing: false }));
+        const surface = await waitDrawable(pool, layerId, 8000);
+
+        const data = new ImageData(BOX.width, BOX.height);
+        let driftMs = null;
+        if (surface !== null) {
+          const surfaceCanvas = document.createElement("canvas");
+          surfaceCanvas.width = BOX.width;
+          surfaceCanvas.height = BOX.height;
+          const ctx = surfaceCanvas.getContext("2d", { willReadFrequently: true });
+          ctx.drawImage(surface.element, 0, 0, BOX.width, BOX.height);
+          // ImageData 本身没有 set，要写的是它的 data（Uint8ClampedArray）
+          data.data.set(ctx.getImageData(0, 0, BOX.width, BOX.height).data);
+          driftMs = surface.element.currentTime * 1000 - t;
+        }
+
+        const counters = { adapter: adapterHost.counters(), pool: pool.counters() };
+        root.unmount();
+        host.remove();
+        pool.destroy();
+        return { data, driftMs, counters, drawable: surface !== null, measuredBox };
+      }
+
+      /** 导出路径：renderToCanvas（产品入口），池与账本由它自己建 */
+      async function exportFrames(doc, options) {
+        const {
+          keepT,
+          allowSelfBuild = true,
+          breakReuse = false,
+          seekToleranceMs = SEEK_TOLERANCE_MS,
+        } = options;
+        let captured = null;
+        let counters = null;
+        let frames = 0;
+        const warns = [];
+        const originalWarn = console.warn;
+        console.warn = (...args) => {
+          warns.push(args.join(" "));
+          originalWarn.apply(console, args);
+        };
+        try {
+          await renderToCanvas(
+            doc,
+            {
+              width: CANVAS.width,
+              height: CANVAS.height,
+              dpr: 1,
+              fps: 30,
+              resolveFrame: makeResolveFrame(doc),
+              video: {
+                createPool: (deps, limits) => {
+                  const pool = createVideoPool(deps, limits);
+                  if (!breakReuse) return pool;
+                  // 反证组：每帧先 reset 掉全部槽位，逼池重新自建（selfBuilt 必须变成 600）
+                  return {
+                    plan: (t, layers, opts) => pool.plan(t, layers, opts),
+                    apply: (plan) => {
+                      pool.reset();
+                      pool.apply(plan);
+                    },
+                    frameFor: (layerId) => pool.frameFor(layerId),
+                    counters: () => pool.counters(),
+                    destroy: () => pool.destroy(),
+                  };
+                },
+                now: () => performance.now(),
+                layersFor: makeLayersFor(doc),
+                allowSelfBuild,
+                limits: { seekToleranceMs },
+                onCounters: (value) => {
+                  counters = value;
+                },
+              },
+            },
+            async (t, bitmap) => {
+              frames += 1;
+              if (keepT !== undefined && t === keepT) captured = await cropFromBitmap(bitmap);
+              bitmap.close();
+            },
+          );
+        } finally {
+          console.warn = originalWarn;
+        }
+        return { captured, counters, frames, warns };
+      }
+
+      const doc3 = () => makeDoc(3000, [videoElement("vid-1", 0, { start: 0, duration: 3000 })]);
+      const doc10 = () =>
+        makeDoc(10000, [
+          videoElement("vid-a", 1, { start: 0, duration: 10000 }),
+          videoElement("vid-b", 2, { start: 0, duration: 10000 }),
+        ]);
+
+      /** 第 1 组：A1 中段帧 + 对照组 + A2 计数 */
+      async function group1() {
+        begin("—— 第 1 组：A1 / A2（3s 文档，1 个视频层，t=1500ms）——");
+        log(`口径：seekToleranceMs=${SEEK_TOLERANCE_MS}，导出 ${CANVAS.width}x${CANVAS.height}@dpr1，裁剪框 ${BOX.width}x${BOX.height}@(${BOX.x},${BOX.y})`);
+
+        const doc = doc3();
+        const preview = await renderPreviewAt(doc, A1_T);
+        const boxText =
+          preview.measuredBox === null
+            ? "量不到"
+            : `${preview.measuredBox.width}x${preview.measuredBox.height}@(${preview.measuredBox.x},${preview.measuredBox.y})`;
+        log(
+          `预览路径：可画=${preview.drawable} drift=${preview.driftMs === null ? "n/a" : preview.driftMs.toFixed(6)}ms ` +
+            `selfBuilt=${preview.counters.adapter.selfBuilt} missed=${preview.counters.adapter.missed} ` +
+            `created=${preview.counters.pool.created} seeks=${preview.counters.pool.seeks}`,
+        );
+        log(`元素盒实测（预览树）：${boxText}；裁剪框 ${BOX.width}x${BOX.height}@(${BOX.x},${BOX.y})`);
+
+        const exp1500 = await exportFrames(doc, { keepT: A1_T });
+        const exp0 = await exportFrames(doc, { keepT: 0 });
+        log(
+          `A2（3s/1层）：selfBuilt=${exp1500.counters.adapter.selfBuilt} ` +
+            `missed=${exp1500.counters.adapter.missed} poolCreated=${exp1500.counters.pool.created} ` +
+            `seeks=${exp1500.counters.pool.seeks} droppedFrames=${exp1500.counters.pool.droppedFrames} ` +
+            `frames=${exp1500.frames} warns=${exp1500.warns.length}`,
+        );
+        if (exp1500.warns.length > 0) log(`  首条 warn：${exp1500.warns[0]}`);
+
+        if (exp1500.captured === null || exp0.captured === null) {
+          log(
+            `A1 读不回导出像素：export@1500=${exp1500.captured === null ? "失败" : "ok"}，` +
+              `export@0=${exp0.captured === null ? "失败" : "ok"}；原因：${lastCropError ?? "未知"}`,
+          );
+          finish([
+            ["A1 中段帧 < 0.5%", false],
+            ["A1 对照组 > 0.5%（素材非静止）", false],
+            ["A2 selfBuilt===1 且 missed===0", exp1500.counters.adapter.selfBuilt === 1 && exp1500.counters.adapter.missed === 0],
+          ]);
+          return;
+        }
+
+        const a1 = diffStats(exp1500.captured, preview.data);
+        const control = diffStats(exp0.captured, preview.data);
+        log(`A1 中段帧 diff(export@1500 vs preview@1500): ${fmt(a1)}`);
+        log(`A1 对照组 diff(export@0    vs preview@1500): ${fmt(control)}`);
+        const nonUniform = {
+          preview: nonUniformPct(preview.data),
+          export1500: nonUniformPct(exp1500.captured),
+          export0: nonUniformPct(exp0.captured),
+        };
+        log(
+          `非背景像素占比：preview=${nonUniform.preview.toFixed(2)}% ` +
+            `export@1500=${nonUniform.export1500.toFixed(2)}% export@0=${nonUniform.export0.toFixed(2)}%`,
+        );
+
+        const ref = await imageDataFromUrl(REF_1500, BOX.width, BOX.height);
+        log(`参照组 diff(export@1500 vs ffmpeg 第45帧，不经池): ${fmt(diffStats(exp1500.captured, ref))}`);
+
+        const boxOk =
+          preview.measuredBox !== null &&
+          preview.measuredBox.x === BOX.x &&
+          preview.measuredBox.y === BOX.y &&
+          preview.measuredBox.width === BOX.width &&
+          preview.measuredBox.height === BOX.height;
+        finish([
+          ["护栏 元素盒实测 === 裁剪框", boxOk],
+          ["A1 中段帧 < 0.5%", a1.error === undefined && a1.strictPct < 0.5],
+          ["A1 对照组 > 0.5%（素材非静止）", control.error === undefined && control.strictPct > 0.5],
+          ["A2 selfBuilt===1 且 missed===0", exp1500.counters.adapter.selfBuilt === 1 && exp1500.counters.adapter.missed === 0],
+          ["护栏 两条路径都在画画面（非背景 > 50%）", nonUniform.preview > 50 && nonUniform.export1500 > 50],
+        ]);
+      }
+
+      /** 第 2 组：A3 跨帧复用 */
+      async function group2() {
+        begin("—— 第 2 组：A3（10s@30fps 文档，2 个视频层，同素材不同 layerId）——");
+        const run = await exportFrames(doc10(), {});
+        log(
+          `A3（10s@30fps/2层）：selfBuilt=${run.counters.adapter.selfBuilt} ` +
+            `missed=${run.counters.adapter.missed} poolCreated=${run.counters.pool.created} ` +
+            `seeks=${run.counters.pool.seeks} droppedFrames=${run.counters.pool.droppedFrames} ` +
+            `frames=${run.frames} warns=${run.warns.length}`,
+        );
+        if (run.warns.length > 0) {
+          // 全列出来：降级帧不是小事，不能只报第一条
+          for (const warn of run.warns.slice(0, 12)) log(`  warn：${warn}`);
+          if (run.warns.length > 12) log(`  …… 共 ${run.warns.length} 条`);
+        }
+        finish([["A3 selfBuilt===2 且 frames===300", run.counters.adapter.selfBuilt === 2 && run.frames === 300]]);
+      }
+
+      /** 第 3 组：A2 对照（allowSelfBuild=false） */
+      async function group3() {
+        begin("—— 第 3 组：A2 对照（10s@30fps / 2 层，allowSelfBuild=false）——");
+        const noSelfBuild = await exportFrames(doc10(), { allowSelfBuild: false });
+        log(
+          `A2 对照（allowSelfBuild=false）：selfBuilt=${noSelfBuild.counters.adapter.selfBuilt} ` +
+            `missed=${noSelfBuild.counters.adapter.missed} poolCreated=${noSelfBuild.counters.pool.created} ` +
+            `droppedFrames=${noSelfBuild.counters.pool.droppedFrames} frames=${noSelfBuild.frames} ` +
+            `warns=${noSelfBuild.warns.length}`,
+        );
+        finish([["A2 对照 missed 暴涨（>=100）", noSelfBuild.counters.adapter.missed >= 100]]);
+      }
+
+      /** 第 5 组：A3 反证（每帧 reset 槽位，逼池每帧重建） */
+      async function group5() {
+        begin("—— 第 5 组：A3 反证（10s@30fps / 2 层，每帧 reset 槽位）——");
+        const broken = await exportFrames(doc10(), { breakReuse: true });
+        log(
+          `A3 反证（去掉跨帧复用）：selfBuilt=${broken.counters.adapter.selfBuilt} ` +
+            `missed=${broken.counters.adapter.missed} poolCreated=${broken.counters.pool.created} ` +
+            `frames=${broken.frames} warns=${broken.warns.length}`,
+        );
+        finish([["A3 反证 selfBuilt===600（判据可红）", broken.counters.adapter.selfBuilt === 600]]);
+      }
+
+      /**
+       * 第 4 组：参照帧定位。
+       *
+       * A1 的两条路径共用同一套时间语义，导出与预览一致并不证明“取到的是对的那一帧”。
+       * 这里拿 ffmpeg 独立解出的第 42 / 45 / 48 帧（不经池）当参照：真正取到的那一帧，
+       * 差异应该明显小于相邻帧。export@0 对第 0 帧用来校准“解码器色差”这条底噪——
+       * VP8 yuv420p 经 ffmpeg 与 Chromium 两条色彩路径，本来就不会逐像素相同。
+       */
+      async function group4() {
+        begin("—— 第 4 组：参照帧定位（export@1500 对 ffmpeg 第 42 / 45 / 48 帧）——");
+        const doc = doc3();
+        const exp1500 = await exportFrames(doc, { keepT: A1_T });
+        const exp0 = await exportFrames(doc, { keepT: 0 });
+        if (exp1500.captured === null || exp0.captured === null) {
+          log(`读不回导出像素；原因：${lastCropError ?? "未知"}`);
+          finish([["export@1500 最接近 ffmpeg 第45帧", false]]);
+          return;
+        }
+
+        const candidates = [];
+        for (const [label, path] of [
+          ["第42帧 (t=1400)", "/tmp/t32-stage-a/ref-t1400.png"],
+          ["第45帧 (t=1500)", "/tmp/t32-stage-a/ref-t1500.png"],
+          ["第48帧 (t=1600)", "/tmp/t32-stage-a/ref-t1600.png"],
+        ]) {
+          const ref = await imageDataFromUrl(new URL(path, location.href).href, BOX.width, BOX.height);
+          const stats = diffStats(exp1500.captured, ref);
+          candidates.push({ label, stats });
+          log(`export@1500 vs ffmpeg ${label}: ${fmt(stats)}`);
+        }
+
+        const ref0 = await imageDataFromUrl(
+          new URL("/tmp/t32-stage-a/ref-t0000.png", location.href).href,
+          BOX.width,
+          BOX.height,
+        );
+        log(`export@0    vs ffmpeg 第0帧（色差底噪校准）: ${fmt(diffStats(exp0.captured, ref0))}`);
+
+        let best = candidates[0];
+        for (const candidate of candidates) {
+          if (candidate.stats.over16Pct < best.stats.over16Pct) best = candidate;
+        }
+        log(`over16 最小的是：${best.label}`);
+        finish([["export@1500 最接近 ffmpeg 第45帧（over16 最小）", best.label.includes("45")]]);
+      }
+
+      /**
+       * 第 6 组：同一个 10s/2 层导出，把 seek 容差换成池默认的 66ms。
+       *
+       * 要量的是“等帧超时”到底来自哪里：容差 1µs 时 `frameFor` 要求 seek 后
+       * `|target - currentTime| <= 0.001`；如果浏览器的 `currentTime` 落在相邻帧边界上，
+       * 这一帧就永远判不可画。换成 66ms 看降级帧是否消失，同时看 seeks 数掉多少——
+       * 掉得多说明容差内根本不发 seek，画的是旧帧。
+       */
+      async function group6() {
+        begin("—— 第 6 组：10s@30fps / 2 层，seekToleranceMs=66（池默认容差）——");
+        const run = await exportFrames(doc10(), { seekToleranceMs: 66 });
+        log(
+          `容差 66ms：selfBuilt=${run.counters.adapter.selfBuilt} missed=${run.counters.adapter.missed} ` +
+            `poolCreated=${run.counters.pool.created} seeks=${run.counters.pool.seeks} ` +
+            `droppedFrames=${run.counters.pool.droppedFrames} frames=${run.frames} warns=${run.warns.length}`,
+        );
+        for (const warn of run.warns.slice(0, 12)) log(`  warn：${warn}`);
+        finish([["容差 66ms 下没有降级帧（warns===0）", run.warns.length === 0]]);
+      }
+
+      function wire(buttonId, fn) {
+        document.getElementById(buttonId).addEventListener("click", () => {
+          fn().catch((error) => {
+            log(`运行异常：${error && error.stack ? error.stack : String(error)}`);
+            statusEl.textContent = "异常";
+            statusEl.className = "bad";
+          });
+        });
+      }
+      wire("run1", group1);
+      wire("run2", group2);
+      wire("run3", group3);
+      wire("run5", group5);
+      wire("run4", group4);
+      wire("run6", group6);
+    </script>
+  </body>
+</html>

@@ -178,3 +178,113 @@ export function createVideoAdapterHost(opts?: VideoAdapterHostOptions): VideoAda
     },
   };
 }
+
+/*
+ * ---------------------------------------------------------------------------
+ * 池的鸭子类型（离屏导出 T32 阶段 A 用）
+ *
+ * 导出要"按 t 取视频层的帧"，而池在 engine 里、renderer 不能在运行时依赖 engine
+ * （见本文件开头与 SceneRenderer"结构一致、刻意不 import"的先例）。所以这里自带
+ * 一份结构等价的类型，由同时依赖 engine 与 renderer 的宿主在装配处对齐：
+ *
+ *   const adapterHost = createVideoAdapterHost({ allowSelfBuild: true });
+ *   const pool = createVideoPool({ createVideo: adapterHost.createVideo, now });
+ *
+ * 两处刻意不写死：
+ * - `frameFor` 返回 `unknown`：engine 的 `VideoLike` 不带 `element`，导出侧必须用
+ *   `isPooledVideoSurface` 收窄成真 DOM 节点才能 drawImage，不靠 `as` 蒙混。
+ * - 层清单不在这层推导：T21 D1「池不认识 doc，从 doc 读字段的念头归调用方」，
+ *   CHG-016「媒体时间属 engine 的 L2 求值，renderer 自己用 timing.start 算违反 C3」。
+ * ---------------------------------------------------------------------------
+ */
+
+/** 与 engine 的 `VideoLayer` 结构一致，刻意不 import。 */
+export interface VideoLayerInput {
+  readonly layerId: string;
+  readonly src: string;
+  /** 该层在**全局**时间轴上的起点（毫秒）。由调用方给，池与 renderer 都不从 doc 推。 */
+  readonly layerStartMs: number;
+  readonly mediaOffsetMs: number;
+  readonly rate: number;
+  readonly zIndex: number;
+}
+
+/** 与 engine 的 `PlannedLayer` 结构一致，刻意不 import。 */
+export interface PlannedVideoLayer {
+  readonly layerId: string;
+  readonly src: string;
+  readonly zIndex: number;
+  /** 目标媒体时间（整数毫秒）；null = 本帧该层不可画。 */
+  readonly targetMediaTimeMs: number | null;
+  /** 是否分到解码器（false = 被上限挤掉）。 */
+  readonly assigned: boolean;
+}
+
+/** 与 engine 的 `FramePlan` 结构一致，刻意不 import。 */
+export interface VideoFramePlan {
+  readonly tMs: number;
+  readonly layers: readonly PlannedVideoLayer[];
+  readonly overflow: number;
+  readonly playing: boolean;
+}
+
+/** 与 engine 的 `VideoPlanOptions` 结构一致，刻意不 import。 */
+export interface VideoPlanOptionsLike {
+  readonly playing: boolean;
+}
+
+/** 与 engine 的 `VideoPoolLimits` 结构一致，刻意不 import。 */
+export interface VideoPoolLimitsLike {
+  readonly maxDecoders?: number;
+  readonly seekToleranceMs?: number;
+  readonly prefetchAheadMs?: number;
+}
+
+/** 与 engine 的 `VideoPoolDeps` 结构一致，刻意不 import；`createVideo` 收的是本文件的适配器。 */
+export interface VideoPoolDepsLike {
+  createVideo(ctx: VideoCreateContext): VideoLikeAdapter | null;
+  now(): number;
+}
+
+/** 与 engine 的 `VideoPoolCounters` 结构一致，刻意不 import。 */
+export interface VideoPoolCountersLike {
+  readonly decoders: number;
+  readonly created: number;
+  readonly disposed: number;
+  readonly seeks: number;
+  readonly droppedFrames: number;
+  readonly overflow: number;
+}
+
+/**
+ * 导出侧用到的池表面（engine `VideoPool` 的子集）。宿主把 `createVideoPool` 的返回值
+ * 交给它即可，结构上可赋值——`frameFor` 收窄成 `unknown` 正是为了让 engine 的
+ * `VideoLike`（无 `element`）也能通过。
+ */
+export interface VideoPoolLike {
+  plan(tMs: number, layers: readonly VideoLayerInput[], opts?: VideoPlanOptionsLike): VideoFramePlan;
+  apply(plan: VideoFramePlan): void;
+  /** 该层当前可画的表面；不可画返回 null（池绝不返回旧帧）。用 `isPooledVideoSurface` 收窄。 */
+  frameFor(layerId: string): unknown;
+  counters(): VideoPoolCountersLike;
+  destroy(): void;
+}
+
+/** 池交回、导出要 `drawImage` 的表面：必须是真 DOM `<video>`。 */
+export interface PooledVideoSurface {
+  readonly element: HTMLVideoElement;
+}
+
+/**
+ * 把 `frameFor` 的返回值收窄成可画表面。
+ * 不用 `as`：engine 的 `VideoLike` 里没有 `element`，断言会把"池给了个假表面"
+ * 变成运行时才炸的 drawImage 报错；这里在类型上就把它挡住。
+ */
+export function isPooledVideoSurface(value: unknown): value is PooledVideoSurface {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "element" in value &&
+    value.element instanceof HTMLVideoElement
+  );
+}

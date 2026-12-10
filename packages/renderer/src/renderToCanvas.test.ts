@@ -17,10 +17,19 @@ import type { Doc, Element, Scene } from "@repo/schema";
 import {
   renderToCanvas,
   setPaintFrameForTests,
+  SNAPSHOT_DATA_URL_MAX_LENGTH,
+  assertSnapshotUrlWithinLimit,
+  type OffscreenVideoCounters,
   type PaintInput,
   type ResolveFrame,
 } from "./renderToCanvas";
 import { planFrames } from "./frames";
+import type {
+  VideoFramePlan,
+  VideoLayerInput,
+  VideoPoolDepsLike,
+  VideoPoolLike,
+} from "./video-adapter";
 
 /**
  * 全局毫秒 → 命中场景 + 快照。文档在工厂里绑好（宿主柯里化的可执行版本）；
@@ -325,5 +334,249 @@ describe("renderToCanvas", () => {
     // 场景背景也跟着走，进一步排除"拿错了 scene 对象"
     expect(runA[0]).toContain("background-color:#FF0000");
     expect(runB[0]).toContain("background-color:#00FF00");
+  });
+});
+
+/**
+ * 视频层接线的替身池（T32 阶段 A）。
+ *
+ * 只替"池"这一层：建树、序列化、plan/apply 的调用口径都是真代码。frameFor 恒返 null
+ * —— node 里没有 DOM，真取帧那条路（paintDomSnapshot）在用例里不跑。
+ */
+interface FakePool {
+  readonly pool: VideoPoolLike;
+  readonly planCalls: { t: number; layers: readonly VideoLayerInput[]; playing: boolean | undefined }[];
+  readonly applied: VideoFramePlan[];
+  readonly destroyCount: () => number;
+}
+
+function makeFakePool(): FakePool {
+  const planCalls: FakePool["planCalls"] = [];
+  const applied: VideoFramePlan[] = [];
+  let destroyed = 0;
+  const pool: VideoPoolLike = {
+    plan(t, layers, opts) {
+      planCalls.push({ t, layers, playing: opts?.playing });
+      return {
+        tMs: t,
+        layers: layers.map((layer) => ({
+          layerId: layer.layerId,
+          src: layer.src,
+          zIndex: layer.zIndex,
+          targetMediaTimeMs: t - layer.layerStartMs,
+          assigned: true,
+        })),
+        overflow: 0,
+        playing: opts?.playing ?? false,
+      };
+    },
+    apply(plan) {
+      applied.push(plan);
+    },
+    frameFor() {
+      return null;
+    },
+    counters() {
+      return { decoders: 1, created: 1, disposed: 0, seeks: 0, droppedFrames: 0, overflow: 0 };
+    },
+    destroy() {
+      destroyed += 1;
+    },
+  };
+  return { pool, planCalls, applied, destroyCount: () => destroyed };
+}
+
+describe("renderToCanvas 视频层接线（T32 阶段 A / CHG-039）", () => {
+  it("每帧用同一个 t 调 plan/apply：与 resolveFrame、onFrame 同源，且不额外取整", async () => {
+    const doc = mediaDoc();
+    const fake = makeFakePool();
+    const resolveTs: number[] = [];
+    const layersTs: number[] = [];
+    const seenT: number[] = [];
+    const inputs: PaintInput[] = [];
+    const base = makeResolveFrame(doc);
+    setPaintFrameForTests(async (input) => {
+      inputs.push(input);
+      return fakeBitmap(input);
+    });
+
+    await renderToCanvas(
+      doc,
+      {
+        width: 640,
+        height: 360,
+        dpr: 1,
+        // 30fps + 100ms → [0, 34, 67]：34/67 不是 1000/30 的整数倍，
+        // 任何"再取一次整"或"按帧序号重算"都会把它们改掉
+        fps: 30,
+        resolveFrame: (t) => {
+          resolveTs.push(t);
+          return base(t);
+        },
+        video: {
+          createPool: () => fake.pool,
+          now: () => 0,
+          layersFor: (t, target) => {
+            layersTs.push(t);
+            expect(target.scene.id).toBe("s1");
+            return [
+              {
+                layerId: "vid-1",
+                src: "local/clip.mp4",
+                layerStartMs: 0,
+                mediaOffsetMs: 0,
+                rate: 1,
+                zIndex: 0,
+              },
+            ];
+          },
+        },
+      },
+      async (t) => {
+        seenT.push(t);
+      },
+    );
+
+    const plan = planFrames({ duration: 100, fps: 30 });
+    expect(plan).toEqual([0, 34, 67]);
+    // 三条时间来源逐元素相等：planFrames → resolveFrame / 池的 plan / onFrame
+    expect(fake.planCalls.map((call) => call.t)).toEqual(plan);
+    expect(resolveTs).toEqual(plan);
+    expect(layersTs).toEqual(plan);
+    expect(seenT).toEqual(plan);
+    // 导出是暂停态：池不得 play 元素
+    expect(fake.planCalls.every((call) => call.playing === false)).toBe(true);
+    // apply 拿到的就是 plan 返回的那一份（t 不被改写）
+    expect(fake.applied.map((framePlan) => framePlan.tMs)).toEqual(plan);
+    // 导出树里的 <video> 是占位：preload=none，不去抢解码器
+    expect(inputs.every((input) => input.markup.includes('preload="none"'))).toBe(true);
+    expect(inputs[0]?.markup).toContain('data-element-type="video"');
+    expect(fake.destroyCount()).toBe(1);
+  });
+
+  it("未注入 video 接线时不碰池，光栅化入参里也没有 video", async () => {
+    const doc = mediaDoc();
+    const inputs: PaintInput[] = [];
+    setPaintFrameForTests(async (input) => {
+      inputs.push(input);
+      return fakeBitmap(input);
+    });
+
+    await renderToCanvas(
+      doc,
+      { width: 640, height: 360, dpr: 1, fps: 25, resolveFrame: makeResolveFrame(doc) },
+      async () => undefined,
+    );
+
+    expect(inputs).toHaveLength(3);
+    expect(inputs.every((input) => input.video === undefined)).toBe(true);
+    expect(inputs[0]?.markup).toContain('preload="none"');
+  });
+
+  it("导完回传计数并 destroy 池；signal 中断也回传（finally）", async () => {
+    const doc = mediaDoc();
+    const controller = new AbortController();
+    const fake = makeFakePool();
+    const counters: OffscreenVideoCounters[] = [];
+    setPaintFrameForTests(async (input) => fakeBitmap(input));
+
+    let seen = 0;
+    await renderToCanvas(
+      doc,
+      {
+        width: 640,
+        height: 360,
+        dpr: 1,
+        fps: 25,
+        resolveFrame: makeResolveFrame(doc),
+        signal: controller.signal,
+        video: {
+          createPool: () => fake.pool,
+          now: () => 0,
+          layersFor: () => [],
+          onCounters: (value) => {
+            counters.push(value);
+          },
+        },
+      },
+      async () => {
+        seen += 1;
+        if (seen === 2) controller.abort();
+      },
+    );
+
+    // 第 2 帧后中断：不再 plan，但计数与 destroy 仍然各一次
+    expect(fake.planCalls).toHaveLength(2);
+    expect(counters).toHaveLength(1);
+    expect(counters[0]?.adapter).toEqual({ selfBuilt: 0, missed: 0 });
+    expect(counters[0]?.pool.created).toBe(1);
+    expect(fake.destroyCount()).toBe(1);
+  });
+
+  it("allowSelfBuild 传 false 时账本未命中返回 null 并计 missed（反证 A2 的机制）", async () => {
+    const doc = mediaDoc();
+    const counters: OffscreenVideoCounters[] = [];
+    let captured: VideoPoolDepsLike | null = null;
+    let probed = false;
+    let probeResult: unknown = "未探测";
+    setPaintFrameForTests(async (input) => fakeBitmap(input));
+
+    await renderToCanvas(
+      doc,
+      {
+        width: 640,
+        height: 360,
+        dpr: 1,
+        fps: 25,
+        resolveFrame: makeResolveFrame(doc),
+        video: {
+          createPool: (deps) => {
+            captured = deps;
+            return makeFakePool().pool;
+          },
+          now: () => 7,
+          layersFor: () => {
+            // 接线先于帧循环建好，所以在第一帧就能摸到 deps
+            if (!probed && captured !== null) {
+              probed = true;
+              probeResult = captured.createVideo({ layerId: "vid-1", src: "local/clip.mp4" });
+            }
+            return [];
+          },
+          allowSelfBuild: false,
+          onCounters: (value) => {
+            counters.push(value);
+          },
+        },
+      },
+      async () => undefined,
+    );
+
+    expect(probed).toBe(true);
+    // 未命中账本 + 不许自建 → null（这条路径不碰 document，node 里也能跑）
+    expect(probeResult).toBeNull();
+    expect(counters[0]?.adapter).toEqual({ selfBuilt: 0, missed: 1 });
+  });
+});
+
+/**
+ * 单帧快照 data URL 的长度守卫（阶段 A 评审 §14.2）。
+ *
+ * 光栅化那一步在 node 里跑不了，但守卫是纯函数，可以直接盖：实测 data: URL 到 10MB
+ * 干净、32MB 以上未测，所以“超了必须显式失败”这一条不能只靠探针。
+ */
+describe("快照 data URL 长度守卫", () => {
+  it("远小于上限不抛（实测干净的 10MB 区间在内）", () => {
+    expect(() => assertSnapshotUrlWithinLimit(`${"x".repeat(1024)}`)).not.toThrow();
+  });
+
+  it("恰好等于上限不抛（边界含等号）", () => {
+    expect(() => assertSnapshotUrlWithinLimit("x".repeat(SNAPSHOT_DATA_URL_MAX_LENGTH))).not.toThrow();
+  });
+
+  it("超过上限显式失败，不静默降级", () => {
+    expect(() => assertSnapshotUrlWithinLimit("x".repeat(SNAPSHOT_DATA_URL_MAX_LENGTH + 1))).toThrow(
+      /超过/,
+    );
   });
 });
