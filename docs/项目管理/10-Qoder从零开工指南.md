@@ -742,7 +742,9 @@ grep -c "CHG-0NN" docs/技术方案/03-架构变更记录.md
 
 实例：T21-fix 的 M6.4 想把 `allowSelfBuild` 默认值从 false 改成 true 来破坏，但 `allowSelfBuild` 这个字符串**在文件里根本不存在**（功能没落地）。sed 空跑、`cmp -s` 报 `IDENTICAL`、"破坏后仍绿"看起来完全正常，实际**什么都没验**。
 
-判据：破坏前后各跑一次 `grep -c "<被破坏的那个字符串>"`，数字必须变化。数字不动 = 破坏没发生。
+判据：破坏前后各跑一次 `grep -c "<会变的那一段字面量>"`，数字必须变化。数字不动 = 破坏没发生。
+
+**注意"会变的那一段"不等于"符号名"**：`grep -c "allowSelfBuild"` 在把默认值 `false` 改成 `true` 时数字不变（改前 5、改后 5），用它当判据会得出"破坏没发生"的错误结论。要用 `grep -c "allowSelfBuild ?? false"`（1→0）这种**包含被改取值**的表达式。同理：`maxDecoders ?? 4`、`seekToleranceMs ?? 66`。
 
 ## 12 附录 A · 后续派活 prompt（可复制）
 
