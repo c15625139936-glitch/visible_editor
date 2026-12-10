@@ -746,6 +746,26 @@ grep -c "CHG-0NN" docs/技术方案/03-架构变更记录.md
 
 **注意"会变的那一段"不等于"符号名"**：`grep -c "allowSelfBuild"` 在把默认值 `false` 改成 `true` 时数字不变（改前 5、改后 5），用它当判据会得出"破坏没发生"的错误结论。要用 `grep -c "allowSelfBuild ?? false"`（1→0）这种**包含被改取值**的表达式。同理：`maxDecoders ?? 4`、`seekToleranceMs ?? 66`。
 
+**第三条的两个具体坑（都踩过）：**
+
+- **管道吞退出码**：`grep xxx | head` 的退出码是 `head` 的（恒 0）。要判门禁，绝不接管道。
+- **未加引号的 glob 会中止整条命令**：zsh 下 `grep -rn "a|b" packages/ --include=*.ts` 会先当 glob 展开、`no matches found` 直接中止，输出为空。两件事叠在一起，"没执行"就伪装成了"成功且无命中"。凡带 `--include` 一律加引号。
+
+**门禁的子串匹配会误伤标识符（T22 实测）**：`grep -nE "AudioContext|window|document"` 命中了局部变量 `windowStartAudioMs` / `windowEndAudioMs`——变量名里含 `window` 子串。**修法是改名（→ `spanStartAudioMs`），不是放宽门禁**。放宽一次，这条门禁以后就再也挡不住真的 `window.` 调用了。若确实需要容忍，只用词边界 `\bwindow\.`。
+
+
+**十、破坏验证除了"我改到了东西"，还要"被断言的那个量真的随改动而变"**
+
+两次实测踩到：①M4′ 把相对偏移改回固定锚点后，迟到钳制 `when = max(startAudioMs, spanStart)` 把累积漂移重新吸收了，`whenMs` 在两种锚点下完全相同，漂移只露在 `offsetMs`/`durationMs`——B2 必须断言这两个；②M6 让 `audioReading()` 暂停时返回旧读数，但用例在暂停前从未读过读数，"返回旧值"本来就返回 `null`，红不了——B11 必须先读一次 live 再 pause。
+
+问句升级：不是"实现删掉它还绿吗"，而是**"实现坏掉，这个被断言的量会变吗"**。
+
+**十一、判据上界不许取自被测对象自身的全集最大值**
+
+T22 初版 `boundaryJump ≤ maxJump×1.5`：`maxJump` 是全段一阶差分最大值（含边界窗口），`boundaryJump` 是其子窗口最大值，**子集最大值不可能超过全集最大值**，任何实现都过（含 `stopFadeMs=0`）。改为**解析参照** `slopeRef = ΣA·2πf/fs`（由常量算出，不读渲染结果），并把"对照组喂进判据必须不通过"固化成常驻输出行——否则下一个改这文件的人会把它悄悄改回恒真。
+
+**五、门禁范围要写明排除清单
+
 ## 12 附录 A · 后续派活 prompt（可复制）
 
 **B2**
