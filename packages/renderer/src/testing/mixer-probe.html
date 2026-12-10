@@ -1,0 +1,249 @@
+<!--
+  T22 混音探针（可跑、可读数）。目的：把"停源不爆音"变成一个数字 boundaryJump。
+
+  跑法：
+    1. pnpm --filter @repo/engine build      # 产出 packages/engine/dist/index.js
+    2. 仓库根目录起服务：pnpm exec vite --host   # 必须是 vite：本页 import 的是适配器的 TS 源码
+    3. 打开 http://localhost:<port>/packages/renderer/src/testing/mixer-probe.html
+    4. 点"渲染两组并比对"
+
+  本页 import 产品适配器（../audio-adapter.ts），不是内联副本——T21 的教训：
+  探针自建一份、产品另写一份 = 验过的行为不保证产品。
+  门禁（派发书 §13.4）：本文件不得出现 Web Audio 的参数自动化方法名；
+  探针只调 Mixer 与适配器的公开方法，不直接碰参数 API。
+
+  场景（§6）：3 秒离线渲染；A=440Hz 从 0 起，B=880Hz 从 1.5s 起；
+  1.5s–1.7s 两轨重叠 200ms，1.7s 处把 A 从列表里裁掉（走带淡出的停源路径）。
+
+  实验组**不传 stopFadeMs**（用 MixerLimits 默认值，默认 30）：这样默认值被改坏（M2）
+  会直接体现在实验组上，而不是被一个写死的 30 抹平。对照组显式传 0。
+
+  测点：只测 **1.7s 停源点**；**1.5s 入场点不测**（源起点增益为 0，不是切断，测不出爆音）。
+
+  判读（§6）：
+    maxJump      —— 整段一阶差分绝对值的最大值（只当体温计，不当判据）。
+    boundaryJump —— 停源点（1.7s）±2 帧（30fps）窗口内的一阶差分最大值；爆音只可能出在这里。
+    rmsAtOverlap —— 重叠区 RMS。
+    slopeRef     —— **理论斜率参照** Σ A_i·2π·f_i/fs，由振幅/频率/采样率算出，
+                    **不取自被测渲染**（取自渲染就是恒真式）。两轨并存 = 0.0864。
+
+  判据：
+    1′  boundaryJump ≤ slopeRef × 1.5
+    2   rmsAtOverlap ≥ 1.2 × 单轨 RMS —— 验的是"两轨都在放"（理论比值 ≈ √2），**不是**爆音判据
+    3   对照组 boundaryJump ≥ 2 × 实验组 boundaryJump
+    4   对照组 boundaryJump ≥ 1.5 × slopeRef —— 探针有效性：防对照组恰好切在过零点
+
+  反向自检（必须）：把 stopFadeMs=0 那组数据喂给判据 1′，**必须不通过**；
+  它要是也通过了，说明判据 1′ 还是恒真式，这个探针白测。
+-->
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>T22 · Mixer 探针</title>
+    <style>
+      body { font: 14px/1.6 system-ui, sans-serif; margin: 24px; max-width: 880px; }
+      button { padding: 8px 16px; font-size: 14px; cursor: pointer; }
+      #out { font-family: monospace; white-space: pre; margin-top: 12px; padding: 12px; background: #f6f6f6; }
+      #status { font-weight: 700; margin-left: 8px; }
+      #status.bad { color: #c00; }
+    </style>
+  </head>
+  <body>
+    <h1>T22 混音探针</h1>
+    <p>离线渲染 3 秒：A=440Hz（0 起）、B=880Hz（1.5s 起），重叠 200ms 后在 1.7s 裁掉 A。素材由本页生成，不依赖外部文件。</p>
+    <p><button id="run">渲染两组并比对</button><span id="status"></span></p>
+    <div id="out">未运行</div>
+
+    <script type="module">
+      import { createMixer } from "../../../engine/dist/index.js";
+      import { createAudioAdapter } from "../audio-adapter.ts";
+
+      const SR = 48000;
+      const SECONDS = 3;
+      const AMP = 0.5; // 两轨的 gain；slopeRef 从它算，所以它必须是 clip 真正用的那个值
+      const FREQ_A = 440;
+      const FREQ_B = 880;
+      const CUT_AT_SEC = 1.7;
+      const CUT_AT_MS = 1700;
+      const OVERLAP_FROM_SEC = 1.5;
+      const OVERLAP_TO_SEC = 1.7;
+      const SINGLE_FROM_SEC = 0.5;
+      const SINGLE_TO_SEC = 1.4;
+      const FPS = 30;
+      const FRAMES = 2;
+
+      /** 页内生成 16bit 单声道 WAV，避免依赖外部素材与跨域。 */
+      function makeWavBlob(freqHz, seconds) {
+        const n = Math.floor(SR * seconds);
+        const bytes = new Uint8Array(44 + n * 2);
+        const view = new DataView(bytes.buffer);
+        const writeStr = (offset, text) => {
+          for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
+        };
+        writeStr(0, "RIFF");
+        view.setUint32(4, 36 + n * 2, true);
+        writeStr(8, "WAVE");
+        writeStr(12, "fmt ");
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, SR, true);
+        view.setUint32(28, SR * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeStr(36, "data");
+        view.setUint32(40, n * 2, true);
+        for (let i = 0; i < n; i += 1) {
+          const sample = Math.sin((2 * Math.PI * freqHz * i) / SR);
+          view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
+        }
+        return new Blob([bytes], { type: "audio/wav" });
+      }
+
+      function maxJumpIn(data, fromIdx, toIdx) {
+        const start = Math.max(1, fromIdx);
+        const end = Math.min(data.length, toIdx);
+        let max = 0;
+        for (let i = start; i < end; i += 1) {
+          const jump = Math.abs(data[i] - data[i - 1]);
+          if (jump > max) max = jump;
+        }
+        return max;
+      }
+
+      function rmsIn(data, fromIdx, toIdx) {
+        const start = Math.max(0, fromIdx);
+        const end = Math.min(data.length, toIdx);
+        let sum = 0;
+        for (let i = start; i < end; i += 1) sum += data[i] * data[i];
+        return Math.sqrt(sum / Math.max(1, end - start));
+      }
+
+      /** stopFadeMs 传 null 表示"用 MixerLimits 默认值"（实验组），传数字则显式指定（对照组）。 */
+      async function renderOnce(stopFadeMs, urls) {
+        const ctx = new OfflineAudioContext(1, SR * SECONDS, SR);
+        const adapter = createAudioAdapter(() => ctx);
+        const limits = stopFadeMs === null ? { lookaheadMs: 2000 } : { lookaheadMs: 2000, stopFadeMs };
+        const mixer = createMixer(
+          { audioNowMs: adapter.audioNowMs, createGraph: adapter.createGraph },
+          limits,
+        );
+
+        const clipA = {
+          clipId: "A",
+          assetId: "tone440",
+          src: urls.a,
+          startMs: 0,
+          durationMs: 2400,
+          fadeInMs: 20,
+          fadeOutMs: 0,
+          gain: AMP,
+        };
+        const clipB = {
+          clipId: "B",
+          assetId: "tone880",
+          src: urls.b,
+          startMs: 1500,
+          durationMs: 1500,
+          fadeInMs: 20,
+          fadeOutMs: 100,
+          gain: AMP,
+        };
+
+        await mixer.load([clipA, clipB]);
+        // lookahead 2000ms：A 立刻起、B 在 1.5s 起，两轨在 1.5s–1.7s 重叠。
+        mixer.apply(0, [clipA, clipB], { playing: true });
+
+        // 渲染到 1.7s 挂起 → 把 A 从列表里裁掉（Mixer 走带淡出的停源路径）→ 继续渲染。
+        ctx.suspend(CUT_AT_SEC).then(() => {
+          mixer.apply(CUT_AT_MS, [clipB], { playing: true });
+          ctx.resume();
+        });
+
+        const rendered = await ctx.startRendering();
+        const data = rendered.getChannelData(0);
+        const half = Math.round((FRAMES / FPS) * SR);
+        const cut = Math.round(CUT_AT_SEC * SR);
+        return {
+          maxJump: maxJumpIn(data, 1, data.length),
+          boundaryJump: maxJumpIn(data, cut - half, cut + half),
+          rmsAtOverlap: rmsIn(data, Math.round(OVERLAP_FROM_SEC * SR), Math.round(OVERLAP_TO_SEC * SR)),
+          rmsSingle: rmsIn(data, Math.round(SINGLE_FROM_SEC * SR), Math.round(SINGLE_TO_SEC * SR)),
+          counters: mixer.counters(),
+        };
+      }
+
+      const fmt = (v) => v.toFixed(6);
+
+      async function run() {
+        const out = document.getElementById("out");
+        const status = document.getElementById("status");
+        status.className = "";
+        status.textContent = "";
+        out.textContent = "渲染中…";
+
+        const urls = {
+          a: URL.createObjectURL(makeWavBlob(FREQ_A, SECONDS)),
+          b: URL.createObjectURL(makeWavBlob(FREQ_B, SECONDS)),
+        };
+
+        let soft;
+        let hard;
+        try {
+          soft = await renderOnce(null, urls);
+          hard = await renderOnce(0, urls);
+        } catch (err) {
+          out.textContent = `渲染失败：${err && err.message ? err.message : String(err)}`;
+          status.className = "bad";
+          status.textContent = "失败：渲染抛错";
+          return;
+        } finally {
+          URL.revokeObjectURL(urls.a);
+          URL.revokeObjectURL(urls.b);
+        }
+
+        // 理论斜率参照：由振幅/频率/采样率算出，**不取自被测渲染**。两轨并存 = 0.0864。
+        const slopeRef = (AMP * 2 * Math.PI * FREQ_A) / SR + (AMP * 2 * Math.PI * FREQ_B) / SR;
+        const spikeSoft = soft.boundaryJump <= slopeRef * 1.5; // 判据 1′
+        const spikeHard = hard.boundaryJump <= slopeRef * 1.5; // 反向自检：必须为 false
+        const rmsRatio = soft.rmsAtOverlap / soft.rmsSingle;
+        const bothPlaying = rmsRatio >= 1.2; // 判据 2：验两轨都在放（≈ √2），不是爆音判据
+        const controlRatio = hard.boundaryJump / soft.boundaryJump; // 判据 3
+        const controlVsRef = hard.boundaryJump / slopeRef; // 判据 4
+        const controlValid = controlRatio >= 2 && controlVsRef >= 1.5;
+        const notTautology = !spikeHard;
+        const pass = spikeSoft && notTautology && bothPlaying && controlValid;
+
+        out.textContent = [
+          "实验组（MixerLimits 默认 stopFadeMs）",
+          `  maxJump      = ${fmt(soft.maxJump)}`,
+          `  boundaryJump = ${fmt(soft.boundaryJump)}`,
+          `  rmsAtOverlap = ${fmt(soft.rmsAtOverlap)}`,
+          `  rmsSingle    = ${fmt(soft.rmsSingle)}`,
+          `  counters     = ${JSON.stringify(soft.counters)}`,
+          "对照组 stopFadeMs=0",
+          `  maxJump      = ${fmt(hard.maxJump)}`,
+          `  boundaryJump = ${fmt(hard.boundaryJump)}`,
+          `  counters     = ${JSON.stringify(hard.counters)}`,
+          `参照  slopeRef = ${fmt(slopeRef)}（Σ A·2π·f/fs，两轨并存）`,
+          "判据",
+          `  1′ boundaryJump ≤ slopeRef × 1.5        → ${spikeSoft ? "通过" : "不通过"}`,
+          `  1′ 反向自检：对照组喂进 1′ 必须不通过   → ${notTautology ? "通过" : "不通过"}`,
+          `  2  rmsAtOverlap ≥ 1.2 × rmsSingle       → ${bothPlaying ? "通过" : "不通过"}（比值 ${rmsRatio.toFixed(3)}；验两轨都在放，不是爆音判据）`,
+          `  3  对照组 boundaryJump ≥ 2 × 实验组     → ${controlRatio >= 2 ? "通过" : "不通过"}（比值 ${controlRatio.toFixed(3)}）`,
+          `  4  对照组 boundaryJump ≥ 1.5 × slopeRef → ${controlVsRef >= 1.5 ? "通过" : "不通过"}（比值 ${controlVsRef.toFixed(3)}）`,
+          notTautology ? "" : "  判据 1′ 恒真：对照组都能过 1′，这个探针白测。",
+          controlValid ? "" : "  判据无效：对照组没有明显变大（或恰好切在过零点），说明探针没测到爆音。",
+        ]
+          .filter((line) => line !== "")
+          .join("\n");
+
+        status.className = pass ? "" : "bad";
+        status.textContent = pass ? "通过" : "失败";
+      }
+
+      document.getElementById("run").addEventListener("click", run);
+    </script>
+  </body>
+</html>
