@@ -6,7 +6,8 @@
  * 并在不该动的时候绝不动"（每次 seek 都会掉帧）。
  *
  * 本文件是纯逻辑：不引用任何浏览器对象，时间只经 `deps.now()` 取（与 T10/D5 同纪律）。
- * 真实的解码元素由宿主经 `deps.createVideo()` 注入，DOM 适配在 renderer 包（video-adapter）。
+ * 真实的解码元素由宿主经 `deps.createVideo(ctx)` 注入（CHG-037 D6：工厂带上下文），
+ * DOM 适配在 renderer 包（video-adapter）。
  * 门禁 B10 会 grep 本文件，确保这些敏感字面量一次都不出现（连注释都不许）。
  */
 
@@ -29,8 +30,19 @@ export interface VideoLike {
   on(event: "loadeddata" | "seeked" | "error", fn: () => void): () => void;
 }
 
+/**
+ * 池新建一个解码器时传给工厂的上下文（CHG-037 D6）。
+ * 池按 `(layerId, src)` 分配槽位，所以工厂拿得到的就是这个键——
+ * 它据此去接管画面里对应的那个元素，而不是闭眼 `new` 出一个游离节点。
+ */
+export interface VideoCreateContext {
+  readonly layerId: string;
+  readonly src: string;
+}
+
 export interface VideoPoolDeps {
-  createVideo(): VideoLike;
+  /** 建一个绑定到该 (layerId, src) 的视频表面；适配器按 ctx.layerId 接管已有元素。 */
+  createVideo(ctx: VideoCreateContext): VideoLike;
   /** 唯一时间源；池内部任何"现在"都走它。 */
   now(): number;
 }
@@ -175,7 +187,7 @@ export function createVideoPool(deps: VideoPoolDeps, overrides?: VideoPoolLimits
 
   /** 造一个绑定到 (layerId, src) 的槽位并挂事件。 */
   function makeSlot(layerId: string, src: string): Slot {
-    const video = deps.createVideo();
+    const video = deps.createVideo({ layerId, src });
     video.src = src;
     const slot: Slot = {
       layerId,

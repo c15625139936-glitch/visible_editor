@@ -7,8 +7,11 @@
  * 由同时依赖 engine 与 renderer 的宿主在装配处做鸭子类型对齐：
  *   createVideoPool({ createVideo: () => createDomVideo(), now })
  *
- * 适配器只做三件事：currentTime 秒↔毫秒、事件包成解绑函数、dispose 里
- * pause → removeAttribute("src") → load()。少了 load()，旧解码器在 Chrome 上不释放。
+ * 适配器只做四件事：接管已有元素（可选）、currentTime 秒↔毫秒、事件包成解绑函数、
+ * dispose 按归属分语义。**自建**元素才 pause → removeAttribute("src") → load()
+ * （少了 load()，旧解码器在 Chrome 上不释放）；**宿主传入**的元素只解绑事件，
+ * 绝不清空别人的 src（CHG-037 D4）。归属在构造时锁定，不靠调用方传 disposed 标志——
+ * 池只会调无参的 `dispose()`，把 owned 关进闭包才不会误清宿主元素。
  */
 
 /**
@@ -29,12 +32,23 @@ export interface VideoLikeAdapter {
   readonly element: HTMLVideoElement;
 }
 
-/** 建一个受池驱动的视频元素，返回结构等价的 `VideoLike`。 */
-export function createDomVideo(): VideoLikeAdapter {
-  const el = document.createElement("video");
-  el.muted = true;
-  el.playsInline = true;
-  el.preload = "auto";
+/**
+ * 建一个受池驱动的视频适配器，返回结构等价的 `VideoLike`。
+ *
+ * 传入 `existing`（画面里那个 renderer 渲染出的真实 `<video>`）时**不新建元素**，
+ * 直接接管它：这是 CHG-037 D1「画面里的元素与池 seek 的元素是同一个对象」的落点。
+ * 不传时才 `document.createElement` 并按池的需要设默认属性。
+ */
+export function createDomVideo(existing?: HTMLVideoElement): VideoLikeAdapter {
+  const owned = existing === undefined;
+  const el = existing ?? document.createElement("video");
+  if (owned) {
+    el.muted = true;
+    el.playsInline = true;
+    el.preload = "auto";
+  }
+  // 记录自己挂上去的监听，dispose 时统一解绑（宿主元素也要清干净我们加的东西）。
+  const bound: Array<() => void> = [];
 
   return {
     element: el,
@@ -71,13 +85,19 @@ export function createDomVideo(): VideoLikeAdapter {
       el.pause();
     },
     dispose(): void {
+      // 我们自己加的事件，无论归属都要解绑。
+      for (const off of bound.splice(0)) off();
+      // 归属语义分离（CHG-037 D4）：只有自建元素才拆除；宿主元素原样归还。
+      if (!owned) return;
       el.pause();
       el.removeAttribute("src");
       el.load(); // 关键：不 load() 就不释放解码器
     },
     on(event, fn): () => void {
       el.addEventListener(event, fn);
-      return () => el.removeEventListener(event, fn);
+      const off = (): void => el.removeEventListener(event, fn);
+      bound.push(off);
+      return off;
     },
   };
 }

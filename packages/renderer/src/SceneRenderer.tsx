@@ -42,6 +42,17 @@ export interface ElementSlotArgs {
   scale: number;
   /** 素材地址解析：由宿主注入，缺省为恒等函数（02 第 5.4 节纪律 3） */
   resolveAsset: (url: string) => string;
+  /**
+   * 画面元素 → 池的接驳（T21-fix / CHG-037 D1）：video renderer 把渲染树里那个真实
+   * `<video>` 节点交出去，宿主再 `createDomVideo(el)` 交给池——被 seek 的就是画面上这一个。
+   * 仅 video renderer 消费；其它 renderer 忽略。卸载时会以 null 回调。
+   */
+  attachVideoElement?: ((el: HTMLVideoElement | null) => void) | undefined;
+  /**
+   * video 的 preload，由宿主指定（CHG-037）；缺省 "auto"，因为池要立刻 seek 到位。
+   * 仅 video renderer 消费。
+   */
+  videoPreload?: "none" | "metadata" | "auto" | undefined;
 }
 
 export interface SceneRendererProps {
@@ -56,6 +67,14 @@ export interface SceneRendererProps {
   scale?: number | undefined;
   /** 素材解析注入；不传即恒等，renderer 自己不发请求、不拼 storage 地址 */
   resolveAsset?: ((url: string) => string) | undefined;
+  /**
+   * 把渲染树里每个 video 的真实 DOM 节点接驳给宿主（T21-fix / CHG-037 D1）。
+   * 宿主据此 `createDomVideo(el)` 交给池，使「画面里的元素」与「被池 seek 的元素」为同一对象。
+   * 不传即不接驳（编辑/静态预览等无需池驱动的场景）。
+   */
+  onVideoElement?: ((elementId: string, el: HTMLVideoElement | null) => void) | undefined;
+  /** video 的 preload，透传给 video renderer；缺省 "auto"（池要立刻 seek 到位） */
+  videoPreload?: "none" | "metadata" | "auto" | undefined;
 }
 
 /** 兜底占位的配色：不参与文档数据，纯展示常量 */
@@ -85,7 +104,7 @@ function UnknownElementFallback({ type }: { type: string }): ReactNode {
 
 /** 只读渲染一棵场景树。编辑器画布、播放页、导出宿主共用这一个组件 */
 export function SceneRenderer(props: SceneRendererProps): ReactNode {
-  const { scene, snapshot, canvas, scale, resolveAsset } = props;
+  const { scene, snapshot, canvas, scale, resolveAsset, onVideoElement, videoPreload } = props;
   const displayScale = scale ?? 1;
   const resolve = resolveAsset ?? identityAsset;
 
@@ -134,6 +153,11 @@ export function SceneRenderer(props: SceneRendererProps): ReactNode {
             props: overrides,
             scale: displayScale,
             resolveAsset: resolve,
+            // exactOptionalPropertyTypes：不用时整体省略，不塞 undefined。
+            ...(onVideoElement
+              ? { attachVideoElement: (el: HTMLVideoElement | null) => onVideoElement(element.id, el) }
+              : {}),
+            ...(videoPreload !== undefined ? { videoPreload } : {}),
           })
         ) : (
           <UnknownElementFallback type={element.type} />

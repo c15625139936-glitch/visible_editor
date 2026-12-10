@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import {
   createVideoPool,
   PoolDestroyedError,
+  type VideoCreateContext,
   type VideoLayer,
   type VideoLike,
 } from "./video-pool";
@@ -86,11 +87,13 @@ function harness(
   videoInit?: { initialPaused?: boolean },
 ) {
   const created: FakeVideo[] = [];
+  const ctxs: VideoCreateContext[] = [];
   let clock = 0;
   const initialPaused = videoInit?.initialPaused ?? true;
   const pool = createVideoPool(
     {
-      createVideo: () => {
+      createVideo: (ctx) => {
+        ctxs.push(ctx);
         const v = new FakeVideo(() => clock, initialPaused);
         created.push(v);
         return v;
@@ -102,7 +105,7 @@ function harness(
   const advance = (ms: number): void => {
     clock += ms;
   };
-  return { pool, created, advance };
+  return { pool, created, ctxs, advance };
 }
 
 function layer(over: Partial<VideoLayer> & { layerId: string; src: string }): VideoLayer {
@@ -323,5 +326,31 @@ describe("prefetch 与 error 兜底", () => {
     pool.apply(pool.plan(900, layers)); // target 900 > duration 500
     v.confirmSeek(0); // 即便 seek 完成，也越界
     expect(pool.frameFor("a")).toBeNull();
+  });
+});
+
+describe("B12 工厂上下文（CHG-037 D6）", () => {
+  it("新建槽位时 createVideo 收到的 ctx 恰为 { layerId, src }", () => {
+    const { pool, ctxs } = harness();
+    pool.apply(
+      pool.plan(0, [
+        layer({ layerId: "L1", src: "https://cdn.test/a.mp4", zIndex: 3 }),
+        layer({ layerId: "L2", src: "https://cdn.test/b.mp4", zIndex: 2 }),
+      ]),
+    );
+    // 每路新建都拿到与槽位分配键一致的上下文，不多不少两个字段。
+    expect(ctxs).toHaveLength(2);
+    expect(ctxs[0]).toEqual({ layerId: "L1", src: "https://cdn.test/a.mp4" });
+    expect(ctxs[1]).toEqual({ layerId: "L2", src: "https://cdn.test/b.mp4" });
+    // 键的精确性：不能混入其它字段，也不能把 zIndex 之类塞进去。
+    expect(Object.keys(ctxs[0] ?? {}).sort()).toEqual(["layerId", "src"]);
+  });
+
+  it("命中既有槽位不重复建工厂：同 (layerId, src) 二次 apply 不再调 createVideo", () => {
+    const { pool, ctxs } = harness();
+    const layers = [layer({ layerId: "L1", src: "s1" })];
+    pool.apply(pool.plan(0, layers));
+    pool.apply(pool.plan(16, layers)); // 同键，复用槽位
+    expect(ctxs).toHaveLength(1);
   });
 });

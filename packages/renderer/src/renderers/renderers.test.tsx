@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { createElement } from "@repo/element-spec";
 import type { Canvas, Element } from "@repo/schema";
 import type { ElementSlotArgs } from "../SceneRenderer";
@@ -34,6 +34,23 @@ function renderContent(
   };
   const node = render(args) as ReactNode;
   return renderToStaticMarkup(<>{node}</>);
+}
+
+/** 取渲染器产出的 vnode（不序列化），供断言 props / ref 等非 markup 层面的契约 */
+function renderVNode(
+  element: Element,
+  args: Partial<ElementSlotArgs> = {},
+): ReactElement<Record<string, unknown>> {
+  const render = getElementRenderer(element.type);
+  if (render === undefined) throw new Error(`渲染器未注册：${element.type}`);
+  return render({
+    element,
+    rect: toPixelRect(element.transform, canvas),
+    props: {},
+    scale: 1,
+    resolveAsset: (url) => url,
+    ...args,
+  }) as ReactElement<Record<string, unknown>>;
 }
 
 describe("元素渲染器输出", () => {
@@ -73,14 +90,14 @@ describe("元素渲染器输出", () => {
     expect(markup).not.toContain("position:absolute");
   });
 
-  it("video 输出 muted 与 poster，带 preload=metadata 与 playsinline", () => {
+  it("video 输出 muted 与 poster，preload 默认 auto、playsinline，且不出现循环属性", () => {
     const element = createElement(
       "video",
       {
         src: "https://cdn.test/clip.mp4",
         poster: "https://cdn.test/poster.jpg",
         muted: true,
-        loop: false,
+        loop: true, // 即便文档里开了循环，受控化后 renderer 也不输出该属性（循环归时间轴）
       },
       { id: "v1" },
     );
@@ -89,9 +106,35 @@ describe("元素渲染器输出", () => {
     expect(markup).toContain("muted");
     expect(markup).toContain("poster=\"https://cdn.test/poster.jpg\"");
     expect(markup).toContain("src=\"https://cdn.test/clip.mp4\"");
-    expect(markup).toContain('preload="metadata"');
+    expect(markup).toContain('preload="auto"');
     // React SSR 输出驼峰 playsInline=""，HTML 解析时浏览器会归一化为小写属性
     expect(markup).toMatch(/playsinline=""/i);
+    // F1 / CHG-037 D3：渲染树里不得出现循环属性
+    expect(markup).not.toMatch(/loop/i);
+  });
+
+  it("F2 受控契约：同一 t 两次渲染 vnode 一致，不写 currentTime，ref 接驳到注入的 attach", () => {
+    const element = createElement(
+      "video",
+      { src: "https://cdn.test/clip.mp4", muted: true, loop: false },
+      { id: "v2" },
+    );
+    const attach = (_el: HTMLVideoElement | null): void => undefined;
+    const args: Partial<ElementSlotArgs> = { attachVideoElement: attach, videoPreload: "auto" };
+
+    const first = renderVNode(element, args);
+    const second = renderVNode(element, args);
+
+    // 时间归池：renderer 从不写 currentTime（两次都不出现该 prop），
+    // 故池写在真实节点上的进度不会被重渲染覆盖 → 同一 t 两次渲染 currentTime 相同。
+    expect(first.props["currentTime"]).toBeUndefined();
+    expect(second.props["currentTime"]).toBeUndefined();
+    // 两次渲染产出的 props（除 React 内部 ref 外）逐字段相等：无任何随帧变化的时间字段。
+    const { ref: _r1, ...p1 } = first.props;
+    const { ref: _r2, ...p2 } = second.props;
+    expect(p1).toEqual(p2);
+    // ref 接驳渠道：画面元素通过注入的 attach 交出去（CHG-037 D1）
+    expect(first.props["ref"]).toBe(attach);
   });
 
   it("shape rect 的 border-radius 恰为 radius · rect.width", () => {
