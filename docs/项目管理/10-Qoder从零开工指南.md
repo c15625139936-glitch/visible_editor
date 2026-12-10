@@ -746,6 +746,13 @@ grep -c "CHG-0NN" docs/技术方案/03-架构变更记录.md
 
 **注意"会变的那一段"不等于"符号名"**：`grep -c "allowSelfBuild"` 在把默认值 `false` 改成 `true` 时数字不变（改前 5、改后 5），用它当判据会得出"破坏没发生"的错误结论。要用 `grep -c "allowSelfBuild ?? false"`（1→0）这种**包含被改取值**的表达式。同理：`maxDecoders ?? 4`、`seekToleranceMs ?? 66`。
 
+**第三条的两个具体坑（都踩过）：**
+
+- **管道吞退出码**：`grep xxx | head` 的退出码是 `head` 的（恒 0）。要判门禁，绝不接管道。
+- **未加引号的 glob 会中止整条命令**：zsh 下 `grep -rn "a|b" packages/ --include=*.ts` 会先当 glob 展开、`no matches found` 直接中止，输出为空。两件事叠在一起，"没执行"就伪装成了"成功且无命中"。凡带 `--include` 一律加引号。
+
+**五、门禁范围要写明排除清单
+
 ## 12 附录 A · 后续派活 prompt（可复制）
 
 **B2**
