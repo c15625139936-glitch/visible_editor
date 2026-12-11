@@ -39,13 +39,6 @@ const RAW: unknown = {
           timing: { start: 0, duration: SCENE_MS },
           transform: { x: 0.28, y: 0.46, width: 0.44, height: 0.32 },
         },
-        {
-          id: "probe-visible-3000",
-          type: "shape",
-          shape: "rect",
-          timing: { start: 0, duration: 3000 },
-          transform: { x: 0.86, y: 0.06, width: 0.08, height: 0.08 },
-        },
       ],
     },
     {
@@ -60,6 +53,13 @@ const RAW: unknown = {
           transform: { x: 0.15, y: 0.3, width: 0.7, height: 0.14 },
           text: "第二幕：正文",
           style: { fontSize: 36 },
+        },
+        {
+          id: "probe-visible-3000",
+          type: "shape",
+          shape: "rect",
+          timing: { start: 0, duration: 3000 },
+          transform: { x: 0.86, y: 0.06, width: 0.08, height: 0.08 },
         },
       ],
     },
