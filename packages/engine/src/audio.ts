@@ -159,6 +159,9 @@ function quiet(result: Promise<void> | void): void {
   if (result instanceof Promise) result.catch(() => undefined);
 }
 
+/** 读数锚点：上次 apply 时的时间轴位置与同刻声卡读数。null = 没有可信锚点。 */
+type ReadingAnchor = { readonly tMs: number; readonly audioMs: number } | null;
+
 export function createMixer(deps: MixerDeps, limits?: MixerLimits): Mixer {
   const lookaheadMs = limits?.lookaheadMs ?? DEFAULT_LOOKAHEAD_MS;
   const stopFadeMs = limits?.stopFadeMs ?? DEFAULT_STOP_FADE_MS;
@@ -168,6 +171,7 @@ export function createMixer(deps: MixerDeps, limits?: MixerLimits): Mixer {
   let graph: AudioGraphLike | null = null;
   let paused = false;
   let pendingLoads = 0;
+  let readingAnchor: ReadingAnchor = null;
   /** 停源淡出结束前不排新源（§5：淡出与淡入叠在同一条 dest 上会出凹陷）。 */
   let blockedUntilAudioMs = Number.NEGATIVE_INFINITY;
   const bufferIds = new Map<string, string>();
@@ -245,6 +249,7 @@ export function createMixer(deps: MixerDeps, limits?: MixerLimits): Mixer {
       assertAlive();
       // 每 apply 只读一次声卡（§12.2；B2 的 spy 计数锁这条）。
       const audioNowMs = deps.audioNowMs();
+      readingAnchor = { tMs, audioMs: audioNowMs };
       const g = ensureGraph();
       retire(audioNowMs);
 
@@ -338,6 +343,7 @@ export function createMixer(deps: MixerDeps, limits?: MixerLimits): Mixer {
       assertAlive();
       // tMs 不被读：清表之后由下一次 apply(tMs, …) 重建——混音器不自建时间账（§12.2）。
       void tMs;
+      readingAnchor = null;
       const nowAudioMs = deps.audioNowMs();
       stopAllActive(nowAudioMs);
     },
@@ -345,6 +351,7 @@ export function createMixer(deps: MixerDeps, limits?: MixerLimits): Mixer {
     pause(): void {
       assertAlive();
       const nowAudioMs = deps.audioNowMs();
+      readingAnchor = null;
       stopAllActive(nowAudioMs);
       paused = true;
       quiet(graph?.suspend());
@@ -354,6 +361,7 @@ export function createMixer(deps: MixerDeps, limits?: MixerLimits): Mixer {
       assertAlive();
       // 同 seek：tMs 由下一次 apply 给出，这里只负责把图拉回 running。
       void tMs;
+      readingAnchor = null;
       paused = false;
       quiet(ensureGraph().resume());
     },
@@ -384,12 +392,16 @@ export function createMixer(deps: MixerDeps, limits?: MixerLimits): Mixer {
       if (graph.state !== "running") return null;
       if (paused) return null;
       if (pendingLoads > 0 || bufferIds.size === 0) return null;
-      return { seconds: deps.audioNowMs() / 1000 };
+      const anchor = readingAnchor;
+      if (anchor === null) return null;
+      const elapsed = deps.audioNowMs() - anchor.audioMs;
+      return { seconds: (anchor.tMs + elapsed) / 1000 };
     },
 
     realign(): void {
       assertAlive();
       counters.resyncs += 1;
+      readingAnchor = null;
       stopAllActive(deps.audioNowMs());
       // 硬对齐后重建：上一轮淡出占住的 dest 不再推迟新排程（否则新锚点会被旧淡出拖偏）。
       blockedUntilAudioMs = Number.NEGATIVE_INFINITY;
