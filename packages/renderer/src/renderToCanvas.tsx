@@ -129,10 +129,14 @@ export interface OffscreenVideoCounters {
  * 三条纪律：
  * - **池由宿主注入**（`createPool`）：renderer 不在运行时依赖 engine，池的所有权
  *   归本次导出，结束（正常 / 中断 / 抛错）时由本文件 destroy。
- * - **层清单由宿主给**（`layersFor`）：T21 D1「池不认识 doc，从 doc 读字段的念头
- *   归调用方」；CHG-016「媒体时间属 engine 的 L2 求值，renderer 自己用
- *   `timing.start` 算违反 C3」。`layerStartMs` 必须是**全局**毫秒
- *   （场景起点 + `timing.start`），与 `plan(t)` 的 `t` 同一时间轴。
+ * - **层清单由宿主注入**（`layersFor`），但 renderer **不推媒体时间**：某一层的媒体时间
+ *   是池按 `t − layerStartMs` 算的（CHG-016 / C3 管的是"谁换算媒体时间"，这条不变）。
+ *   注入点留着只因为池不认识 doc（T21 D1），**不是**因为换算必须宿主自己写：
+ *   产品实现就在本包 `offscreen/layers.ts`（CHG-041）。
+ *   那份实现只做"已求值元素 → 层描述"的搬运——挑出可见的 video，把 `layerId` / `src` /
+ *   `zIndex` 与 `layerStartMs` 原样交出去；`layerStartMs` 是**全局**毫秒
+ *   （场景起点累加 + `timing.start`，与 `plan(t)` 的 `t` 同一时间轴），
+ *   不是时间换算，也不引入时钟。
  * - **`allowSelfBuild` 默认 true**：导出没有渲染树可接管，账本必然未命中
  *   （CHG-037 D7 的自建分支只在这里开）；预览路径不传这个选项。
  */
