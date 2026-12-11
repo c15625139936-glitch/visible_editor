@@ -16,7 +16,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { createClock, createMixer, locateFrame, resolveScene } from "@repo/engine";
 import type { AudioReading, Clock, Mixer } from "@repo/engine";
 import type { Doc } from "@repo/schema";
-import type { ExportProgress } from "@repo/renderer";
+import type { AudioAdapter, ExportProgress } from "@repo/renderer";
 import { createAudioAdapter, SceneRenderer, ExportCancelledError, exportVideo, planFrames } from "@repo/renderer";
 import type { DocResult } from "./doc-source.ts";
 
@@ -76,6 +76,8 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
   const totalMs = doc.scenes.reduce((sum, scene) => sum + scene.duration, 0);
   const maxMs = Math.max(totalMs - 1, 0);
 
+  const audioLineRef = useRef<HTMLDivElement | null>(null);
+  const adapterRef = useRef<AudioAdapter | null>(null);
   const clipsRef = useRef<ReturnType<typeof buildAudioClips> | null>(null);
   const clockRef = useRef<Clock | null>(null);
   const mixerRef = useRef<Mixer | null>(null);
@@ -107,9 +109,19 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
     clock.seek(startMs);
     clockRef.current = clock;
     mixerRef.current = mixer;
+    adapterRef.current = adapter;
     sourcesRef.current = sources;
   }
   const clock = clockRef.current;
+
+  const writeAudioLine = (): void => {
+    const line = audioLineRef.current;
+    if (line === null) return;
+    const ac = adapterRef.current?.counters();
+    const mc = mixerRef.current?.counters();
+    const reading = mixerRef.current?.audioReading() ?? null;
+    line.textContent = `audio=${JSON.stringify({ decoded: ac?.decoded ?? -1, missing: ac?.missingBuffers ?? -1, unknown: ac?.unknownDestinations ?? -1, creations: ac?.contextCreations ?? -1, scheduled: mc?.scheduled ?? -1, started: mc?.started ?? -1, stopped: mc?.stopped ?? -1, resyncs: mc?.resyncs ?? -1, failed: mc?.failedLoads ?? -1, reading: reading === null ? null : Math.round(reading.seconds * 1000) })}`;
+  };
 
   const [mode, setMode] = useState<Mode>("present");
   const [t, setT] = useState(startMs);
@@ -126,6 +138,7 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
     }
     clockRef.current?.setRate(value);
     setRate(value);
+    writeAudioLine();
   };
   const toggleFullscreen = (): void => { if (document.fullscreenElement !== null) { void document.exitFullscreen(); return; } void shellRef.current?.requestFullscreen(); };
   const abortRef = useRef<AbortController | null>(null);
@@ -133,7 +146,7 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
   useEffect(() => {
     const current = mixerRef.current;
     if (current === null) return;
-    void current.load(clipsRef.current ?? []);
+    void current.load(clipsRef.current ?? []).then(() => { writeAudioLine(); });
   }, []);
 
   useEffect(() => {
@@ -142,11 +155,13 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
     const tick = (): void => {
       const nowMs = clock.now();
       mixerRef.current?.apply(nowMs, clipsRef.current ?? [], { playing: clock.rate() === 1 });
+      writeAudioLine();
       if (nowMs >= totalMs) {
         setT(totalMs - 1);
         clock.pause();
         mixerRef.current?.pause();
         setPlaying(false);
+        writeAudioLine();
         return;
       }
       setT(nowMs);
@@ -183,17 +198,20 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
     clock.play();
     mixerRef.current?.resume(clock.now());
     setPlaying(true);
+    writeAudioLine();
   };
   const pause = (): void => {
     clock.pause();
     mixerRef.current?.pause();
     setT(clock.now());
     setPlaying(false);
+    writeAudioLine();
   };
   const seekTo = (ms: number): void => {
     clock.seek(ms);
     mixerRef.current?.seek(ms);
     setT(ms);
+    writeAudioLine();
   };
   const changeMode = (next: Mode): void => {
     if (next === mode) return;
@@ -203,6 +221,7 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
       setT(clock.now());
       setPlaying(false);
     }
+    writeAudioLine();
     setMode(next);
   };
   const stepScene = (delta: number): void => {
@@ -276,6 +295,7 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
       <div data-role="player-stats" style={BAR_STYLE}>
         {`mode=${mode} t=${t} scene=${frame.sceneIndex + 1}/${doc.scenes.length} localT=${frame.localT} visible=${visibleCount}/${snapshot.elements.length} playing=${playing ? 1 : 0}`}
       </div>
+      <div data-role="player-audio" ref={audioLineRef} style={BAR_STYLE}>audio=idle</div>
       <div data-role="player-export-progress" style={BAR_STYLE}>
         {progress === null ? `export=${exporting ? "starting" : "idle"}` : `export=${progress.phase} ${String(progress.framesEncoded)}/${String(progress.framesTotal)} ${String(progress.elapsedMs)}ms`}
       </div>
