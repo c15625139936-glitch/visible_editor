@@ -44,9 +44,11 @@ const DEFAULT_DRIFT_TOLERANCE_MS = 5;
 
 export function createClock(
   sources: ClockSources,
-  options?: { driftToleranceMs?: number },
+  options?: { driftToleranceMs?: number; onAudioAlign?: () => void },
 ): Clock {
   const driftToleranceMs = options?.driftToleranceMs ?? DEFAULT_DRIFT_TOLERANCE_MS;
+  // 硬对齐的一次性通知：调用方据此让音频排程重排（T33-b D2）。不传即 no-op。
+  const onAudioAlign = options?.onAudioAlign;
 
   // offset（tGlobal 冻结值，内部允许浮点）与 anchor（锚点处的 monotonic 读数）。
   // 构造期不调用任何源：初始即"停在 0"，符合 E1"未播放不调用源"。
@@ -111,6 +113,7 @@ export function createClock(
             anchor = monoNow;
             emitted = Math.round(audioMs);
             raw = audioMs;
+            onAudioAlign?.();
           }
         }
         // reading === null → 约定 2：不校锚，沿用上面已算好的单调 raw。
