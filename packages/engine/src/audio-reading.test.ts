@@ -57,6 +57,8 @@ describe("audioReading 的基准", () => {
     expect(mixer.audioReading()).toBeNull();
     audioNow = 5200;
     mixer.apply(4000, [clip], { playing: true });
+    expect(mixer.audioReading()?.seconds).toBeCloseTo(4, 3);
+    audioNow = 5400;
     expect(mixer.audioReading()?.seconds).toBeCloseTo(4.2, 3);
   });
 

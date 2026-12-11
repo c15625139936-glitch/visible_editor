@@ -490,16 +490,16 @@ describe("B11 audioReading 三态", () => {
     const h = harness();
     await h.mixer.load([clip()]);
     h.setAudioNow(100);
-    h.mixer.apply(0, [clip()], { playing: true });
-    expect(h.mixer.audioReading()).toEqual({ seconds: 0.1 });
+    h.mixer.apply(1000, [clip()], { playing: true });
+    expect(h.mixer.audioReading()).toEqual({ seconds: 1 });
   });
 
   it("暂停 → null（返回旧读数会让时钟持续校锚）", async () => {
     const h = harness();
     await h.mixer.load([clip()]);
     h.setAudioNow(100);
-    h.mixer.apply(0, [clip()], { playing: true });
-    expect(h.mixer.audioReading()).toEqual({ seconds: 0.1 }); // 暂停前时钟确实在读
+    h.mixer.apply(1000, [clip()], { playing: true });
+    expect(h.mixer.audioReading()).toEqual({ seconds: 1 }); // 暂停前时钟确实在读
     h.mixer.pause();
     expect(h.mixer.audioReading()).toBeNull();
   });
