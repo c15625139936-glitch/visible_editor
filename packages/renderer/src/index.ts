@@ -68,4 +68,11 @@ export type {
 } from "./export/exporter";
 export type { ExportProgress } from "./export/scheduler";
 export { makeLayersFor } from "./offscreen/layers";
+export { createAudioAdapter } from "./audio-adapter";
+export type {
+  AudioAdapter,
+  AudioAdapterCounters,
+  AudioAdapterOptions,
+} from "./audio-adapter";
+
 export type { LayersFor, LayersForOptions } from "./offscreen/layers";
