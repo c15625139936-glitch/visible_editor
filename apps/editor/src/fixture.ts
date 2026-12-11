@@ -11,6 +11,8 @@ import type { Doc } from "@repo/schema";
 
 /** 场景时长（毫秒）：两条场景首尾相接，封面与内容各 5 秒 */
 const SCENE_MS = 5000;
+/** 判据素材：10s，与作品等长；端口由 strictPort 固定，故绝对 URL 稳定。 */
+const AUDIO_SRC = "http://localhost:5174/demo-audio.wav";
 
 const RAW: unknown = {
   version: SCHEMA_VERSION,
@@ -22,6 +24,7 @@ const RAW: unknown = {
       id: "scene-1",
       name: "封面",
       duration: SCENE_MS,
+      audio: [{ id: "cue-1", src: AUDIO_SRC, start: 0, duration: 3000 }],
       elements: [
         {
           id: "t1",
@@ -45,6 +48,7 @@ const RAW: unknown = {
       id: "scene-2",
       name: "内容",
       duration: SCENE_MS,
+      audio: [{ id: "cue-2", src: AUDIO_SRC, start: 0, duration: 5000 }],
       elements: [
         {
           id: "t2",

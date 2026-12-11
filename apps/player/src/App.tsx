@@ -10,16 +10,23 @@
  */
 import { PlaybackControls } from "./PlaybackControls";
 import { clampSeekMs } from "./seek";
+import { buildAudioClips } from "./audio-clips";
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { createClock, locateFrame, resolveScene } from "@repo/engine";
-import type { Clock } from "@repo/engine";
+import { createClock, createMixer, locateFrame, resolveScene } from "@repo/engine";
+import type { AudioReading, Clock, Mixer } from "@repo/engine";
 import type { Doc } from "@repo/schema";
 import type { ExportProgress } from "@repo/renderer";
-import { SceneRenderer, ExportCancelledError, exportVideo, planFrames } from "@repo/renderer";
+import { createAudioAdapter, SceneRenderer, ExportCancelledError, exportVideo, planFrames } from "@repo/renderer";
 import type { DocResult } from "./doc-source.ts";
 
 type Mode = "present" | "film";
+
+/** sources.audio 要能在运行时摘掉（倍速期间断音频权威），所以这份类型不写 readonly。 */
+type MutableClockSources = {
+  monotonic: () => number;
+  audio: (() => AudioReading | null) | undefined;
+};
 
 const SHELL_STYLE: CSSProperties = {
   display: "flex",
@@ -69,11 +76,38 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
   const totalMs = doc.scenes.reduce((sum, scene) => sum + scene.duration, 0);
   const maxMs = Math.max(totalMs - 1, 0);
 
+  const clipsRef = useRef<ReturnType<typeof buildAudioClips> | null>(null);
   const clockRef = useRef<Clock | null>(null);
+  const mixerRef = useRef<Mixer | null>(null);
+  const sourcesRef = useRef<MutableClockSources | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
   if (clockRef.current === null) {
+    if (clipsRef.current === null) clipsRef.current = buildAudioClips(doc);
+    const adapter = createAudioAdapter(
+      () => {
+        const ctx = audioCtxRef.current ?? (audioCtxRef.current = new AudioContext());
+        return {
+          get currentTime() { return ctx.currentTime; },
+          get state() { return ctx.state; },
+          destination: ctx.destination,
+          createGain: () => ctx.createGain(),
+          createBufferSource: () => ctx.createBufferSource(),
+          decodeAudioData: (bytes) => ctx.decodeAudioData(bytes),
+        };
+      },
+      {
+        resume: () => audioCtxRef.current?.resume(),
+        suspend: () => audioCtxRef.current?.suspend(),
+      },
+    );
+    const mixer = createMixer({ audioNowMs: () => adapter.audioNowMs(), createGraph: () => adapter.createGraph() });
+    const sources: MutableClockSources = { monotonic, audio: () => mixer.audioReading() };
     // 全仓唯一一处单调时钟源：时钟与导出调度器共用同一个 now
-    clockRef.current = createClock({ monotonic });
-    clockRef.current.seek(startMs);
+    const clock = createClock({ monotonic, audio: () => sources.audio?.() ?? null }, { onAudioAlign: () => { mixer.realign(); } });
+    clock.seek(startMs);
+    clockRef.current = clock;
+    mixerRef.current = mixer;
+    sourcesRef.current = sources;
   }
   const clock = clockRef.current;
 
@@ -85,18 +119,33 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
   const [exportLine, setExportLine] = useState("");
   const [rate, setRate] = useState(1);
   const shellRef = useRef<HTMLDivElement | null>(null);
-  const changeRate = (value: number): void => { clockRef.current?.setRate(value); setRate(value); };
+  const changeRate = (value: number): void => {
+    // 倍速期间摘掉音频权威：setRate 后声卡与时间轴速率不再一致（T22 一期 rate 固定 1.0）
+    if (sourcesRef.current !== null) {
+      sourcesRef.current.audio = value === 1 ? () => mixerRef.current?.audioReading() ?? null : undefined;
+    }
+    clockRef.current?.setRate(value);
+    setRate(value);
+  };
   const toggleFullscreen = (): void => { if (document.fullscreenElement !== null) { void document.exitFullscreen(); return; } void shellRef.current?.requestFullscreen(); };
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const current = mixerRef.current;
+    if (current === null) return;
+    void current.load(clipsRef.current ?? []);
+  }, []);
 
   useEffect(() => {
     if (!playing) return;
     let raf = 0;
     const tick = (): void => {
       const nowMs = clock.now();
+      mixerRef.current?.apply(nowMs, clipsRef.current ?? [], { playing: clock.rate() === 1 });
       if (nowMs >= totalMs) {
         setT(totalMs - 1);
         clock.pause();
+        mixerRef.current?.pause();
         setPlaying(false);
         return;
       }
@@ -132,21 +181,25 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
 
   const play = (): void => {
     clock.play();
+    mixerRef.current?.resume(clock.now());
     setPlaying(true);
   };
   const pause = (): void => {
     clock.pause();
+    mixerRef.current?.pause();
     setT(clock.now());
     setPlaying(false);
   };
   const seekTo = (ms: number): void => {
     clock.seek(ms);
+    mixerRef.current?.seek(ms);
     setT(ms);
   };
   const changeMode = (next: Mode): void => {
     if (next === mode) return;
     if (playing) {
       clock.pause();
+      mixerRef.current?.pause();
       setT(clock.now());
       setPlaying(false);
     }
