@@ -807,6 +807,16 @@ T33 第 5 刀实测：`pnpm --filter @repo/player dev` 报 `Found another Vite d
 
 `23` 的 P6 原文写 `warns === 0`，而 `ExportCounters` 实际是 `{ selfBuilt, missed, backpressureWaits, encodeFailures, bitmapsClosed }`——**根本没有 `warns`**。照抄的后果是执行方要么自己发明一个字段，要么直接把这条跳过。已落地译法：`encodeFailures === 0 && missed === 0 && progress.reason === null`（只有终态 `done` 才 `reason === null`），打印时前两项相加记作 `warns` 并注明是翻译值，同时打 `framesDropped` 防"没丢帧"被漏判。规则：**派发书写判据前，凡出现具体字段名一律 §0 核对；对不上就当场给等价表达式并写进文档**，不许把"字面做不到"留给执行方临场发挥（与 §5-5 同源）。
 
+**二十三、截屏定位不要用屏幕坐标，改用「整窗截图 + 整行连续同色 run」**
+
+T33 P5 定位连崩三次：`screencapture -R0,0,640,360` 两次截到桌面壁纸——窗口没全屏时视口原点不在屏幕 `(0,0)`，而 `window.screenY` 只给窗口框架位置，`chrome` 高度在 50% 缩放下又和 `outerHeight-innerHeight` 对不上；改「找连续白色行段」被 DevTools 白色面板连成一个 `1568` 行的假带（真实舞台只有 720 行）；改红框后按「最小/最大外包围」取 bbox，被翻译扩展浮层与红色图标撑成 `2374×1791`。可用做法：给被测节点加 `4px outline`（**outline 画在 box 外侧，不占一个内部像素**）→ 整窗截图 → 只在图里找「**整行连续同色 run ≥ 目标宽 ×0.93**」的那一行当顶边，其 run 起点即左端 → 按 `左端+outline宽` 裁剪。散点同色一律忽略，因为散点凑不出 1200 长的整行。
+
+附带：DevTools 里粘贴的代码**不能以 `(() => {` 开头**——Chrome/Edge 的 self-XSS 防护会把该前缀剥掉，于是 `})()` 变成对非函数取值调用，报 `(intermediate value)(...) is not a function`。改用 `var st = …` 逐行赋值，或 `void ((()=>{…})())`。
+
+**二十四、全画布像素判据的上界由前景覆盖率决定，定阈值前先算上界**
+
+P5 原反证写 `over16 ≥ 10%`，实测两份 fixture 画面白底占 99%，前景（任一通道 `<245`）只占 `0.49%`–`0.84%`。全画布 `over16` 的分子最多就是前景像素数，所以 10% 在物理上到不了：跨场景（第一幕标题 vs 第二幕正文+探针）实测也只有 `1.09%`。规则：**定像素阈值前先量前景覆盖率**；阈值超过覆盖率就换成前景内的判据（前景交集、IoU、前景内 over16），或换一张前景足够多的素材，**不许为迁就阈值去改被测素材**（第十三条同源）。T33 最终形态：正证 `over16 ≤ 1%`（实测 `0.8152%`）+ 反证 `前景交集 inter = 0`（同幕 `2912`、跨幕 `0`）。
+
 **五、门禁范围要写明排除清单
 
 `turbo run test` 报的 `Tasks: N successful` 会随 `dependsOn` 变化（T33 加一条 `build` 依赖边，就从 16 变 19 = 10 build + 9 test），**它不能当回归基线**。基线只能是逐包用例数（`schema 6 / ui 11 / element-spec 30 / editor-ui 40 / editor 4 / engine 70 / renderer 109 / data 42 + 51 skipped`）。报"计数变了"必须说清是**用例变了**还是**依赖边变了**，否则等于没说。
