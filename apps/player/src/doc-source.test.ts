@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { locateFrame, resolveScene } from "@repo/engine";
 import { SCHEMA_VERSION } from "@repo/schema";
-import { parseDocFromSearch, readDocResult } from "./doc-source.ts";
+import { parseDocFromSearch, readDocResult, readStartMs } from "./doc-source.ts";
 
 function toParam(value: unknown): string {
   let binary = "";
@@ -118,5 +118,19 @@ describe("P2 场景边界 + L1 换算精度", () => {
     const doc = parseDocFromSearch(PARAM);
     expect(locateFrame(doc, 8000)).toBeNull();
     expect(locateFrame(doc, -1)).toBeNull();
+  });
+});
+
+describe("?t= 起始定位（判据输入，不是进度条）", () => {
+  it("给了整数毫秒就原样采用", () => {
+    expect(readStartMs("?t=1500")).toBe(1500);
+    expect(readStartMs("?doc=x&t=7999")).toBe(7999);
+  });
+
+  it("缺省、负数、非整数一律回 0，不抛错", () => {
+    expect(readStartMs("")).toBe(0);
+    expect(readStartMs("?t=-1")).toBe(0);
+    expect(readStartMs("?t=1500.5")).toBe(0);
+    expect(readStartMs("?t=abc")).toBe(0);
   });
 });

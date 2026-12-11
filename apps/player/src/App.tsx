@@ -42,9 +42,11 @@ const PRE_STYLE: CSSProperties = { whiteSpace: "pre-wrap" };
 
 interface AppProps {
   readonly docResult: DocResult;
+  /** `?t=` 起始毫秒，供判据精确定格；缺省 0 */
+  readonly startMs?: number | undefined;
 }
 
-export function App({ docResult }: AppProps): ReactNode {
+export function App({ docResult, startMs = 0 }: AppProps): ReactNode {
   if (!docResult.ok) {
     return (
       <div data-role="player-error" style={ERROR_STYLE}>
@@ -53,21 +55,22 @@ export function App({ docResult }: AppProps): ReactNode {
       </div>
     );
   }
-  return <Player doc={docResult.doc} />;
+  return <Player doc={docResult.doc} startMs={startMs} />;
 }
 
-function Player({ doc }: { readonly doc: Doc }): ReactNode {
+function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number }): ReactNode {
   const totalMs = doc.scenes.reduce((sum, scene) => sum + scene.duration, 0);
 
   const clockRef = useRef<Clock | null>(null);
   if (clockRef.current === null) {
     // 全仓唯一一处单调时钟源：只喂给时钟，不参与任何 t 的计算
     clockRef.current = createClock({ monotonic: () => performance.now() });
+    clockRef.current.seek(startMs);
   }
   const clock = clockRef.current;
 
   const [mode, setMode] = useState<Mode>("present");
-  const [t, setT] = useState(0);
+  const [t, setT] = useState(startMs);
   const [playing, setPlaying] = useState(false);
 
   useEffect(() => {

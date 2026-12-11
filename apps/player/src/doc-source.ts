@@ -52,6 +52,14 @@ export function parseDocFromSearch(search: string): Doc {
   }
 }
 
+/** `?t=` 起始毫秒：判据输入，不是进度条（T34 才做拖拽）。非法一律回 0，不抛错 */
+export function readStartMs(search: string): number {
+  const raw = new URLSearchParams(search).get("t");
+  if (raw === null || raw === "") return 0;
+  const value = Number(raw);
+  return Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
 export function readDocResult(search: string): DocResult {
   try {
     return { ok: true, doc: parseDocFromSearch(search) };
