@@ -787,6 +787,10 @@ T33 一轮里连错两次：P1 写 `t=7999 可见 / 8000 不可见`（`8000` 已
 
 `--force` 忽略缓存后，10 个包的 build 与 test 会同时在跑。T33 实测（M 系 / 16GB）：默认并发下 `@repo/renderer` 的 `renderToCanvas.test.ts` 两次都停在 `1/19` 中断、`@repo/editor-ui:build` 报 ELIFECYCLE，而同一份代码 `--concurrency=2` 连跑两次全绿、`renderer` 稳定 `109 passed`。判据：全量校验一律 `pnpm test --force --concurrency=2`（或在 `turbo.json` 里固定 `"concurrency": 2`）；**看到 `renderer` 掉到 91/109 或某个 build 报 ELIFECYCLE，先换低并发复跑，别去改用例**。
 
+**十八、对 `disabled` 控件的 `.click()` 是空操作；React 里连续同步点击必然点空**
+
+T33 第 4 刀 P3/P4 手测的三条假红（`t=0`、偏差 −2001.7ms、P4 回0=true）全出自这一条：脚本同步先点 `player-mode-film` 再点 `player-play`，而"播放"按钮挂的是 `disabled={mode !== "film"}`，React 在同一微任务里还没重渲染，元素仍是 `disabled`，`.click()` 被浏览器**直接忽略**——`clock.play()` 一次都没被调用。**产品没坏，是测量方法坏了**。改法：每次点击后等两帧（`requestAnimationFrame(() => requestAnimationFrame(res))`）再继续，并把 `disabled` 单独打出来自证。改后 `disabled=false`、`墙钟 2002.1ms / t=2036 / 偏差 33.9ms`、`冻结差 0`、`P4 t=2036 回0=false`，三条一次全过。规则：**"点了没反应"先查 `disabled` 与重渲染时机，不要先怀疑被测代码**——否则会白改一轮产品。同源一条：读数前先确认该状态的**真实期望值**（`scene-1` 只有 `t1`/`s1` 两个元素，`visible=2/2` 才正确，我按记忆报 3/3 又错一次），归入十六条。
+
 **五、门禁范围要写明排除清单
 
 `turbo run test` 报的 `Tasks: N successful` 会随 `dependsOn` 变化（T33 加一条 `build` 依赖边，就从 16 变 19 = 10 build + 9 test），**它不能当回归基线**。基线只能是逐包用例数（`schema 6 / ui 11 / element-spec 30 / editor-ui 40 / editor 4 / engine 70 / renderer 109 / data 42 + 51 skipped`）。报"计数变了"必须说清是**用例变了**还是**依赖边变了**，否则等于没说。
