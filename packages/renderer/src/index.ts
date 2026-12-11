@@ -58,3 +58,14 @@ export type {
   RenderToCanvasOptions,
   ResolveFrame,
 } from "./renderToCanvas";
+// T32 阶段 B：导出与层清单换算都必须从入口拿得到（§15.1 / §15.6）。只按源码路径
+// 可用等于没有——消费方（播放页、app）找不到就会在自家再写一遍，正是要防的东西。
+export { exportVideo, ExportCancelledError } from "./export/exporter";
+export type {
+  ExportCounters,
+  ExportResult,
+  ExportVideoOptions,
+} from "./export/exporter";
+export type { ExportProgress } from "./export/scheduler";
+export { makeLayersFor } from "./offscreen/layers";
+export type { LayersFor, LayersForOptions } from "./offscreen/layers";

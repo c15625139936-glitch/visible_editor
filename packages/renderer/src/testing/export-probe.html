@@ -1,0 +1,602 @@
+<!doctype html>
+<!--
+  T32 阶段 B · 导出合成探针（提交内交付物，§15.5 C2）。
+
+  本页验的是"导出这条链路在真浏览器里到底成不成"：四个源码文件（exporter /
+  scheduler + 两个用例）是产物，但它们的判据（容器时长、逐帧确定性、位图恰好
+  close 一次、编辑树与离屏树同构）只有真 WebCodecs + 真解码器 + 真封装器能给。
+
+  本页 import 产品源码，不内联副本 —— T21 的教训：探针自建一份 = 验过的行为不保证
+  产品。`exportVideo` 特意从 ../index.ts 取（§15.6）：入口没导出就直接跑不起来，
+  比读代码确认可靠。层清单换算取 ../offscreen/layers.ts（§15.1 / CHG-041），
+  探针里不再允许出现第二份换算。
+
+  跑法：
+    1. pnpm build
+    2. 仓库根目录：pnpm exec vite --port 5199 --strictPort --host 127.0.0.1
+    3. 打开 http://127.0.0.1:5199/packages/renderer/src/testing/export-probe.html
+    4. 三组分开跑（第 1 组最慢）
+  素材：tmp/t32-stage-a/clip.webm（ffmpeg testsrc2，320x180@30fps，10s，VP8，自带帧号）。
+-->
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>T32 阶段 B · 导出合成探针</title>
+    <style>
+      body { font: 14px/1.6 system-ui, sans-serif; margin: 24px; max-width: 980px; }
+      button { padding: 8px 16px; font-size: 14px; cursor: pointer; margin-right: 8px; }
+      #out { font-family: monospace; white-space: pre-wrap; margin-top: 12px; padding: 12px; background: #f6f6f6; }
+      #status { font-weight: 700; margin-left: 8px; }
+      #status.bad { color: #c00; }
+    </style>
+  </head>
+  <body>
+    <h1>T32 阶段 B · 导出合成探针</h1>
+    <p>
+      走产品入口 <code>exportVideo</code>（WebCodecs vp8 + webm-muxer），读 §11 五条与 B7 结构段。
+      素材 <code>tmp/t32-stage-a/clip.webm</code>。
+    </p>
+    <p>
+      <button id="run1">第 1 组：规模 10s@30fps / 1280×720 / 2 层 + 视频层 + 容器时长</button>
+      <button id="run2">第 2 组：B6 确定性 + 两个对照组</button>
+      <button id="run3">第 3 组：B7 结构段 + 错帧对照组</button>
+      <span id="status"></span>
+    </p>
+    <div id="out">未运行</div>
+
+    <script type="module">
+      import { createVideoPool, locateFrame, resolveScene } from "@repo/engine";
+      import { createElement } from "@repo/element-spec";
+      import { SCHEMA_VERSION } from "@repo/schema";
+      import { createElement as reactCreateElement } from "react";
+      import { createRoot } from "react-dom/client";
+      import { renderToCanvas, setPaintFrameForTests } from "../renderToCanvas.tsx";
+      import { SceneRenderer } from "../SceneRenderer.tsx";
+      import { createVideoAdapterHost, isPooledVideoSurface } from "../video-adapter.ts";
+      import { planFrames, totalDuration } from "../frames.ts";
+      // 从包入口取，不是从 ../export/exporter.ts 取：§15.6 要求 exportVideo 对外可见，
+      // 让"入口里没有"这件事在浏览器控制台上直接炸，而不是等 T33 接线时才发现。
+      import { exportVideo } from "../index.ts";
+      import { makeLayersFor } from "../offscreen/layers.ts";
+
+      const CLIP = new URL("/tmp/t32-stage-a/clip.webm", location.href).href;
+      const DOC_CANVAS = { width: 640, height: 360 };
+      const SEEK_TOLERANCE_MS = 0.001;
+      const B7_T = 1500;
+
+      const out = document.getElementById("out");
+      const statusEl = document.getElementById("status");
+      let lines = [];
+      function log(line) {
+        lines.push(line);
+        out.textContent = lines.join("\n");
+      }
+      function begin(title) {
+        lines = [];
+        statusEl.textContent = "运行中";
+        statusEl.className = "";
+        log(`环境：${navigator.userAgent}`);
+        log(title);
+        log("");
+      }
+      function finish(verdicts) {
+        log("");
+        log("—— 判据 ——");
+        let allPass = true;
+        for (const [label, pass] of verdicts) {
+          log(`${label}：${pass ? "通过" : "不通过"}`);
+          if (!pass) allPass = false;
+        }
+        log("");
+        log(`status: ${allPass ? "PASS" : "FAIL"}`);
+        statusEl.textContent = allPass ? "通过" : "不通过";
+        statusEl.className = allPass ? "" : "bad";
+      }
+
+      function makeDoc(sceneDuration, elements) {
+        return {
+          version: SCHEMA_VERSION,
+          id: "t32-stage-b",
+          title: "T32 阶段 B 探针",
+          canvas: { width: DOC_CANVAS.width, height: DOC_CANVAS.height, background: "#FFFFFF", fps: 30 },
+          scenes: [
+            {
+              id: "s1",
+              name: "场景 s1",
+              duration: sceneDuration,
+              background: "#FFFFFF",
+              elements,
+              audio: [],
+              animations: [],
+            },
+          ],
+        };
+      }
+
+      function videoElement(id, zIndex, timing, transform) {
+        return createElement("video", { src: CLIP, transform, timing, zIndex }, { id });
+      }
+
+      function makeResolveFrame(doc) {
+        return (t) => {
+          const frame = locateFrame(doc, t);
+          if (frame === null) return null;
+          const scene = doc.scenes[frame.sceneIndex];
+          if (scene === undefined) return null;
+          return { scene, snapshot: resolveScene(scene, frame.localT) };
+        };
+      }
+
+      // doc → 层清单换算走产品实现（../offscreen/layers.ts），本页不重写一份：
+      // 预览与导出必须共用同一个换算（CHG-041），否则两边各对一次就等于没验。
+
+      async function waitDrawable(pool, layerId, timeoutMs) {
+        const deadline = performance.now() + timeoutMs;
+        for (;;) {
+          const surface = pool.frameFor(layerId);
+          if (isPooledVideoSurface(surface)) return surface;
+          if (performance.now() >= deadline) return null;
+          await new Promise((resolve) => setTimeout(resolve, 4));
+        }
+      }
+
+      /** 整帧 FNV-1a 哈希（B6 逐帧哈希） */
+      function makeHasher(width, height) {
+        const surface = document.createElement("canvas");
+        surface.width = width;
+        surface.height = height;
+        const ctx = surface.getContext("2d", { willReadFrequently: true });
+        return (bitmap) => {
+          ctx.clearRect(0, 0, width, height);
+          ctx.drawImage(bitmap, 0, 0, width, height);
+          const data = ctx.getImageData(0, 0, width, height).data;
+          let hash = 0x811c9dc5;
+          for (let i = 0; i < data.length; i += 1) {
+            hash ^= data[i];
+            hash = Math.imul(hash, 0x01000193) >>> 0;
+          }
+          return hash >>> 0;
+        };
+      }
+
+      /** 容器实际时长：用 <video> 读，不是读我们自己写进去的时间轴 */
+      async function measureContainerDuration(blob) {
+        const url = URL.createObjectURL(blob);
+        const node = document.createElement("video");
+        node.muted = true;
+        node.preload = "metadata";
+        try {
+          await new Promise((resolve, reject) => {
+            node.onloadedmetadata = resolve;
+            node.onerror = () => reject(new Error("容器读不出来"));
+            node.src = url;
+          });
+          return node.duration * 1000;
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+
+      const BOX_A = { x: 0.02, y: 0.1, width: 0.46, height: 0.28125, rotation: 0 };
+      const BOX_B = { x: 0.52, y: 0.1, width: 0.46, height: 0.28125, rotation: 0 };
+      const BOX_ONE = { x: 0.1, y: 0.1, width: 0.5, height: 0.28125, rotation: 0 };
+
+      const doc3 = () =>
+        makeDoc(3000, [videoElement("vid-1", 0, { start: 0, duration: 3000 }, BOX_ONE)]);
+      const doc10 = () =>
+        makeDoc(10000, [
+          videoElement("vid-a", 1, { start: 0, duration: 10000 }, BOX_A),
+          videoElement("vid-b", 2, { start: 0, duration: 10000 }, BOX_B),
+        ]);
+
+      /**
+       * 走产品入口 exportVideo（真 WebCodecs + webm-muxer）。
+       * 三个可注入点里只换 createVideoFrame（为了逐帧哈希），编码器与封装器用默认实现。
+       */
+      async function runExportVideo(doc, options = {}) {
+        const {
+          width = DOC_CANVAS.width,
+          height = DOC_CANVAS.height,
+          fps = 30,
+          bitrate = 8_000_000,
+          hashFrames = false,
+          captureT = null,
+          mediaOffsetMs = 0,
+        } = options;
+
+        const warns = [];
+        const originalWarn = console.warn;
+        console.warn = (...args) => {
+          warns.push(args.join(" "));
+          originalWarn.apply(console, args);
+        };
+
+        const hashes = [];
+        const mediaTimes = [];
+        let poolCounters = null;
+        let planT = null;
+        const started = performance.now();
+
+        try {
+          const result = await exportVideo(doc, {
+            fps,
+            width,
+            height,
+            bitrate,
+            resolveFrame: makeResolveFrame(doc),
+            video: {
+              createPool: (deps, limits) => {
+                const pool = createVideoPool(deps, limits);
+                return {
+                  plan: (t, layers, opts) => {
+                    planT = t;
+                    return pool.plan(t, layers, opts);
+                  },
+                  apply: (plan) => pool.apply(plan),
+                  frameFor: (layerId) => {
+                    const surface = pool.frameFor(layerId);
+                    if (isPooledVideoSurface(surface) && captureT !== null && planT === captureT) {
+                      mediaTimes.push({ layerId, currentTimeMs: surface.element.currentTime * 1000 });
+                    }
+                    return surface;
+                  },
+                  counters: () => pool.counters(),
+                  destroy: () => pool.destroy(),
+                };
+              },
+              now: () => performance.now(),
+              layersFor: makeLayersFor(doc, { mediaOffsetMs }),
+              allowSelfBuild: true,
+              limits: { seekToleranceMs: SEEK_TOLERANCE_MS },
+              onCounters: (value) => {
+                poolCounters = value;
+              },
+            },
+            scheduler: {
+              now: () => performance.now(),
+              onProgress: () => undefined,
+              shouldCancel: () => false,
+            },
+            ...(hashFrames
+              ? {
+                  createVideoFrame: (source, init) => {
+                    hashes.push(makeHasher(width, height)(source));
+                    return new VideoFrame(source, { timestamp: init.timestamp, duration: init.duration });
+                  },
+                }
+              : {}),
+          });
+          return {
+            result,
+            hashes,
+            mediaTimes,
+            poolCounters,
+            warns,
+            elapsedMs: performance.now() - started,
+          };
+        } finally {
+          console.warn = originalWarn;
+        }
+      }
+
+      /** 第 1 组：§11.5 规模 + §11.4 视频层 + §11.3 容器时长 */
+      async function group1() {
+        begin("—— 第 1 组：10s@30fps / 1280×720 / 2 个视频层，走 exportVideo ——");
+        const doc = doc10();
+        const run = await runExportVideo(doc, { width: 1280, height: 720 });
+        const result = run.result;
+        const durationMs = totalDuration(doc);
+
+        log(`用时 ${run.elapsedMs.toFixed(0)}ms`);
+        log(
+          `导出结果：blob=${result.blob.size} 字节 mime=${result.mimeType} encoder=${result.encoder} ` +
+            `framesTotal=${result.framesTotal} framesEncoded=${result.framesEncoded} ` +
+            `phase=${result.progress.phase} dropped=${result.progress.framesDropped}`,
+        );
+        log(
+          `计数：selfBuilt=${result.counters.selfBuilt} missed=${result.counters.missed} ` +
+            `bitmapsClosed=${result.counters.bitmapsClosed} backpressureWaits=${result.counters.backpressureWaits} ` +
+            `encodeFailures=${result.counters.encodeFailures} warns=${run.warns.length}`,
+        );
+        if (run.poolCounters !== null) {
+          log(
+            `池：seeks=${run.poolCounters.pool.seeks} droppedFrames=${run.poolCounters.pool.droppedFrames} ` +
+              `created=${run.poolCounters.pool.created} decoders=${run.poolCounters.pool.decoders}`,
+          );
+        }
+        for (const warn of run.warns.slice(0, 8)) log(`  warn：${warn}`);
+
+        const containerMs = await measureContainerDuration(result.blob);
+        log(
+          `容器时长（<video> 读数）=${containerMs.toFixed(2)}ms；totalDuration=${durationMs}ms；` +
+            `差 ${(containerMs - durationMs).toFixed(2)}ms（§15.3 口径：≤ 1ms，不再用"1 帧"）`,
+        );
+        // 库里那一笔单独读一下，确认不是"回写进了 blob 但 <video> 不认"：
+        // exporter 的 durationMs 是意图，SegmentInfo/Duration 是事实，两个都得落在一起
+        log(
+          `帧时长铺满检查：result.durationMs=${result.durationMs}（时间轴），` +
+            `planFrames 末帧=${planFrames({ duration: durationMs, fps: 30 }).at(-1)}（容器原值）`,
+        );
+
+        const expectedFrames = planFrames({ duration: durationMs, fps: 30 }).length;
+        finish([
+          ["§11.5 规模：10s@30fps / 1280×720 / 2 层 导出成功", result.blob.size > 0 && result.progress.phase === "done"],
+          [`帧数 === planFrames().length（${expectedFrames}）`, result.framesTotal === expectedFrames && result.framesEncoded === expectedFrames],
+          ["§11.4 selfBuilt === 2 且 missed === 0", result.counters.selfBuilt === 2 && result.counters.missed === 0],
+          ["§15.3 |容器时长 − totalDuration| ≤ 1ms", Math.abs(containerMs - durationMs) <= 1],
+          ["B11 bitmapsClosed === 帧数", result.counters.bitmapsClosed === expectedFrames],
+          ["warns === 0", run.warns.length === 0],
+        ]);
+      }
+
+      /** 第 2 组：B6 确定性 + 对照组 */
+      async function group2() {
+        begin("—— 第 2 组：B6（3s@30fps / 640×360 / 1 层，两次导出逐帧哈希）——");
+        const doc = doc3();
+        const first = await runExportVideo(doc, { hashFrames: true });
+        const second = await runExportVideo(doc, { hashFrames: true });
+        const shifted = await runExportVideo(doc, { hashFrames: true, mediaOffsetMs: 33 });
+        const otherFps = await runExportVideo(doc, { hashFrames: true, fps: 25 });
+
+        const same = first.hashes.length === second.hashes.length &&
+          first.hashes.every((hash, index) => hash === second.hashes[index]);
+        let firstDiff = -1;
+        for (let i = 0; i < Math.min(first.hashes.length, shifted.hashes.length); i += 1) {
+          if (first.hashes[i] !== shifted.hashes[i]) {
+            firstDiff = i;
+            break;
+          }
+        }
+        let fpsDiff = -1;
+        for (let i = 0; i < Math.min(first.hashes.length, otherFps.hashes.length); i += 1) {
+          if (first.hashes[i] !== otherFps.hashes[i]) {
+            fpsDiff = i;
+            break;
+          }
+        }
+
+        log(`第一次：${first.hashes.length} 帧，blob=${first.result.blob.size} 字节，用时 ${first.elapsedMs.toFixed(0)}ms`);
+        log(`第二次：${second.hashes.length} 帧，blob=${second.result.blob.size} 字节，用时 ${second.elapsedMs.toFixed(0)}ms`);
+        log(`B6 两次逐帧哈希全等：${same}`);
+        log(`前 5 个哈希：${first.hashes.slice(0, 5).join(", ")}`);
+        log(
+          `对照组 A（seek 目标错开一帧，帧数相同）：${shifted.hashes.length} 帧，` +
+            `首个不同帧 index=${firstDiff}`,
+        );
+        log(
+          `对照组 B（fps 30 → 25）：${otherFps.hashes.length} 帧，首个不同帧 index=${fpsDiff}`,
+        );
+
+        finish([
+          ["B6 两次导出逐帧哈希相等", same],
+          ["对照组 A：seek 错开一帧 → 哈希不等", firstDiff >= 0],
+          ["对照组 B：改 fps → 哈希不等", fpsDiff >= 0],
+        ]);
+      }
+
+      function serializeChildren(root) {
+        const serializer = new XMLSerializer();
+        const parts = [];
+        for (const node of root.childNodes) parts.push(serializer.serializeToString(node));
+        return parts.join("");
+      }
+
+      /** 预览树：真 DOM + onVideoElement 登记 + 池 seek（allowSelfBuild 默认 false） */
+      async function renderPreviewAt(doc, t) {
+        const adapterHost = createVideoAdapterHost();
+        const pool = createVideoPool(
+          { createVideo: adapterHost.createVideo, now: () => performance.now() },
+          { seekToleranceMs: SEEK_TOLERANCE_MS },
+        );
+        const frame = locateFrame(doc, t);
+        const scene = doc.scenes[frame.sceneIndex];
+        const snapshot = resolveScene(scene, frame.localT);
+
+        const host = document.createElement("div");
+        host.style.cssText =
+          `position:fixed;left:-100000px;top:0;width:${DOC_CANVAS.width}px;height:${DOC_CANVAS.height}px;overflow:hidden;`;
+        document.body.appendChild(host);
+        const root = createRoot(host);
+        root.render(
+          reactCreateElement(SceneRenderer, {
+            scene,
+            snapshot,
+            canvas: doc.canvas,
+            onVideoElement: (elementId, el) => adapterHost.register(elementId, el),
+          }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 120));
+
+        const markup = serializeChildren(host);
+        const layers = makeLayersFor(doc)(t, { scene, snapshot });
+        const layerId = layers[0].layerId;
+        pool.apply(pool.plan(t, layers, { playing: false }));
+        const surface = await waitDrawable(pool, layerId, 8000);
+        const mediaTimeMs = surface === null ? null : surface.element.currentTime * 1000;
+        // muted 是 DOM property：活 DOM 上它是真值，但序列化再解析就丢了（attribute 不存在）。
+        // 所以预览侧必须在卸载前从**活节点**取值，否则比的是"序列化丢信息"而不是结构差异。
+        const treeVideo = host.querySelector("video");
+        const liveVideoProps =
+          treeVideo === null
+            ? null
+            : { muted: treeVideo.muted, sameAsPooled: surface !== null && surface.element === treeVideo };
+
+        root.unmount();
+        host.remove();
+        pool.destroy();
+        return { markup, mediaTimeMs, layerId, liveVideoProps };
+      }
+
+      /** 离屏树：renderToCanvas 的 paintFrame 入参（只取标记，不真光栅化） */
+      async function captureOffscreenMarkups(doc) {
+        const markups = [];
+        setPaintFrameForTests(async (input) => {
+          markups.push(input.markup);
+          return { width: input.width, height: input.height, close: () => undefined };
+        });
+        try {
+          await renderToCanvas(
+            doc,
+            {
+              width: DOC_CANVAS.width,
+              height: DOC_CANVAS.height,
+              dpr: 1,
+              fps: 30,
+              resolveFrame: makeResolveFrame(doc),
+            },
+            async () => undefined,
+          );
+        } finally {
+          setPaintFrameForTests(null);
+        }
+        return markups;
+      }
+
+      /** 第 3 组：B7 结构段 */
+      async function group3() {
+        begin("—— 第 3 组：B7 结构段（同一 t，预览树快照 vs 离屏树快照）——");
+        const doc = doc3();
+        const frames = planFrames({ duration: totalDuration(doc), fps: 30 });
+        const index = frames.indexOf(B7_T);
+        log(`t=${B7_T}ms 在 planFrames 里的下标=${index}；序列前 3 个=${frames.slice(0, 3).join(", ")}`);
+
+        const preview = await renderPreviewAt(doc, B7_T);
+        const markups = await captureOffscreenMarkups(doc);
+        const offscreen = markups[index];
+        const offscreenNext = markups[index + 1];
+
+        // §15.2 / CHG-041 固定的归一化口径（写死在这里，不留"这次跑通了"的口头约定）：
+        //   比较单位 = 标签 + 排序后的属性（style 取 cssText）+ 文本，逐层带路径。
+        //   只忽略以下三项，每条都有成因：
+        //     - preload：导出树有意设 preload="none"（占位不抢解码器），编辑预览是 auto
+        //     - xmlns  ：XMLSerializer 给活 DOM 的 HTML 元素补的命名空间声明，SSR 不写
+        //     - muted  ：React SSR 写 attribute、客户端渲染只设 property，两边比 attribute 永不相等，
+        //                故改成比 **property**（预览侧从卸载前的活节点取，见 renderPreviewAt）
+        //   不能直接比字符串：预览树是活 DOM 序列化出来的，style 值已被 CSSOM 规范化
+        //   （#FFFFFF → rgb(255, 255, 255)），离屏树是 renderToStaticMarkup 的原始串。
+        // 归一化得够狠什么都能过，所以这条判据必须和下面的错帧对照组**同时**成立才有意义：
+        //   要新增忽略项，先确认加了之后对照组仍然不等；相等就说明口径把真差异也抹了。
+        const canonicalRows = (markup, liveVideoProps) => {
+          const holder = document.createElement("div");
+          holder.innerHTML = markup;
+          const rows = [];
+          const walk = (node, path) => {
+            if (node.nodeType === 3) {
+              const text = node.nodeValue.trim();
+              if (text !== "") rows.push(`${path}#text=${text}`);
+              return;
+            }
+            if (node.nodeType !== 1) return;
+            const tag = node.nodeName.toLowerCase();
+            const attrs = [...node.attributes]
+              .filter(
+                (attr) =>
+                  attr.name !== "preload" && attr.name !== "xmlns" && attr.name !== "muted",
+              )
+              .map((attr) => `${attr.name}=${attr.name === "style" ? node.style.cssText : attr.value}`)
+              .sort();
+            // muted 是 DOM **property**，不是 attribute：React 的 SSR 把它写成 attribute，
+            // 客户端渲染只设 property、不落 attribute。两边比 attribute 必然差，比 property 才是同口径。
+            if (tag === "video") {
+              const muted =
+                liveVideoProps !== null && liveVideoProps !== undefined
+                  ? liveVideoProps.muted
+                  : node.muted;
+              attrs.push(`mutedProperty=${String(muted)}`);
+            }
+            rows.push(`${path}/${tag} ${attrs.join(" ")}`);
+            [...node.childNodes].forEach((child, childIndex) => walk(child, `${path}/${tag}[${childIndex}]`));
+          };
+          [...holder.childNodes].forEach((child, childIndex) => walk(child, `[${childIndex}]`));
+          return rows;
+        };
+
+        const previewRows = canonicalRows(preview.markup, preview.liveVideoProps);
+        const offscreenRows = canonicalRows(offscreen);
+        const nextRows = canonicalRows(offscreenNext);
+        const same =
+          previewRows.length === offscreenRows.length &&
+          previewRows.every((row, rowIndex) => row === offscreenRows[rowIndex]);
+        const controlDiffers = !(
+          previewRows.length === nextRows.length &&
+          previewRows.every((row, rowIndex) => row === nextRows[rowIndex])
+        );
+
+        const preloadOf = (markup) => (markup.match(/\spreload="[^"]*"/g) ?? []).join(", ") || "无";
+        const videoInfo = (markup) => {
+          const holder = document.createElement("div");
+          holder.innerHTML = markup;
+          const node = holder.querySelector("video");
+          if (node === null) return "无 <video>";
+          return `attribute muted=${String(node.hasAttribute("muted"))}，property node.muted=${String(node.muted)}`;
+        };
+        log(`预览树标记长度=${preview.markup.length}；离屏树标记长度=${offscreen.length}`);
+        log(`预览树 preload：${preloadOf(preview.markup)}；离屏树 preload：${preloadOf(offscreen)}`);
+        log(`预览树 <video>（序列化后重解析）：${videoInfo(preview.markup)}`);
+        log(
+          `预览树 <video>（活 DOM）：` +
+            (preview.liveVideoProps === null
+              ? "无 <video>"
+              : `muted=${String(preview.liveVideoProps.muted)}，与池 surface 同一节点=${String(preview.liveVideoProps.sameAsPooled)}`),
+        );
+        log(`离屏树 <video>：${videoInfo(offscreen)}`);
+        log(`结构行数：预览=${previewRows.length} 离屏=${offscreenRows.length} 离屏下一帧=${nextRows.length}`);
+        log(
+          `data-local-t：预览=${/data-local-t="[^"]*"/.exec(preview.markup)?.[0] ?? "无"} ` +
+            `离屏=${/data-local-t="[^"]*"/.exec(offscreen)?.[0] ?? "无"}`,
+        );
+        log(`去掉 preload / xmlns / muted(attribute) 后结构相等（muted 比 property）：${same}`);
+        log(`错帧对照组（离屏下一帧 vs 预览当前帧）结构不等：${controlDiffers}`);
+        if (!same) {
+          let differing = 0;
+          const rowCount = Math.max(previewRows.length, offscreenRows.length);
+          for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+            if (previewRows[rowIndex] !== offscreenRows[rowIndex]) {
+              differing += 1;
+              if (differing <= 12) {
+                log(`  行 ${rowIndex} 差异`);
+                log(`    预览：${previewRows[rowIndex] ?? "(无)"}`);
+                log(`    离屏：${offscreenRows[rowIndex] ?? "(无)"}`);
+              }
+            }
+          }
+          log(`  差异行数=${differing}`);
+        }
+
+        // 视频元素 currentTimeMs 差 ≤ 1 帧：预览侧 vs 导出侧（真 exportVideo）
+        const run = await runExportVideo(doc, { captureT: B7_T });
+        const exportSide = run.mediaTimes.find((entry) => entry.layerId === preview.layerId);
+        const frameMs = 1000 / 30;
+        const drift =
+          preview.mediaTimeMs === null || exportSide === undefined
+            ? null
+            : exportSide.currentTimeMs - preview.mediaTimeMs;
+        log(
+          `视频元素 currentTimeMs：预览=${preview.mediaTimeMs === null ? "n/a" : preview.mediaTimeMs.toFixed(3)} ` +
+            `导出=${exportSide === undefined ? "n/a" : exportSide.currentTimeMs.toFixed(3)} ` +
+            `差=${drift === null ? "n/a" : drift.toFixed(3)}ms（1 帧=${frameMs.toFixed(2)}ms）`,
+        );
+
+        finish([
+          ["B7 结构段：同一 t 预览树与离屏树结构相等（口径见上，muted 比 property）", same],
+          ["B7 对照组：错开一帧结构不等", controlDiffers],
+          ["B7 视频 currentTimeMs 差 ≤ 1 帧", drift !== null && Math.abs(drift) <= frameMs],
+        ]);
+      }
+
+      function wire(buttonId, fn) {
+        document.getElementById(buttonId).addEventListener("click", () => {
+          fn().catch((error) => {
+            log(`运行异常：${error && error.stack ? error.stack : String(error)}`);
+            statusEl.textContent = "异常";
+            statusEl.className = "bad";
+          });
+        });
+      }
+      wire("run1", group1);
+      wire("run2", group2);
+      wire("run3", group3);
+    </script>
+  </body>
+</html>
