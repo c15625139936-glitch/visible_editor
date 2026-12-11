@@ -13,7 +13,8 @@ import type { CSSProperties, ReactNode } from "react";
 import { createClock, locateFrame, resolveScene } from "@repo/engine";
 import type { Clock } from "@repo/engine";
 import type { Doc } from "@repo/schema";
-import { SceneRenderer } from "@repo/renderer";
+import type { ExportProgress } from "@repo/renderer";
+import { SceneRenderer, ExportCancelledError, exportVideo, planFrames } from "@repo/renderer";
 import type { DocResult } from "./doc-source.ts";
 
 type Mode = "present" | "film";
@@ -40,6 +41,10 @@ const STAGE_STYLE: CSSProperties = {
 const ERROR_STYLE: CSSProperties = { padding: 16, fontFamily: "system-ui, sans-serif" };
 const PRE_STYLE: CSSProperties = { whiteSpace: "pre-wrap" };
 
+const EXPORT_FPS = 30;
+const EXPORT_BITRATE = 2_000_000;
+const monotonic = (): number => performance.now();
+
 interface AppProps {
   readonly docResult: DocResult;
   /** `?t=` 起始毫秒，供判据精确定格；缺省 0 */
@@ -63,8 +68,8 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
 
   const clockRef = useRef<Clock | null>(null);
   if (clockRef.current === null) {
-    // 全仓唯一一处单调时钟源：只喂给时钟，不参与任何 t 的计算
-    clockRef.current = createClock({ monotonic: () => performance.now() });
+    // 全仓唯一一处单调时钟源：时钟与导出调度器共用同一个 now
+    clockRef.current = createClock({ monotonic });
     clockRef.current.seek(startMs);
   }
   const clock = clockRef.current;
@@ -72,6 +77,10 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
   const [mode, setMode] = useState<Mode>("present");
   const [t, setT] = useState(startMs);
   const [playing, setPlaying] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [progress, setProgress] = useState<ExportProgress | null>(null);
+  const [exportLine, setExportLine] = useState("");
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!playing) return;
@@ -141,6 +150,48 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
     seekTo(sceneStarts[target] ?? 0);
   };
 
+  const runExport = async (): Promise<void> => {
+    if (exporting) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setExporting(true);
+    setProgress(null);
+    setExportLine("");
+    const planned = planFrames({ duration: totalMs, fps: EXPORT_FPS }).length;
+    try {
+      const result = await exportVideo(doc, {
+        fps: EXPORT_FPS,
+        width: doc.canvas.width,
+        height: doc.canvas.height,
+        bitrate: EXPORT_BITRATE,
+        resolveFrame: (ms) => {
+          const located = locateFrame(doc, ms);
+          if (located === null) return null;
+          const target = doc.scenes[located.sceneIndex];
+          return target === undefined ? null : { scene: target, snapshot: resolveScene(target, located.localT) };
+        },
+        scheduler: {
+          now: monotonic,
+          onProgress: (next) => { setProgress(next); },
+          shouldCancel: () => controller.signal.aborted,
+        },
+        signal: controller.signal,
+      });
+      setExportLine(`P6 dur=${String(result.durationMs)} frames=${String(result.framesTotal)}/${String(planned)} closed=${String(result.counters.bitmapsClosed)} warns=${String(result.counters.encodeFailures + result.counters.missed)} dropped=${String(result.progress.framesDropped)} reason=${result.progress.reason ?? "none"} urlLen=${String(location.search.length)}`);
+      const objectUrl = URL.createObjectURL(result.blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = `player-export-${String(result.durationMs)}ms-${String(EXPORT_FPS)}fps.webm`;
+      link.click();
+      setTimeout(() => { URL.revokeObjectURL(objectUrl); }, 5000);
+    } catch (error) {
+      setExportLine(error instanceof ExportCancelledError ? "导出已取消（无产物）" : `导出失败：${String(error)}`);
+    } finally {
+      abortRef.current = null;
+      setExporting(false);
+    }
+  };
+
   return (
     <div data-role="player-shell" style={SHELL_STYLE}>
       <div data-role="player-bar" style={BAR_STYLE}>
@@ -163,10 +214,20 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
         <button type="button" data-role="player-next" disabled={mode !== "present"} onClick={() => { stepScene(1); }}>
           下一幕
         </button>
+        <button type="button" data-role="player-export" disabled={exporting} onClick={() => { void runExport(); }}>
+          导出视频
+        </button>
+        <button type="button" data-role="player-export-cancel" disabled={!exporting} onClick={() => { abortRef.current?.abort(); }}>
+          取消导出
+        </button>
       </div>
       <div data-role="player-stats" style={BAR_STYLE}>
         {`mode=${mode} t=${t} scene=${frame.sceneIndex + 1}/${doc.scenes.length} localT=${frame.localT} visible=${visibleCount}/${snapshot.elements.length} playing=${playing ? 1 : 0}`}
       </div>
+      <div data-role="player-export-progress" style={BAR_STYLE}>
+        {progress === null ? `export=${exporting ? "starting" : "idle"}` : `export=${progress.phase} ${String(progress.framesEncoded)}/${String(progress.framesTotal)} ${String(progress.elapsedMs)}ms`}
+      </div>
+      {exportLine === "" ? null : <div data-role="player-export-line" style={BAR_STYLE}>{exportLine}</div>}
       <div data-role="player-stage" style={STAGE_STYLE}>
         <SceneRenderer scene={scene} snapshot={snapshot} canvas={doc.canvas} />
       </div>
