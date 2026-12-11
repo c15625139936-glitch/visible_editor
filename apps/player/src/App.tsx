@@ -105,7 +105,7 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
     const mixer = createMixer({ audioNowMs: () => adapter.audioNowMs(), createGraph: () => adapter.createGraph() });
     const sources: MutableClockSources = { monotonic, audio: () => mixer.audioReading() };
     // 全仓唯一一处单调时钟源：时钟与导出调度器共用同一个 now
-    const clock = createClock({ monotonic, audio: () => sources.audio?.() ?? null }, { onAudioAlign: () => { mixer.realign(); } });
+    const clock = createClock({ monotonic, audio: () => sources.audio?.() ?? null }, { driftToleranceMs: 15, onAudioAlign: () => { mixer.realign(); } });
     clock.seek(startMs);
     clockRef.current = clock;
     mixerRef.current = mixer;
@@ -114,13 +114,13 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
   }
   const clock = clockRef.current;
 
-  const writeAudioLine = (): void => {
+  const writeAudioLine = (atMs?: number, driftMs?: number | null): void => {
     const line = audioLineRef.current;
     if (line === null) return;
     const ac = adapterRef.current?.counters();
     const mc = mixerRef.current?.counters();
     const reading = mixerRef.current?.audioReading() ?? null;
-    line.textContent = `audio=${JSON.stringify({ decoded: ac?.decoded ?? -1, missing: ac?.missingBuffers ?? -1, unknown: ac?.unknownDestinations ?? -1, creations: ac?.contextCreations ?? -1, scheduled: mc?.scheduled ?? -1, started: mc?.started ?? -1, stopped: mc?.stopped ?? -1, resyncs: mc?.resyncs ?? -1, failed: mc?.failedLoads ?? -1, reading: reading === null ? null : Math.round(reading.seconds * 1000) })}`;
+    line.textContent = `audio=${JSON.stringify({ decoded: ac?.decoded ?? -1, missing: ac?.missingBuffers ?? -1, unknown: ac?.unknownDestinations ?? -1, creations: ac?.contextCreations ?? -1, scheduled: mc?.scheduled ?? -1, started: mc?.started ?? -1, stopped: mc?.stopped ?? -1, resyncs: mc?.resyncs ?? -1, failed: mc?.failedLoads ?? -1, now: Math.round(atMs ?? clock.now()), drift: driftMs ?? null, reading: reading === null ? null : Math.round(reading.seconds * 1000) })}`;
   };
 
   const [mode, setMode] = useState<Mode>("present");
@@ -154,8 +154,10 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
     let raf = 0;
     const tick = (): void => {
       const nowMs = clock.now();
+      const before = mixerRef.current?.audioReading() ?? null;
+      const drift = before === null ? null : Math.round(before.seconds * 1000) - nowMs;
       mixerRef.current?.apply(nowMs, clipsRef.current ?? [], { playing: clock.rate() === 1 });
-      writeAudioLine();
+      writeAudioLine(nowMs, drift);
       if (nowMs >= totalMs) {
         setT(totalMs - 1);
         clock.pause();
