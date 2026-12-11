@@ -8,6 +8,7 @@
  *
  * 两种模式共用同一个 t，切换**不 seek、不重置**（硬要求 2）。
  */
+import { PlaybackControls } from "./PlaybackControls";
 import { clampSeekMs } from "./seek";
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
@@ -44,7 +45,6 @@ const PRE_STYLE: CSSProperties = { whiteSpace: "pre-wrap" };
 
 const EXPORT_FPS = 30;
 const EXPORT_BITRATE = 2_000_000;
-const RATES = [0.5, 1, 1.5, 2] as const;
 const monotonic = (): number => performance.now();
 
 interface AppProps {
@@ -201,51 +201,25 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
 
   return (
     <div data-role="player-shell" ref={shellRef} style={SHELL_STYLE}>
-      <div data-role="player-bar" style={BAR_STYLE}>
-        <strong>{doc.title}</strong>
-        <button type="button" data-role="player-mode-present" onClick={() => { changeMode("present"); }}>
-          演示
-        </button>
-        <button type="button" data-role="player-mode-film" onClick={() => { changeMode("film"); }}>
-          影片
-        </button>
-        <button type="button" data-role="player-play" disabled={mode !== "film"} onClick={play}>
-          播放
-        </button>
-        <button type="button" data-role="player-pause" disabled={mode !== "film"} onClick={pause}>
-          暂停
-        </button>
-        <button type="button" data-role="player-prev" disabled={mode !== "present"} onClick={() => { stepScene(-1); }}>
-          上一幕
-        </button>
-        <button type="button" data-role="player-next" disabled={mode !== "present"} onClick={() => { stepScene(1); }}>
-          下一幕
-        </button>
-        <button type="button" data-role="player-export" disabled={exporting} onClick={() => { void runExport(); }}>
-          导出视频
-        </button>
-        <button type="button" data-role="player-export-cancel" disabled={!exporting} onClick={() => { abortRef.current?.abort(); }}>
-          取消导出
-        </button>
-        <input
-          type="range"
-          data-role="player-seek"
-          min={0}
-          max={maxMs}
-          step={1}
-          value={clampSeekMs(clampedT, totalMs)}
-          onChange={(e) => { seekTo(clampSeekMs(Number(e.target.value), totalMs)); }}
-          style={{ flex: "1 1 320px", minWidth: 200 }}
-        />
-        <select
-          data-role="player-rate"
-          value={String(rate)}
-          onChange={(e) => { changeRate(Number(e.target.value)); }}
-        >
-          {RATES.map((r) => (<option key={r} value={String(r)}>{`${r}x`}</option>))}
-        </select>
-        <button type="button" data-role="player-fullscreen" onClick={toggleFullscreen}>全屏</button>
-      </div>
+      <PlaybackControls
+        title={doc.title}
+        mode={mode}
+        playing={playing}
+        exporting={exporting}
+        t={clampedT}
+        maxMs={maxMs}
+        rate={rate}
+        style={BAR_STYLE}
+        onMode={changeMode}
+        onPlay={play}
+        onPause={pause}
+        onStep={(d) => { stepScene(d); }}
+        onSeek={(ms) => { seekTo(clampSeekMs(ms, totalMs)); }}
+        onRate={changeRate}
+        onFullscreen={toggleFullscreen}
+        onExport={() => { void runExport(); }}
+        onCancelExport={() => { abortRef.current?.abort(); }}
+      />
       <div data-role="player-stats" style={BAR_STYLE}>
         {`mode=${mode} t=${t} scene=${frame.sceneIndex + 1}/${doc.scenes.length} localT=${frame.localT} visible=${visibleCount}/${snapshot.elements.length} playing=${playing ? 1 : 0}`}
       </div>
