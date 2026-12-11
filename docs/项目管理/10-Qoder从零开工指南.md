@@ -779,6 +779,16 @@ T22 初版 `boundaryJump ≤ maxJump×1.5`：`maxJump` 是全段一阶差分最�
 
 **十五、门禁计数以"用例数"为准，不以 turbo 的 task 实例数为准**
 
+**十六、判据里的具体数值必须能从真实素材算出来，不许凭记忆的常量，也不许只写"看起来够用"的测试素材**
+
+T33 一轮里连错两次：P1 写 `t=7999 可见 / 8000 不可见`（`8000` 已是作品总长，`locateFrame` 返回 `null`，根本没有那一帧），P2 写 `t=2999/3000`（真实 `SCENE_MS` 是 `5000`，边界在 `5000`）。两次都是我记着"场景 3 秒"去写判据。规则：**判据里的每一个毫秒先从素材源码（或 `reduce` 出来的总长）算一遍再写，并注明算式的来源行**。附带一条同一轮踩到的：`parseDoc` 只补 schema 里有 default 的字段，`style` 这类 **required 对象不补**——测试素材必须照 `fixture.ts` 的写法把 `style` 带上，否则报的是 `expected object, received undefined`，看起来像代码坏了。
+
+**十七、`turbo run test --force` 不许在默认并发下跑全量（16GB 机器会打死用例）**
+
+`--force` 忽略缓存后，10 个包的 build 与 test 会同时在跑。T33 实测（M 系 / 16GB）：默认并发下 `@repo/renderer` 的 `renderToCanvas.test.ts` 两次都停在 `1/19` 中断、`@repo/editor-ui:build` 报 ELIFECYCLE，而同一份代码 `--concurrency=2` 连跑两次全绿、`renderer` 稳定 `109 passed`。判据：全量校验一律 `pnpm test --force --concurrency=2`（或在 `turbo.json` 里固定 `"concurrency": 2`）；**看到 `renderer` 掉到 91/109 或某个 build 报 ELIFECYCLE，先换低并发复跑，别去改用例**。
+
+**五、门禁范围要写明排除清单
+
 `turbo run test` 报的 `Tasks: N successful` 会随 `dependsOn` 变化（T33 加一条 `build` 依赖边，就从 16 变 19 = 10 build + 9 test），**它不能当回归基线**。基线只能是逐包用例数（`schema 6 / ui 11 / element-spec 30 / editor-ui 40 / editor 4 / engine 70 / renderer 109 / data 42 + 51 skipped`）。报"计数变了"必须说清是**用例变了**还是**依赖边变了**，否则等于没说。
 
 **五、门禁范围要写明排除清单
