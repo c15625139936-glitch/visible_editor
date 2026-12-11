@@ -44,7 +44,7 @@ T30,W3,W3,编辑器五区组装,R6,apps/editor,T18、T20,EditorProvider + 五区
 T30-fix,W3,W3,画布适配容器（fitScale 初始化 scale）,R6,apps/editor,T30,容器测量 + fitScale + 零尺寸守卫,"grep -rn ""scale = 1"" apps/editor/src 为 0",merged,通过（128 passed / 16 任务）,R1,,2026-12-03,见 CHG-027；commit a2af939；F3 真鼠标逐帧跟手待人工冒烟
 T31,W3,W3,场景切换与左右栏联动,R6,apps/editor,T30,场景态与选中态同步逻辑,切场景后选中态清空,backlog,未验证,,,,
 T32,W3,W3,导出合成：复用 renderToCanvas（帧序/编码/进度）,R1,renderer,X07、T12、T21,compositor + frame encoder,10s 视频导出成功,merged,"B12 四条全过：B12.1=3.0028%(≤5%)/B12.3=2.9706%/B12.2a argmin=n45(亚军5.6732%,1.89x)/B12.2b 交叉4.55x·4.59x对称；ffprobe duration 10.000000 exit0、CRC零命中；B6@720p 逐帧哈希全等",,,2026-12-11,7 commits f86b51c/53026c5/b8a99a7/54c1d72/271d442/1a4b71c/ec1986b；吞吐≈15-16s/10s@720p | B12 判据由倍数阈改为 argmin+交叉配对(§18)；脚本 docs/项目管理/tools/b12-frame-pairing.mjs
-T33,W4,W4,播放页双模式（直挂 SceneRenderer）,R6,apps/player,X07、T32,player 路由 + 模式切换,同一文档两种模式可播,backlog,未验证,,,,2026-12-11 第1/2刀已提交：renderer/index.ts 导出 audio-adapter(60730ab)、@repo/player 建包(fee1536)、turbo test 依赖自身 build 修竞态(505b521)；待 3-5 刀
+T33,W4,W4,播放页双模式（直挂 SceneRenderer）,R6,apps/player,X07、T32,player 路由 + 模式切换,同一文档两种模式可播,backlog,未验证,,,,2026-12-11 第1/2刀已提交：renderer/index.ts 导出 audio-adapter(60730ab)、@repo/player 建包(fee1536)、turbo test 依赖自身 build 修竞态(505b521)；待 3-5 刀；第3刀 f645ef9 已提交（share-link 编解码+往返单测、探针元素 probe-visible-3000），待4-5刀
 T33-b,W3,W3,播放页音频跟随（音画偏差 ≤80ms）,,apps/player,T33、T22,,,backlog,,,,2026-12-11,"从 T33 拆出：T32 产物仅视频轨(CHG-041)、运行侧音频装配无先例、≤80ms 需真硬件时间不可 e2e 复现；PRD P-01 要求""音频跟随""，不丢只排后"
 T33-c,W3,W3,app 接 @repo/data（getDoc 的真实消费方）,,apps/editor,T04、T06,,,backlog,,,,2026-12-11,"两个 app 均未装 @repo/data，编辑器现由 src/fixture.ts 驱动；T33 的 P6 暂以""与编辑器共享同一份 fixture""承载，数据接线独立成项"
 T34,W4,W4,播放控件（进度/音量/全屏/倍速）,R4,ui,T33,PlaybackControls,控件与时钟同步,backlog,未验证,,,,
