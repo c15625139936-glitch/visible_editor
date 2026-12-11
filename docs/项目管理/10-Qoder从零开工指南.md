@@ -773,6 +773,44 @@ T22 初版 `boundaryJump ≤ maxJump×1.5`：`maxJump` 是全段一阶差分最�
 
 倍数阈值（"错帧 ≥ 2× 正确帧"）要求素材的运动量大于两倍噪声；素材一静，比值上限就锁死（T32 实测噪 3.00% / 运动 2.80%，比值 1.93×，怎么对齐都到不了 2×）。`argmin`——在邻近五帧里取与目标帧差异最小、且最小必须落在正确帧——**没有自由参数，不需要解释"为什么是 2 倍"**。倍数阈值只在内容差远大于噪声时才有意义（如交叉配对相隔 8.5 秒的两帧）。**素材太静时不许换窗口迁就判据**，那是挑样本。
 
+**十四、turbo 的 `test` 必须 `dependsOn` 自身 `build`，不能只写 `^build`**
+
+只写 `^build` 的后果不是"没依赖"，而是**别的包的 test 会把你包的 build 拉起来，和你包的 test 并行**（`editor-ui:test` 的 `^build` 里就有 `@repo/ui#build`）。一旦某包的构建会清空 `dist`（vite `emptyOutDir`）且产物是测试断言的对象（如 `ui` 的 `dist/tokens.css`），测试就会撞进"dist 已清空、还没 cp 回来"的窗口。症状是**偶发红**，跑第二次又绿——所以只跑一次不足以判断。修法是加自身 `build`，**不要**去把断言改软：那条断言明写"缺产物即报错不降级"，是本项目少见的正确写法。
+
+**十五、门禁计数以"用例数"为准，不以 turbo 的 task 实例数为准**
+
+**十六、判据里的具体数值必须能从真实素材算出来，不许凭记忆的常量，也不许只写"看起来够用"的测试素材**
+
+T33 一轮里连错两次：P1 写 `t=7999 可见 / 8000 不可见`（`8000` 已是作品总长，`locateFrame` 返回 `null`，根本没有那一帧），P2 写 `t=2999/3000`（真实 `SCENE_MS` 是 `5000`，边界在 `5000`）。两次都是我记着"场景 3 秒"去写判据。规则：**判据里的每一个毫秒先从素材源码（或 `reduce` 出来的总长）算一遍再写，并注明算式的来源行**。附带一条同一轮踩到的：`parseDoc` 只补 schema 里有 default 的字段，`style` 这类 **required 对象不补**——测试素材必须照 `fixture.ts` 的写法把 `style` 带上，否则报的是 `expected object, received undefined`，看起来像代码坏了。
+
+**十七、`turbo run test --force` 不许在默认并发下跑全量（16GB 机器会打死用例）**
+
+`--force` 忽略缓存后，10 个包的 build 与 test 会同时在跑。T33 实测（M 系 / 16GB）：默认并发下 `@repo/renderer` 的 `renderToCanvas.test.ts` 两次都停在 `1/19` 中断、`@repo/editor-ui:build` 报 ELIFECYCLE，而同一份代码 `--concurrency=2` 连跑两次全绿、`renderer` 稳定 `109 passed`。判据：全量校验一律 `pnpm test --force --concurrency=2`（或在 `turbo.json` 里固定 `"concurrency": 2`）；**看到 `renderer` 掉到 91/109 或某个 build 报 ELIFECYCLE，先换低并发复跑，别去改用例**。
+
+**十八、对 `disabled` 控件的 `.click()` 是空操作；React 里连续同步点击必然点空**
+
+T33 第 4 刀 P3/P4 手测的三条假红（`t=0`、偏差 −2001.7ms、P4 回0=true）全出自这一条：脚本同步先点 `player-mode-film` 再点 `player-play`，而"播放"按钮挂的是 `disabled={mode !== "film"}`，React 在同一微任务里还没重渲染，元素仍是 `disabled`，`.click()` 被浏览器**直接忽略**——`clock.play()` 一次都没被调用。**产品没坏，是测量方法坏了**。改法：每次点击后等两帧（`requestAnimationFrame(() => requestAnimationFrame(res))`）再继续，并把 `disabled` 单独打出来自证。改后 `disabled=false`、`墙钟 2002.1ms / t=2036 / 偏差 33.9ms`、`冻结差 0`、`P4 t=2036 回0=false`，三条一次全过。规则：**"点了没反应"先查 `disabled` 与重渲染时机，不要先怀疑被测代码**——否则会白改一轮产品。同源一条：读数前先确认该状态的**真实期望值**（`scene-1` 只有 `t1`/`s1` 两个元素，`visible=2/2` 才正确，我按记忆报 3/3 又错一次），归入十六条。
+
+**十九、像素比对的参考帧必须与被测同源，且"先验内容、再开比"**
+
+T33 P5 连错三层，全在参考帧上：①拿 `src-t1500.png` 当"导出通路参考帧"，它其实是 T32 B12 的**源测试条**（带 `00:00:01.500 / 45` 时码）；②接着改从 `out-10s-720p.webm` / `out-b12.webm` 抽帧，结果**这两份导出件也是 B12 测试文档**（两块同款彩条并排、白底 55% + 彩条 45%、均值 `(195,194,197)`），根本不是 fixture 的 text+shape；③于是整轮比对恒在 46% 左右、且 ±1px 毫无变化——这个"不随位移改变"的数字本身就是**参考帧不对**的症状，而不是产品失败。规则：**开比之前先看参考帧**（`open` 一眼或打印均值/三点取样），确认它就是要比的那一帧；`over16` 恒定不随对齐变化、`maxdiff` 恒为 255，先怀疑参考物，别改代码。附带结论：目标文档**没有导出件时，像素判据无法成立**，应显式标注"顺延"并说明缺的是哪一份产物，不许拿别的文档的产物凑。
+
+**二十、判"1:1 设备像素"先读 `devicePixelRatio`，别按屏幕猜缩放**
+
+T33 P5 在同一台机上先后出现 `dpr=1` 与 `dpr=2` 两个窗口：dpr=1 时 100% 缩放才是 1 页面像素 = 1 设备像素，dpr=2 时要 50% 才行。我按"Retina 就 2"直接给了 50%，在 dpr=1 的窗口上等于把 1280 渲染成 640，永远对不上。规则：**缩放口径由页面内实测的 `devicePixelRatio` 决定**（连同 `innerWidth/innerHeight` 一起打出来），并且先确认 `inner` 两个数都大于舞台的 CSS 尺寸（1280×720 要 `inner ≥ 1300×760`），否则舞台被裁、任何对齐都是假对齐。另：舞台外框 `getBoundingClientRect()` 拿到的是**滚动容器**尺寸，不等于画布尺寸，别拿它判断画布大小。
+
+**二十一、`vite 8` 有 command-lock：端口被占时第二次启动直接失败，且杀 pnpm 父进程不释放子 `vite`**
+
+T33 第 5 刀实测：`pnpm --filter @repo/player dev` 报 `Found another Vite dev process for this project at http://localhost:5174/ (PID 80146)`。`--bypass-lock` 能绕过，但会两个 dev server 抢同一份 doc。更阴的是：`kill 80146`（pnpm 包装父进程）之后，真正持端口的 `node .../.bin/vite`（PID 25624）仍然活着，`lsof -ti:5174` 照样返 PID。规则：**改完源码重启 dev 前先 `lsof -ti:5174` 核对持有者，要杀的是 `node/.bin/vite` 那个 PID，不是 pnpm 父进程**，确认 `PORT_FREE` 再启动。判"新代码到底生效没有"不看 HMR 有没有弹提示，看**新增的 `data-role` 是否已出现在 DOM 里**——否则拿旧 bundle 跑判据会得到一串假红。
+
+**二十二、判据里的字段不存在时，必须当场翻译成可计算表达式，不许留原名**
+
+`23` 的 P6 原文写 `warns === 0`，而 `ExportCounters` 实际是 `{ selfBuilt, missed, backpressureWaits, encodeFailures, bitmapsClosed }`——**根本没有 `warns`**。照抄的后果是执行方要么自己发明一个字段，要么直接把这条跳过。已落地译法：`encodeFailures === 0 && missed === 0 && progress.reason === null`（只有终态 `done` 才 `reason === null`），打印时前两项相加记作 `warns` 并注明是翻译值，同时打 `framesDropped` 防"没丢帧"被漏判。规则：**派发书写判据前，凡出现具体字段名一律 §0 核对；对不上就当场给等价表达式并写进文档**，不许把"字面做不到"留给执行方临场发挥（与 §5-5 同源）。
+
+**五、门禁范围要写明排除清单
+
+`turbo run test` 报的 `Tasks: N successful` 会随 `dependsOn` 变化（T33 加一条 `build` 依赖边，就从 16 变 19 = 10 build + 9 test），**它不能当回归基线**。基线只能是逐包用例数（`schema 6 / ui 11 / element-spec 30 / editor-ui 40 / editor 4 / engine 70 / renderer 109 / data 42 + 51 skipped`）。报"计数变了"必须说清是**用例变了**还是**依赖边变了**，否则等于没说。
+
 **五、门禁范围要写明排除清单
 
 ## 12 附录 A · 后续派活 prompt（可复制）
