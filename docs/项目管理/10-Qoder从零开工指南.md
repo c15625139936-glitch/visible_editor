@@ -894,3 +894,27 @@ T33-b 刀 1 把 `audioReading()` 从「绝对声卡时间」改成「时间轴�
 
 T34 P8 原判据写 `|stage 宽高比 − 1.7778| ≤ 0.01`，实测非全屏 `1234×667`（`1.8515`）、全屏 `1896×784`（`2.4199`）、T33 时期 `1074×720`（`1.4917`）——`player-stage` 的尺寸本来就跟随容器，不是固定 `1280×720`。判据要求一个布局本身给不出的量，只能假红（与第二十四条、与 P5 的 `≥10%` 同源）。改写方向：用**能真正反映差异的量**（全屏前后 `w` 由 `1234` 变 `1896` 证明布局真的变了），而不是拿一个常量比例当真理。规则：**任何"应保持不变"的判据，先测一遍"它现在到底是什么值"**，实测值与判据常量对不上，先怀疑判据写错了假设，不要把被测物改去迎合常量。
 
+
+**二十九、`apply` 之后读 `audioReading()`，音画差值恒为 0**
+
+T33-b 的 P5 第一版在 tick 里 `apply(nowMs, clips)` **之后**立刻读 `reading`，得到 `reading === now`、差值连续二十个采样点全为 0，看起来“音画完美对齐”。原因不是实现好，而是 `apply` 刚把 `readingAnchor` 重置成 `{tMs: nowMs, audioMs: 当前}`，声卡增量从 0 起算——**任何实现**在这一刻都会得到 0，包括“绝对时间没换算”和“锚点从不更新”这两种错实现。
+
+规则：测音画偏差必须在 `apply` **之前**读，那才是时钟本帧判定用的残差（本派发书里叫 `drift` 字段）。任何“差值接近 0”的读数，先问它是不是在基准刚被重置之后取的。
+
+**三十、判据脚本必须先把 `t` 复位到 0**
+
+上一轮跑到 `t=9999`（`totalMs-1`），下一轮脚本直接点 `play()`：tick 第一帧 `nowMs >= totalMs` 成立，立刻 `setT(totalMs-1)`、`pause()`、`setPlaying(false)`，整段采样都在静止状态里读完，报出 `now=10025`、`scheduledDelta=0`、`startedDelta=0`——**看起来像产品缺陷，实际是脚本没复位**。
+
+规则：任何播放判据的第一句都是 `seek(0)` 再等一帧，不要假设页面停在开头。
+
+**三十一、React 受控 `input`/`select` 直接赋 `.value` 会被 value tracker 吞掉**
+
+手测里写 `el.value = "0"` 后 dispatch `input`，`onChange` 不触发。React 在 DOM 节点上挂了 value tracker，直接赋值它认为“值没变”，把事件丢弃。三次 `seek` 全部无效、四条判据读出全 0，就是这个原因。
+
+正确写法：`Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, String(v))` 再 dispatch `input`（`select` 改用 `HTMLSelectElement.prototype`）。规则：**判据脚本里凡改受控控件，一律走原生 setter**；不要用“设完再读 `el.value` 对不对”来自我确认——`el.value` 会是对的，只是 `onChange` 没跑。
+
+**三十二、`driftToleranceMs: 5` 只适用于测试替身，真实声卡要 ≥15ms**
+
+`AudioContext.currentTime` 按渲染块推进（48kHz 下 128 帧 = 2.67ms），再叠加 `now()` 出口 `Math.max(emitted, Math.round(raw))` 的钳位，单帧残差包络约 ±5ms。5ms 容差正好落在噪声带里，`Math.abs(audioMs - raw) > 5` 被随机穿越：实测 1.2 秒内 `resyncs` 涨 10 次、8 秒 33 次，每次 `realign()` 都停全部源再重建（`stopped` 与 `started` 同步涨），听感是每 240ms 一顿。
+
+规则：**噪声带宽度决定容差下限，不能反过来**。容差至少取“量化步长×2 + 取整误差 + 钳位”，本环境取 15ms（≈7ms 的两倍）。改在宿主侧传参，不动引擎默认值——默认值是单测的输入，改了会让那批用例失去区分力。
