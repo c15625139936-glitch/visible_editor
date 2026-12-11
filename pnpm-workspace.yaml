@@ -22,6 +22,8 @@ catalog:
   "@vitejs/plugin-react": ^5.0.4
   "@supabase/supabase-js": ^2.57.0
   jsdom: ^27.0.0
+  # T32 阶段 B 的封装器（§13.5 裁定走 A 案：WebCodecs + vp8 + webm-muxer）
+  webm-muxer: ^5.1.4
 
 minimumReleaseAgeExclude:
   - vite@8.4.1

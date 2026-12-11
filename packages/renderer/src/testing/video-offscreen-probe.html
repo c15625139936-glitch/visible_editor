@@ -34,9 +34,9 @@
     - 参照组：export@1500 与 ffmpeg 独立解出的第 45 帧比对（不经过池），
       用来抓"池 seek 到了相邻帧"——A1 的两条路径共用同一套时间语义，抓不到这种错
 
-  口径纪律：`layersFor` 是本页唯一的 doc → 层清单换算（场景起点累加 + timing.start，
-  全局毫秒），导出与预览**共用同一个函数**，避免两套时间语义。schema 目前没有
-  mediaOffsetMs / rate 字段，本页恒给 0 / 1。
+  口径纪律：doc → 层清单换算已产品化（CHG-041），本页 **import** ../offscreen/layers.ts，
+  不再自带一份；预览与导出共用同一个函数，避免两套时间语义。`mediaOffsetMs` / `rate`
+  在 schema 里还不存在，产品实现恒给 0 / 1，入参只给反证用。
 -->
 <html lang="zh">
   <head>
@@ -79,6 +79,7 @@
       import { renderToCanvas } from "../renderToCanvas.tsx";
       import { SceneRenderer } from "../SceneRenderer.tsx";
       import { createVideoAdapterHost, isPooledVideoSurface } from "../video-adapter.ts";
+      import { makeLayersFor } from "../offscreen/layers.ts";
 
       const CLIP = new URL("/tmp/t32-stage-a/clip.webm", location.href).href;
       const REF_1500 = new URL("/tmp/t32-stage-a/ref-t1500.png", location.href).href;
@@ -162,39 +163,8 @@
         };
       }
 
-      /**
-       * doc → 池的层清单。本页**唯一**一份换算，导出与预览共用：
-       * layerStartMs 是全局毫秒（场景起点 + timing.start），与 plan(t) 的 t 同一时间轴。
-       * 场景起点按"场景首尾相接、累加 duration"算，与 engine 的 locateFrame 同口径。
-       *
-       * `mediaOffsetMs` 只给反证用：把 seek 目标整体错开若干毫秒（schema 里没有这个字段，
-       * 正常导出恒为 0）。仍然是同一个函数，不另写一份换算。
-       */
-      function makeLayersFor(doc, options = {}) {
-        const mediaOffsetMs = options.mediaOffsetMs ?? 0;
-        return (t, target) => {
-          let sceneStartMs = 0;
-          for (const scene of doc.scenes) {
-            if (scene.id === target.scene.id) break;
-            sceneStartMs += scene.duration;
-          }
-          const layers = [];
-          for (const resolved of target.snapshot.elements) {
-            if (!resolved.visible) continue;
-            const element = resolved.element;
-            if (element.type !== "video") continue;
-            layers.push({
-              layerId: element.id,
-              src: element.src,
-              layerStartMs: sceneStartMs + element.timing.start,
-              mediaOffsetMs,
-              rate: 1,
-              zIndex: element.zIndex,
-            });
-          }
-          return layers;
-        };
-      }
+      // doc → 池的层清单换算**不在本页**：CHG-041 把它产品化进 ../offscreen/layers.ts，
+      // 预览、导出、将来的 app 接线共用同一份。本页只 import，不再局部重写。
 
       async function waitDrawable(pool, layerId, timeoutMs) {
         const deadline = performance.now() + timeoutMs;
