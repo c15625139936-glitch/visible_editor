@@ -10,6 +10,7 @@ export interface PlaybackControlsProps {
   t: number;
   maxMs: number;
   rate: number;
+  volume: number;
   style?: CSSProperties;
   onMode: (mode: PlaybackMode) => void;
   onPlay: () => void;
@@ -17,6 +18,7 @@ export interface PlaybackControlsProps {
   onStep: (delta: 1 | -1) => void;
   onSeek: (ms: number) => void;
   onRate: (value: number) => void;
+  onVolume: (value: number) => void;
   onFullscreen: () => void;
   onExport: () => void;
   onCancelExport: () => void;
@@ -69,6 +71,22 @@ export function PlaybackControls(props: PlaybackControlsProps) {
         >
           {RATES.map((r) => (<option key={r} value={String(r)}>{`${r}x`}</option>))}
         </select>
+        <label style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+          音量
+          <input
+            type="range"
+            data-role="player-volume"
+            min={0}
+            max={1}
+            step={0.01}
+            value={props.volume}
+            onChange={(e) => { props.onVolume(Number(e.target.value)); }}
+            style={{ width: 96 }}
+          />
+        </label>
+        <span data-role="player-mute-note" style={{ color: "#b45309", minWidth: 96 }}>
+          {props.rate === 1 ? "" : "倍速播放时静音"}
+        </span>
         <button type="button" data-role="player-fullscreen" onClick={props.onFullscreen}>全屏</button>
       </div>
   );

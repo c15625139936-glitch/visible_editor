@@ -76,6 +76,7 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
   const totalMs = doc.scenes.reduce((sum, scene) => sum + scene.duration, 0);
   const maxMs = Math.max(totalMs - 1, 0);
 
+  const volumeRef = useRef(1);
   const audioLineRef = useRef<HTMLDivElement | null>(null);
   const adapterRef = useRef<AudioAdapter | null>(null);
   const clipsRef = useRef<ReturnType<typeof buildAudioClips> | null>(null);
@@ -114,13 +115,13 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
   }
   const clock = clockRef.current;
 
-  const writeAudioLine = (atMs?: number, driftMs?: number | null): void => {
+  const writeAudioLine = (atMs?: number, driftMs?: number | null, gainVal?: number | null): void => {
     const line = audioLineRef.current;
     if (line === null) return;
     const ac = adapterRef.current?.counters();
     const mc = mixerRef.current?.counters();
     const reading = mixerRef.current?.audioReading() ?? null;
-    line.textContent = `audio=${JSON.stringify({ decoded: ac?.decoded ?? -1, missing: ac?.missingBuffers ?? -1, unknown: ac?.unknownDestinations ?? -1, creations: ac?.contextCreations ?? -1, scheduled: mc?.scheduled ?? -1, started: mc?.started ?? -1, stopped: mc?.stopped ?? -1, resyncs: mc?.resyncs ?? -1, failed: mc?.failedLoads ?? -1, now: Math.round(atMs ?? clock.now()), drift: driftMs ?? null, reading: reading === null ? null : Math.round(reading.seconds * 1000) })}`;
+    line.textContent = `audio=${JSON.stringify({ decoded: ac?.decoded ?? -1, missing: ac?.missingBuffers ?? -1, unknown: ac?.unknownDestinations ?? -1, creations: ac?.contextCreations ?? -1, scheduled: mc?.scheduled ?? -1, started: mc?.started ?? -1, stopped: mc?.stopped ?? -1, resyncs: mc?.resyncs ?? -1, failed: mc?.failedLoads ?? -1, clamped: mc?.clampedFades ?? -1, gain: gainVal ?? null, now: Math.round(atMs ?? clock.now()), drift: driftMs ?? null, reading: reading === null ? null : Math.round(reading.seconds * 1000) })}`;
   };
 
   const [mode, setMode] = useState<Mode>("present");
@@ -130,6 +131,7 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [exportLine, setExportLine] = useState("");
   const [rate, setRate] = useState(1);
+  const [volume, setVolume] = useState(1);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const changeRate = (value: number): void => {
     // 倍速期间摘掉音频权威：setRate 后声卡与时间轴速率不再一致（T22 一期 rate 固定 1.0）
@@ -138,6 +140,11 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
     }
     clockRef.current?.setRate(value);
     setRate(value);
+    writeAudioLine();
+  };
+  const changeVolume = (value: number): void => {
+    volumeRef.current = value;
+    setVolume(value);
     writeAudioLine();
   };
   const toggleFullscreen = (): void => { if (document.fullscreenElement !== null) { void document.exitFullscreen(); return; } void shellRef.current?.requestFullscreen(); };
@@ -156,8 +163,9 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
       const nowMs = clock.now();
       const before = mixerRef.current?.audioReading() ?? null;
       const drift = before === null ? null : Math.round(before.seconds * 1000) - nowMs;
-      mixerRef.current?.apply(nowMs, clipsRef.current ?? [], { playing: clock.rate() === 1 });
-      writeAudioLine(nowMs, drift);
+      const clips = (clipsRef.current ?? []).map((c) => ({ ...c, gain: c.gain * volumeRef.current }));
+      mixerRef.current?.apply(nowMs, clips, { playing: clock.rate() === 1 });
+      writeAudioLine(nowMs, drift, clips[0]?.gain ?? null);
       if (nowMs >= totalMs) {
         setT(totalMs - 1);
         clock.pause();
@@ -283,6 +291,8 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
         t={clampedT}
         maxMs={maxMs}
         rate={rate}
+        volume={volume}
+        onVolume={changeVolume}
         style={BAR_STYLE}
         onMode={changeMode}
         onPlay={play}
