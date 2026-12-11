@@ -215,6 +215,11 @@ const createWebCodecsEncoder: ExportEncoderFactory = ({ config, output, error })
  * 缺的只是这一处元数据，而库没有任何公开入口能设它（MuxerOptions 全量核过）。
  * 二期迁 Mediabunny 时这个函数连同本注释一起删（CHG-041 偏离项）。
  *
+ * **这是补偿，不是实现**（§16.2 ③）：容器时长的正确算式属于封装器，我们只是替
+ * 上游把缺的那一笔补上。下面那句"抛错"是刻意设计的 **tripwire**：库一升级、写法一改，
+ * 这里就响亮地失败，而不是静默交出错的时长。后人**不得**给它包 try/catch 吞掉，
+ * 也不得改成"没找到就算了"——那等于把警报拆了，回到一个没人知道的精度缺陷。
+ *
  * 字节形状是确定的：元素 ID `0x44 0x89`（Duration）+ size `0x88`（8 字节 VINT）+
  * float64 大端（`writeEBML` 的 EBMLFloat64 分支）。`TimestampScale` 恒为 1e6，所以
  * 单位就是毫秒。
