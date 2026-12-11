@@ -44,6 +44,7 @@ const PRE_STYLE: CSSProperties = { whiteSpace: "pre-wrap" };
 
 const EXPORT_FPS = 30;
 const EXPORT_BITRATE = 2_000_000;
+const RATES = [0.5, 1, 1.5, 2] as const;
 const monotonic = (): number => performance.now();
 
 interface AppProps {
@@ -82,6 +83,10 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [exportLine, setExportLine] = useState("");
+  const [rate, setRate] = useState(1);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const changeRate = (value: number): void => { clockRef.current?.setRate(value); setRate(value); };
+  const toggleFullscreen = (): void => { if (document.fullscreenElement !== null) { void document.exitFullscreen(); return; } void shellRef.current?.requestFullscreen(); };
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -195,7 +200,7 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
   };
 
   return (
-    <div data-role="player-shell" style={SHELL_STYLE}>
+    <div data-role="player-shell" ref={shellRef} style={SHELL_STYLE}>
       <div data-role="player-bar" style={BAR_STYLE}>
         <strong>{doc.title}</strong>
         <button type="button" data-role="player-mode-present" onClick={() => { changeMode("present"); }}>
@@ -232,6 +237,14 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
           onChange={(e) => { seekTo(clampSeekMs(Number(e.target.value), totalMs)); }}
           style={{ flex: "1 1 320px", minWidth: 200 }}
         />
+        <select
+          data-role="player-rate"
+          value={String(rate)}
+          onChange={(e) => { changeRate(Number(e.target.value)); }}
+        >
+          {RATES.map((r) => (<option key={r} value={String(r)}>{`${r}x`}</option>))}
+        </select>
+        <button type="button" data-role="player-fullscreen" onClick={toggleFullscreen}>全屏</button>
       </div>
       <div data-role="player-stats" style={BAR_STYLE}>
         {`mode=${mode} t=${t} scene=${frame.sceneIndex + 1}/${doc.scenes.length} localT=${frame.localT} visible=${visibleCount}/${snapshot.elements.length} playing=${playing ? 1 : 0}`}
