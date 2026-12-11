@@ -289,16 +289,16 @@ describe("audioReading 三态（经 Mixer 走产品链路）", () => {
     const h = setup();
     await h.mixer.load([clip()]);
     h.ctx.currentTime = 0.25;
-    h.mixer.apply(0, [clip()], { playing: true });
-    expect(h.mixer.audioReading()).toEqual({ seconds: 0.25 });
+    h.mixer.apply(1000, [clip()], { playing: true });
+    expect(h.mixer.audioReading()).toEqual({ seconds: 1 });
   });
 
   it("暂停 → null（返回旧读数会让时钟持续校锚）", async () => {
     const h = setup();
     await h.mixer.load([clip()]);
     h.ctx.currentTime = 0.25;
-    h.mixer.apply(0, [clip()], { playing: true });
-    expect(h.mixer.audioReading()).toEqual({ seconds: 0.25 }); // 暂停前时钟确实在读
+    h.mixer.apply(1000, [clip()], { playing: true });
+    expect(h.mixer.audioReading()).toEqual({ seconds: 1 }); // 暂停前时钟确实在读
     h.mixer.pause();
     expect(h.mixer.audioReading()).toBeNull();
   });
