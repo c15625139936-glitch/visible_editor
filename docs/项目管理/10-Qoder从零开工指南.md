@@ -799,6 +799,14 @@ T33 P5 连错三层，全在参考帧上：①拿 `src-t1500.png` 当"导出通�
 
 T33 P5 在同一台机上先后出现 `dpr=1` 与 `dpr=2` 两个窗口：dpr=1 时 100% 缩放才是 1 页面像素 = 1 设备像素，dpr=2 时要 50% 才行。我按"Retina 就 2"直接给了 50%，在 dpr=1 的窗口上等于把 1280 渲染成 640，永远对不上。规则：**缩放口径由页面内实测的 `devicePixelRatio` 决定**（连同 `innerWidth/innerHeight` 一起打出来），并且先确认 `inner` 两个数都大于舞台的 CSS 尺寸（1280×720 要 `inner ≥ 1300×760`），否则舞台被裁、任何对齐都是假对齐。另：舞台外框 `getBoundingClientRect()` 拿到的是**滚动容器**尺寸，不等于画布尺寸，别拿它判断画布大小。
 
+**二十一、`vite 8` 有 command-lock：端口被占时第二次启动直接失败，且杀 pnpm 父进程不释放子 `vite`**
+
+T33 第 5 刀实测：`pnpm --filter @repo/player dev` 报 `Found another Vite dev process for this project at http://localhost:5174/ (PID 80146)`。`--bypass-lock` 能绕过，但会两个 dev server 抢同一份 doc。更阴的是：`kill 80146`（pnpm 包装父进程）之后，真正持端口的 `node .../.bin/vite`（PID 25624）仍然活着，`lsof -ti:5174` 照样返 PID。规则：**改完源码重启 dev 前先 `lsof -ti:5174` 核对持有者，要杀的是 `node/.bin/vite` 那个 PID，不是 pnpm 父进程**，确认 `PORT_FREE` 再启动。判"新代码到底生效没有"不看 HMR 有没有弹提示，看**新增的 `data-role` 是否已出现在 DOM 里**——否则拿旧 bundle 跑判据会得到一串假红。
+
+**二十二、判据里的字段不存在时，必须当场翻译成可计算表达式，不许留原名**
+
+`23` 的 P6 原文写 `warns === 0`，而 `ExportCounters` 实际是 `{ selfBuilt, missed, backpressureWaits, encodeFailures, bitmapsClosed }`——**根本没有 `warns`**。照抄的后果是执行方要么自己发明一个字段，要么直接把这条跳过。已落地译法：`encodeFailures === 0 && missed === 0 && progress.reason === null`（只有终态 `done` 才 `reason === null`），打印时前两项相加记作 `warns` 并注明是翻译值，同时打 `framesDropped` 防"没丢帧"被漏判。规则：**派发书写判据前，凡出现具体字段名一律 §0 核对；对不上就当场给等价表达式并写进文档**，不许把"字面做不到"留给执行方临场发挥（与 §5-5 同源）。
+
 **五、门禁范围要写明排除清单
 
 `turbo run test` 报的 `Tasks: N successful` 会随 `dependsOn` 变化（T33 加一条 `build` 依赖边，就从 16 变 19 = 10 build + 9 test），**它不能当回归基线**。基线只能是逐包用例数（`schema 6 / ui 11 / element-spec 30 / editor-ui 40 / editor 4 / engine 70 / renderer 109 / data 42 + 51 skipped`）。报"计数变了"必须说清是**用例变了**还是**依赖边变了**，否则等于没说。
