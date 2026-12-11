@@ -1,10 +1,13 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { App } from "./App.tsx";
+import { readDocResult } from "./doc-source.ts";
 
-const root = document.getElementById("root");
-if (root === null) throw new Error("缺少 #root");
-createRoot(root).render(
+const container = document.getElementById("root");
+if (container === null) throw new Error("index.html 缺少 #root 容器");
+
+createRoot(container).render(
   <StrictMode>
-    <div data-testid="player-skeleton">player skeleton ok</div>
+    <App docResult={readDocResult(window.location.search)} />
   </StrictMode>,
 );

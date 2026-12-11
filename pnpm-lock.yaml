@@ -142,6 +142,49 @@ importers:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@26.6.11)(jsdom@27.4.0)(vite@8.4.1(@types/node@26.6.11))
 
+  apps/player:
+    dependencies:
+      '@repo/element-spec':
+        specifier: workspace:*
+        version: link:../../packages/element-spec
+      '@repo/engine':
+        specifier: workspace:*
+        version: link:../../packages/engine
+      '@repo/renderer':
+        specifier: workspace:*
+        version: link:../../packages/renderer
+      '@repo/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      react:
+        specifier: 'catalog:'
+        version: 19.3.1
+      react-dom:
+        specifier: 'catalog:'
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      '@types/react':
+        specifier: 'catalog:'
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: 'catalog:'
+        version: 19.3.0(@types/react@19.3.3)
+      '@vitejs/plugin-react':
+        specifier: 'catalog:'
+        version: 5.2.0(vite@8.4.1(@types/node@26.6.11))
+      jsdom:
+        specifier: 'catalog:'
+        version: 27.4.0
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vite:
+        specifier: 'catalog:'
+        version: 8.4.1(@types/node@26.6.11)
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@types/node@26.6.11)(jsdom@27.4.0)(vite@8.4.1(@types/node@26.6.11))
+
   packages/data:
     dependencies:
       '@repo/schema':
