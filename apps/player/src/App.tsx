@@ -139,6 +139,11 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
       sourcesRef.current.audio = value === 1 ? () => mixerRef.current?.audioReading() ?? null : undefined;
     }
     clockRef.current?.setRate(value);
+    if (value === 1) {
+      mixerRef.current?.resume(clockRef.current?.now() ?? 0);
+    } else {
+      mixerRef.current?.pause();
+    }
     setRate(value);
     writeAudioLine();
   };
