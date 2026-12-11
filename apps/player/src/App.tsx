@@ -8,6 +8,7 @@
  *
  * 两种模式共用同一个 t，切换**不 seek、不重置**（硬要求 2）。
  */
+import { clampSeekMs } from "./seek";
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { createClock, locateFrame, resolveScene } from "@repo/engine";
@@ -65,6 +66,7 @@ export function App({ docResult, startMs = 0 }: AppProps): ReactNode {
 
 function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number }): ReactNode {
   const totalMs = doc.scenes.reduce((sum, scene) => sum + scene.duration, 0);
+  const maxMs = Math.max(totalMs - 1, 0);
 
   const clockRef = useRef<Clock | null>(null);
   if (clockRef.current === null) {
@@ -220,6 +222,16 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
         <button type="button" data-role="player-export-cancel" disabled={!exporting} onClick={() => { abortRef.current?.abort(); }}>
           取消导出
         </button>
+        <input
+          type="range"
+          data-role="player-seek"
+          min={0}
+          max={maxMs}
+          step={1}
+          value={clampSeekMs(clampedT, totalMs)}
+          onChange={(e) => { seekTo(clampSeekMs(Number(e.target.value), totalMs)); }}
+          style={{ flex: "1 1 320px", minWidth: 200 }}
+        />
       </div>
       <div data-role="player-stats" style={BAR_STYLE}>
         {`mode=${mode} t=${t} scene=${frame.sceneIndex + 1}/${doc.scenes.length} localT=${frame.localT} visible=${visibleCount}/${snapshot.elements.length} playing=${playing ? 1 : 0}`}
