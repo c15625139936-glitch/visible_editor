@@ -41,6 +41,7 @@
       <button id="run1">第 1 组：规模 10s@30fps / 1280×720 / 2 层 + 视频层 + 容器时长</button>
       <button id="run2">第 2 组：B6 确定性 + 两个对照组</button>
       <button id="run3">第 3 组：B7 结构段 + 错帧对照组</button>
+      <button id="run4">第 4 组：B6 目标尺度 10s@30fps / 1280×720 / 2 层（最慢）</button>
       <span id="status"></span>
     </p>
     <div id="out">未运行</div>
@@ -375,6 +376,58 @@
         ]);
       }
 
+      /**
+       * 第 4 组：B6 补到目标尺度（§15.8 观测项 / §16.3-3）。
+       * 逐帧哈希这个机制在 3s@640×360 上已被证明只对"时间戳来源"敏感，但目标交付尺度
+       * （1280×720、data URL ≈30KB/帧、300 帧、**两个**层）下的字符串往返与哈希聚合没跑过。
+       * 同时把用时记下来：§16.3-4 要的是"同规格两次导出各自多少毫秒"。
+       */
+      async function group4() {
+        begin("—— 第 4 组：B6 目标尺度（10s@30fps / 1280×720 / 2 层，两次导出逐帧哈希）——");
+        const doc = doc10();
+        const first = await runExportVideo(doc, { width: 1280, height: 720, hashFrames: true });
+        const second = await runExportVideo(doc, { width: 1280, height: 720, hashFrames: true });
+        const shifted = await runExportVideo(doc, {
+          width: 1280,
+          height: 720,
+          hashFrames: true,
+          mediaOffsetMs: 33,
+        });
+
+        const same =
+          first.hashes.length === second.hashes.length &&
+          first.hashes.every((hash, index) => hash === second.hashes[index]);
+        let firstDiff = -1;
+        for (let i = 0; i < Math.min(first.hashes.length, shifted.hashes.length); i += 1) {
+          if (first.hashes[i] !== shifted.hashes[i]) {
+            firstDiff = i;
+            break;
+          }
+        }
+
+        log(
+          `第一次：${first.hashes.length} 帧，blob=${first.result.blob.size} 字节，` +
+            `用时 ${first.elapsedMs.toFixed(0)}ms`,
+        );
+        log(
+          `第二次：${second.hashes.length} 帧，blob=${second.result.blob.size} 字节，` +
+            `用时 ${second.elapsedMs.toFixed(0)}ms`,
+        );
+        log(`§16.3-4 两次用时差=${Math.abs(first.elapsedMs - second.elapsedMs).toFixed(0)}ms`);
+        log(`B6 目标尺度两次逐帧哈希全等：${same}`);
+        log(`前 5 个哈希：${first.hashes.slice(0, 5).join(", ")}`);
+        log(
+          `对照组（seek 目标错开一帧）：${shifted.hashes.length} 帧，` +
+            `首个不同帧 index=${firstDiff}`,
+        );
+
+        finish([
+          ["§16.3-3 B6@1280×720/2 层：两次导出逐帧哈希相等", same],
+          ["§16.3-3 对照组：seek 错开一帧 → 哈希不等", firstDiff >= 0],
+          ["帧数 === 300（目标尺度没被取整吃掉）", first.hashes.length === 300],
+        ]);
+      }
+
       function serializeChildren(root) {
         const serializer = new XMLSerializer();
         const parts = [];
@@ -597,6 +650,7 @@
       wire("run1", group1);
       wire("run2", group2);
       wire("run3", group3);
+      wire("run4", group4);
     </script>
   </body>
 </html>
