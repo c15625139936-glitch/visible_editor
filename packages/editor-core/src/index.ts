@@ -6,3 +6,4 @@
  * 依赖方向 `schema ← editor-core`；这里只 type-import schema 的类型。
  */
 export * from "./commands";
+export * from "./store";
