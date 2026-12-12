@@ -10,6 +10,7 @@ export default defineConfig({
       input: {
         harness: fileURLToPath(new URL("./fixtures/frame-harness.html", import.meta.url)),
         timeline: fileURLToPath(new URL("./fixtures/timeline-harness.html", import.meta.url)),
+        interaction: fileURLToPath(new URL("./fixtures/interaction-harness.html", import.meta.url)),
       },
     },
   },

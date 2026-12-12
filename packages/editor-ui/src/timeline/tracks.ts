@@ -32,6 +32,11 @@ export interface TimelineBlock {
   readonly label: string;
   readonly kind: BlockKind;
   readonly sceneId?: string | undefined;
+  readonly elementId?: string | undefined;
+  readonly audioId?: string | undefined;
+  readonly keyframeIndex?: number | undefined;
+  readonly property?: string | undefined;
+  readonly sceneStartMs?: number | undefined;
 }
 
 export interface TrackSet {
@@ -65,6 +70,7 @@ export function buildTracks(doc: Doc, selectedSceneId: string): TrackSet {
       label: scene.name,
       kind: "scene",
       sceneId: scene.id,
+      sceneStartMs: startMs,
     });
   });
 
@@ -87,6 +93,9 @@ export function buildTracks(doc: Doc, selectedSceneId: string): TrackSet {
         endMs: startMs + element.timing.duration,
         label: elementLabel(element),
         kind: "element",
+        sceneId: selected.id,
+        elementId: element.id,
+        sceneStartMs,
       });
 
       selected.animations.forEach((track) => {
@@ -101,6 +110,11 @@ export function buildTracks(doc: Doc, selectedSceneId: string): TrackSet {
             endMs: atMs,
             label: `${track.property} ${String(keyframe.value)}`,
             kind: "keyframe",
+            sceneId: selected.id,
+            elementId: element.id,
+            keyframeIndex,
+            property: track.property,
+            sceneStartMs,
           });
         });
       });
@@ -118,6 +132,9 @@ export function buildTracks(doc: Doc, selectedSceneId: string): TrackSet {
         endMs: startMs + cue.duration,
         label: `音频 ${String(cueIndex + 1)}`,
         kind: "audio",
+        sceneId: selected.id,
+        audioId: cue.id,
+        sceneStartMs,
       });
     });
   }

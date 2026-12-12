@@ -79,3 +79,22 @@ export {
   type TrackSet,
 } from "./timeline/tracks";
 export { Timeline, type TimelineProps } from "./timeline/Timeline";
+export {
+  MIN_BLOCK_MS,
+  SNAP_THRESHOLD_PX,
+  clampTiming,
+  collectSnapPoints,
+  snapMs,
+  splitTimingAt,
+  type BlockTiming,
+  type DragMode,
+  type SnapResult,
+} from "./timeline/snap";
+export {
+  applyDrag,
+  timelineDeltaMs,
+  type BlockMoveIntent,
+  type BlockSplitIntent,
+  type DragOrigin,
+  type DragResult,
+} from "./timeline/interaction";

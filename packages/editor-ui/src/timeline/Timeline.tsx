@@ -15,7 +15,7 @@
  * `selectedSceneId`，接线必须先加那个状态，那是 T31 的场景联动，不属于本刀。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, ReactNode, UIEvent } from "react";
+import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode, UIEvent } from "react";
 import type { Doc } from "@repo/schema";
 import {
   DEFAULT_PX_PER_MS,
@@ -24,13 +24,19 @@ import {
   ROW_HEIGHT_PX,
   RULER_HEIGHT_PX,
   clampPxPerMs,
+  MIN_BLOCK_WIDTH_PX,
   msToPx,
+  pxToMs,
   rulerStepMs,
   timelineTotalMs,
   visibleWindow,
 } from "./layout";
 import { L1_ROW_KEY, L3_ROW_KEY, buildTracks, placeBlocks } from "./tracks";
 import type { BlockKind, TimelineBlock } from "./tracks";
+import { applyDrag } from "./interaction";
+import type { BlockMoveIntent, BlockSplitIntent, DragResult } from "./interaction";
+import { collectSnapPoints, splitTimingAt } from "./snap";
+import type { DragMode } from "./snap";
 
 export interface TimelineProps {
   readonly doc: Doc;
@@ -44,11 +50,52 @@ export interface TimelineProps {
   readonly playheadMs?: number | null | undefined;
   /** 点 L1 场景条块时回调场景 id；不给回调则条块不可点 */
   readonly onSelectScene?: ((sceneId: string) => void) | undefined;
+  /** 条块拖拽松手时抛出意图；不给回调则块不可拖（T29 只出意图，落库归 T26） */
+  readonly onBlockMove?: ((intent: BlockMoveIntent) => void) | undefined;
+  /** 条块双击一分为二时抛出意图；不给回调则不可分割 */
+  readonly onBlockSplit?: ((intent: BlockSplitIntent) => void) | undefined;
 }
 
 const LANE_COLUMN_PX = 120;
 const BLOCK_HEIGHT_PX = 16;
 const LABEL_MIN_WIDTH_PX = 36;
+const TRIM_HANDLE_PX = 5;
+const TRIM_MIN_BLOCK_PX = 14;
+
+const TRIM_HANDLE_STYLE: CSSProperties = {
+  position: "absolute",
+  top: 0,
+  bottom: 0,
+  width: TRIM_HANDLE_PX,
+  cursor: "ew-resize",
+  backgroundColor: "rgba(255, 255, 255, 0.35)",
+};
+
+const SNAP_LINE_STYLE: CSSProperties = {
+  position: "absolute",
+  top: 0,
+  bottom: 0,
+  width: 1,
+  backgroundColor: "var(--color-accent)",
+  opacity: 0.55,
+  pointerEvents: "none",
+};
+
+interface DragState {
+  readonly block: TimelineBlock;
+  readonly mode: DragMode;
+  readonly pointerId: number;
+  readonly originX: number;
+  readonly originStartMs: number;
+  readonly originDurationMs: number;
+  readonly sceneStartMs: number;
+  readonly sceneDurationMs: number;
+  readonly snapPoints: readonly number[];
+}
+
+interface DragPreview extends DragResult {
+  readonly blockId: string;
+}
 
 const ROOT_STYLE: CSSProperties = {
   display: "grid",
@@ -162,7 +209,7 @@ function formatTick(atMs: number): string {
 }
 
 export function Timeline(props: TimelineProps): ReactNode {
-  const { doc, selectedSceneId, onSelectScene } = props;
+  const { doc, selectedSceneId, onSelectScene, onBlockMove, onBlockSplit } = props;
   const pxPerMs = clampPxPerMs(props.pxPerMs ?? DEFAULT_PX_PER_MS);
 
   const tracks = useMemo(() => buildTracks(doc, selectedSceneId), [doc, selectedSceneId]);
@@ -228,6 +275,123 @@ export function Timeline(props: TimelineProps): ReactNode {
     onSelectScene?.(block.sceneId);
   };
 
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
+  const dragResultRef = useRef<DragPreview | null>(null);
+
+  const sceneBounds = (block: TimelineBlock): { startMs: number; durationMs: number } | null => {
+    if (block.sceneId === undefined || block.sceneStartMs === undefined) return null;
+    const scene = doc.scenes.find((item) => item.id === block.sceneId);
+    if (scene === undefined) return null;
+    return { startMs: block.sceneStartMs, durationMs: scene.duration };
+  };
+
+  const beginDrag = (
+    event: ReactPointerEvent<HTMLElement>,
+    block: TimelineBlock,
+    mode: DragMode,
+  ): void => {
+    if (onBlockMove === undefined) return;
+    const bounds = sceneBounds(block);
+    if (bounds === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const blockElement = event.currentTarget.closest('[data-role="timeline-block"]');
+    if (blockElement instanceof HTMLElement) {
+      blockElement.setPointerCapture(event.pointerId);
+    }
+    setDrag({
+      block,
+      mode,
+      pointerId: event.pointerId,
+      originX: event.clientX,
+      originStartMs: block.startMs,
+      originDurationMs: block.endMs - block.startMs,
+      sceneStartMs: bounds.startMs,
+      sceneDurationMs: bounds.durationMs,
+      snapPoints: collectSnapPoints(doc, selectedSceneId, block.id),
+    });
+  };
+
+  const updateDrag = (event: ReactPointerEvent<HTMLElement>): void => {
+    if (drag === null) return;
+    if (event.pointerId !== drag.pointerId) return;
+    const result = applyDrag(
+      {
+        mode: drag.mode,
+        startMs: drag.originStartMs,
+        durationMs: drag.originDurationMs,
+        sceneStartMs: drag.sceneStartMs,
+        sceneDurationMs: drag.sceneDurationMs,
+      },
+      event.clientX - drag.originX,
+      pxPerMs,
+      drag.snapPoints,
+    );
+    const preview: DragPreview = { blockId: drag.block.id, ...result };
+    dragResultRef.current = preview;
+    setDragPreview(preview);
+  };
+
+  const finishDrag = (event: ReactPointerEvent<HTMLElement>): void => {
+    if (drag === null) return;
+    if (event.pointerId !== drag.pointerId) return;
+    const preview = dragResultRef.current;
+    const block = drag.block;
+    const mode = drag.mode;
+    const originStartMs = drag.originStartMs;
+    const originDurationMs = drag.originDurationMs;
+    setDrag(null);
+    dragResultRef.current = null;
+    setDragPreview(null);
+    if (preview === null) return;
+    if (preview.startMs === originStartMs && preview.durationMs === originDurationMs) return;
+    if (block.sceneId === undefined) return;
+    onBlockMove?.({
+      blockId: block.id,
+      kind: block.kind,
+      sceneId: block.sceneId,
+      elementId: block.elementId,
+      audioId: block.audioId,
+      keyframeIndex: block.keyframeIndex,
+      property: block.property,
+      mode,
+      startMs: preview.startMs,
+      durationMs: preview.durationMs,
+      snappedToMs: preview.snappedToMs,
+    });
+  };
+
+  const cancelDrag = (): void => {
+    setDrag(null);
+    dragResultRef.current = null;
+    setDragPreview(null);
+  };
+
+  const splitBlock = (event: ReactMouseEvent<HTMLElement>, block: TimelineBlock): void => {
+    if (onBlockSplit === undefined) return;
+    if (block.kind !== "element" && block.kind !== "audio") return;
+    const bounds = sceneBounds(block);
+    if (bounds === null || block.sceneId === undefined) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const relativeMs = pxToMs(event.clientX - rect.left, pxPerMs);
+    const pairs = splitTimingAt(
+      { startMs: block.startMs - bounds.startMs, durationMs: block.endMs - block.startMs },
+      block.startMs + relativeMs - bounds.startMs,
+    );
+    if (pairs === null) return;
+    const [head, tail] = pairs;
+    onBlockSplit?.({
+      blockId: block.id,
+      kind: block.kind,
+      sceneId: block.sceneId,
+      elementId: block.elementId,
+      audioId: block.audioId,
+      head,
+      tail,
+    });
+  };
+
   return (
     <footer data-role="timeline" style={ROOT_STYLE}>
       <div data-role="timeline-lanes" style={LANE_COLUMN_STYLE}>
@@ -272,6 +436,18 @@ export function Timeline(props: TimelineProps): ReactNode {
           </div>
           {placed.map((entry) => {
             const index = rowIndex.get(entry.block.rowKey) ?? 0;
+            const preview =
+              dragPreview !== null && dragPreview.blockId === entry.block.id ? dragPreview : null;
+            const leftPx = preview === null ? entry.leftPx : Math.round(msToPx(preview.startMs, pxPerMs));
+            const widthPx =
+              preview === null
+                ? entry.widthPx
+                : Math.max(MIN_BLOCK_WIDTH_PX, Math.round(msToPx(preview.durationMs, pxPerMs)));
+            const tone = toneOf(entry.block.kind);
+            const draggable =
+              onBlockMove !== undefined &&
+              entry.block.kind !== "scene" &&
+              entry.block.sceneId !== undefined;
             return (
               <div
                 key={entry.block.id}
@@ -282,18 +458,59 @@ export function Timeline(props: TimelineProps): ReactNode {
                 onClick={() => {
                   handleBlockClick(entry.block);
                 }}
+                onDoubleClick={(event) => {
+                  splitBlock(event, entry.block);
+                }}
+                onPointerDown={
+                  draggable
+                    ? (event) => {
+                        beginDrag(event, entry.block, "move");
+                      }
+                    : undefined
+                }
+                onPointerMove={draggable ? updateDrag : undefined}
+                onPointerUp={draggable ? finishDrag : undefined}
+                onPointerCancel={draggable ? cancelDrag : undefined}
                 style={{
                   ...BLOCK_BASE_STYLE,
-                  ...toneOf(entry.block.kind),
-                  left: entry.leftPx,
+                  ...tone,
+                  left: leftPx,
                   top: rowTop(index) + (ROW_HEIGHT_PX - BLOCK_HEIGHT_PX) / 2,
-                  width: entry.widthPx,
+                  width: widthPx,
+                  cursor: draggable ? "grab" : tone.cursor,
+                  touchAction: draggable ? "none" : undefined,
                 }}
               >
-                {entry.widthPx >= LABEL_MIN_WIDTH_PX ? entry.block.label : null}
+                {widthPx >= LABEL_MIN_WIDTH_PX ? entry.block.label : null}
+                {draggable && widthPx >= TRIM_MIN_BLOCK_PX ? (
+                  <>
+                    <span
+                      data-role="timeline-trim"
+                      data-edge="start"
+                      style={{ ...TRIM_HANDLE_STYLE, left: 0 }}
+                      onPointerDown={(event) => {
+                        beginDrag(event, entry.block, "trim-start");
+                      }}
+                    />
+                    <span
+                      data-role="timeline-trim"
+                      data-edge="end"
+                      style={{ ...TRIM_HANDLE_STYLE, right: 0 }}
+                      onPointerDown={(event) => {
+                        beginDrag(event, entry.block, "trim-end");
+                      }}
+                    />
+                  </>
+                ) : null}
               </div>
             );
           })}
+          {dragPreview === null || dragPreview.snappedToMs === null ? null : (
+            <div
+              data-role="timeline-snap-line"
+              style={{ ...SNAP_LINE_STYLE, left: msToPx(dragPreview.snappedToMs, pxPerMs) }}
+            />
+          )}
           {playheadLeftPx === null ? null : (
             <div
               data-role="timeline-playhead"
