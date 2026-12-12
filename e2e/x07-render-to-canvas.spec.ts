@@ -12,7 +12,7 @@
  */
 import { expect, test } from "@playwright/test";
 
-const HARNESS_URL = "/e2e/fixtures/frame-harness.html";
+const HARNESS_URL = "http://localhost:5175/fixtures/frame-harness.html";
 
 interface HarnessResult {
   frameCount: number;
@@ -21,7 +21,6 @@ interface HarnessResult {
 }
 
 test.describe("X07 renderToCanvas 离屏导出（由 T39 启用）", () => {
-  test.skip(true, "待 T39：需要 Playwright 配置（T17）与 harness 打包入口");
 
   test("harness 就绪，导出帧数等于 planFrames 的规划", async ({ page }) => {
     await page.goto(HARNESS_URL);

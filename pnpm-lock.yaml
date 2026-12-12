@@ -232,6 +232,16 @@ importers:
         version: 8.4.1(@types/node@26.6.11)(esbuild@0.28.2)
 
   e2e:
+    dependencies:
+      '@repo/engine':
+        specifier: workspace:*
+        version: link:../packages/engine
+      '@repo/renderer':
+        specifier: workspace:*
+        version: link:../packages/renderer
+      '@repo/schema':
+        specifier: workspace:*
+        version: link:../packages/schema
     devDependencies:
       '@playwright/test':
         specifier: 'catalog:'
@@ -242,6 +252,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 5.9.3
+      vite:
+        specifier: 'catalog:'
+        version: 8.4.1(@types/node@26.6.11)(esbuild@0.28.2)
 
   packages/data:
     dependencies:

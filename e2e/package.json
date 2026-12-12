@@ -6,11 +6,19 @@
   "scripts": {
     "e2e": "playwright test",
     "e2e:ui": "playwright test --ui",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "build:harness": "vite build",
+    "preview:harness": "vite preview --port 5175 --strictPort"
   },
   "devDependencies": {
     "@playwright/test": "catalog:",
     "@types/node": "^26.6.11",
-    "typescript": "catalog:"
+    "typescript": "catalog:",
+    "vite": "catalog:"
+  },
+  "dependencies": {
+    "@repo/schema": "workspace:*",
+    "@repo/engine": "workspace:*",
+    "@repo/renderer": "workspace:*"
   }
 }

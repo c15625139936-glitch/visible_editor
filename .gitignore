@@ -68,3 +68,6 @@ tmp/
 
 # 工具残留
 .tmp-tool-results/
+
+# T39 harness 打包产物
+harness-dist/
