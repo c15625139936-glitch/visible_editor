@@ -135,3 +135,68 @@ describe("整树装配冒烟", () => {
     expect(container.querySelectorAll('[data-role="timeline-block"]')).toHaveLength(5);
   });
 });
+
+
+describe("撤销 / 重做（T14-b）", () => {
+  /** 快捷键监听在 window 上；jsdom 里 dispatch 到 window 即可 */
+  function pressKey(shift: boolean): void {
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "z",
+          metaKey: true,
+          shiftKey: shift,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+  }
+
+  it("改文字 → Cmd+Z 退回初始，Shift+Cmd+Z 再前进", () => {
+    mount("t1");
+    const before = latest.doc;
+    const initialText = (findElement(before, "t1") as TextElement).text;
+    expect(latest.canUndo, "初态不该有可撤销历史").toBe(false);
+
+    typeInto("t1:text", "改后的标题");
+    const afterEdit = latest.doc;
+    expect((findElement(afterEdit, "t1") as TextElement).text).toBe("改后的标题");
+    expect(latest.canUndo).toBe(true);
+    expect(latest.canRedo).toBe(false);
+
+    pressKey(false);
+    expect(latest.doc, "撤销必须回到原引用，而不是等值副本").toBe(before);
+    expect((findElement(latest.doc, "t1") as TextElement).text).toBe(initialText);
+    expect(latest.canUndo).toBe(false);
+    expect(latest.canRedo).toBe(true);
+
+    pressKey(true);
+    expect(latest.doc).toBe(afterEdit);
+    expect((findElement(latest.doc, "t1") as TextElement).text).toBe("改后的标题");
+    expect(latest.canRedo).toBe(false);
+  });
+
+  it("撤销后再次写入，redo 分支被丢弃", () => {
+    mount("t1");
+    typeInto("t1:text", "A");
+    pressKey(false);
+    typeInto("t1:text", "B");
+    expect(latest.canRedo, "新分支产生后旧 redo 不应还在").toBe(false);
+    expect((findElement(latest.doc, "t1") as TextElement).text).toBe("B");
+  });
+
+  it("拖动一次只算一步：patchFields 后一次撤销回到拖动前", () => {
+    mount("t1");
+    const before = latest.doc;
+    act(() => {
+      latest.patchFields("t1", [
+        ["transform.x", 0.5],
+        ["transform.y", 0.6],
+      ]);
+    });
+    expect(latest.canUndo).toBe(true);
+    pressKey(false);
+    expect(latest.doc).toBe(before);
+  });
+});

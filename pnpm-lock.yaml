@@ -110,6 +110,9 @@ importers:
       '@repo/data':
         specifier: workspace:*
         version: link:../../packages/data
+      '@repo/editor-core':
+        specifier: workspace:*
+        version: link:../../packages/editor-core
       '@repo/editor-ui':
         specifier: workspace:*
         version: link:../../packages/editor-ui
