@@ -62,6 +62,6 @@ T44,W5,W5,异常态与空态补齐,R6,apps/editor,T31、X06,空态 / 报错 / �
 T45,W5,W5,全量回归与验收记录,R7,e2e,T39、X13,回归报告 + 缺陷清单,阻塞级缺陷为 0,backlog,未验证,,,,
 X10,条件,X,拆除 editor-ui 内的第二套元素绘制（当前不存在）,R3,editor-ui,X06,净减 ≥200 行 + 视觉快照一致,`git diff --stat` 净减 ≥200 行；当前净减为 0 即 N/A,n/a,条件不触发（T19 起即委托 renderer）,,,2026-12-02,见 CHG-023
 X11,条件,X,面板硬编码分支替换为 X08 生成器,R3,editor-ui,X08、X10,面板零 type 分支,grep element.type=== 为 0,n/a,条件不触发（T20 交付的 Inspector 即 buildPanelSpec 驱动）,,T20 已交付零 type 分支的生成器面板，替换对象不存在，净减为 0（同 X10 口径）,2026-12-03,见 CHG-022/025
-X12,条件,X,播放页切 SceneRenderer 并删除 editor-ui 依赖,R6,apps/player,X07、T33,依赖表无 @repo/editor-ui,首包 gzip 下降 ≥60KB,backlog,未验证,,,,条件
+X12,条件,X,播放页切 SceneRenderer 并删除 editor-ui 依赖,R6,apps/player,X07、T33,依赖表无 @repo/editor-ui,首包 gzip 下降 ≥60KB,merged,"判据1成立：player/package.json 依赖仅 schema/element-spec/engine/renderer，git log -S""@repo/editor-ui"" -- apps/player 全历史 0 命中；App.tsx:20 从 @repo/renderer 取 SceneRenderer、:321 直挂，:6 注释明确不走 renderToCanvas（导出通路）。判据2不适用：首包 gzip 实测 172348 B（raw 569283，gzip -9，单 chunk，vite 报 174.65kB）；「下降 ≥60KB」无基线可比——player 自建包起未依赖 editor-ui，ad343b1 时该 package.json 尚不存在，3beda27 起依赖表即无 editor-ui",R6,,2026-12-12,无产品改动。测量口径：pnpm --filter @repo/player build + gzip -9 -c dist/assets/*.js | wc -c。与 X10 判 n/a 同因：editor-ui 内不存在第二套元素绘制，故 60KB 下降无起点。后续要做首包瘦身须另立条目并先冻结基线（当前 172348 B 即基线）。
 X13,条件,X,导出从自建绘制切到 renderToCanvas,R1,engine,X07、T32,导出代码净减 + 同帧一致,同帧差异 <0.5%；10s 导出仍成功,backlog,未验证,,,,条件
 X14,条件,X,存量作品/模板按 spec 校验并补默认值,R3,element-spec,X04,迁移脚本 + 校验报告,全量存量文档 parseDoc 通过,backlog,未验证,,,,条件
