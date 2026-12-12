@@ -2,6 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 const EDITOR_URL = "http://localhost:5173";
 const HARNESS_URL = "http://localhost:5175/fixtures/frame-harness.html";
+const PLAYER_URL = "http://localhost:5174";
 
 /**
  * T17 时只配 editor 一条 webServer；T39 追加 frame-harness 5175
@@ -33,6 +34,12 @@ export default defineConfig({
       command:
         "pnpm --filter @repo/e2e build:harness && pnpm --filter @repo/e2e preview:harness",
       url: HARNESS_URL,
+      reuseExistingServer: !process.env["CI"],
+      timeout: 120_000,
+    },
+    {
+      command: "pnpm --filter @repo/player dev",
+      url: PLAYER_URL,
       reuseExistingServer: !process.env["CI"],
       timeout: 120_000,
     },
