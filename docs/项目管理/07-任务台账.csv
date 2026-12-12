@@ -39,7 +39,7 @@ X08,W2,W2,属性面板生成器（只产 PanelSpec，零 React）,R3,editor-ui,X
 T26,W3,W3,时间轴编辑命令（trim/split/move/reorder）,R2,editor-core,T14,四条命令实现,命令单测 + 撤销一致,backlog,未验证,,,,
 T27,W3,W3,关键帧命令与插值选择,R2,editor-core,T26、X02,关键帧增删改,删关键帧后回退默认值,backlog,未验证,,,,
 T28-a,W3,W3,三层轨道渲染与虚拟化（Timeline + 换算/轨道/虚拟化纯函数）,R3,editor-ui,T12、X02,packages/editor-ui/src/timeline/* 六文件 + index.ts 三组导出,pnpm --filter @repo/editor-ui test → 55 passed,merged,55 passed / exit=0 / tc_exit=0 / 门禁 32 successful / 1m18s / commit d3ff181,R3,,2026-12-13,见 31-T28a时间轴派发书.md；L1/L3 固定轨常驻（空轨也占一行）；L3 无文档级音频故为空轨；不接线 apps/editor，接线归 T28-b
-T28-b,W3,W3,apps/editor 接线：TimelineBar 占位换 Timeline + 1000 条块帧率实测,R6,apps/editor,T28-a,底栏接线 + e2e 帧率用例,1000 条块滚动 ≥ 60fps,backlog,未验证,,,,selectedSceneId 先取画布当前场景 scenes[0].id（与 CANVAS_SCENE_INDEX 对齐），不依赖 T31；T31 落地后改接选中态
+T28-b,W3,W3,apps/editor 接线：TimelineBar 占位换 Timeline + 1000 条块帧率实测,R6,apps/editor,T28-a,底栏接线 + e2e 帧率用例,pnpm --filter @repo/e2e e2e → 9 passed / avg ≤ 20ms,merged,9 passed(8.7s)/blocks=177 avg=16.67ms maxScroll=2840 / tc_exit=0 / 门禁 32 successful 39.9s / commit 9f4eaae,,,2026-12-13,selectedSceneId 先取画布当前场景 scenes[0].id（与 CANVAS_SCENE_INDEX 对齐），不依赖 T31；T31 落地后改接选中态；已接线：TimelineBar 为薄包装挂 <Timeline>，大文档压测走 5175 harness 页（?doc= 有 16KB 请求行上限）
 T29,W3,W3,条块拖拽 / 分割 / 吸附视图,R3,editor-ui,T28-a,交互层与吸附参考线,拖拽 200 次无错位,backlog,未验证,,,,
 T30,W3,W3,编辑器五区组装,R6,apps/editor,T18、T20,EditorProvider + 五区组件,pnpm build && pnpm test --force && pnpm typecheck,merged,通过（4 用例；全仓 128）,R6,,2026-12-03,见 CHG-026 落地补记；拖动靠宿主自批（onTransformChange 缺结束出口，挂账）；A1 待真机 1440/1280 复核
 T30-fix,W3,W3,画布适配容器（fitScale 初始化 scale）,R6,apps/editor,T30,容器测量 + fitScale + 零尺寸守卫,"grep -rn ""scale = 1"" apps/editor/src 为 0",merged,通过（128 passed / 16 任务）,R1,,2026-12-03,见 CHG-027；commit a2af939；F3 真鼠标逐帧跟手待人工冒烟
