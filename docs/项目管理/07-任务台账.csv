@@ -53,7 +53,9 @@ T35-b,W4,W4,视觉基线截图 + CI 步骤（样式变更产出 diff）,R4,apps/
 T36,W4,W4,分享令牌与 share-resolve 函数,R5,supabase,T06,Edge Function + 令牌表,匿名用户可读分享文档,backlog,未验证,,,,
 T37,W4,W4,导出任务队列与进度,R5,data,T32,jobs 表 + 实时订阅,失败可重试、进度可见,backlog,未验证,,,,
 T38,W4,W4,素材上传与转码函数,R5,supabase,T06,Storage 策略 + transcode,上传 mp4 自动出缩略图,backlog,未验证,,,,
-T39,W4,W4,E2E 主流程十三条（含同帧一致）,R7,e2e,T30、T33、X07、X10、X12,12 条脚本,全绿且连跑 3 轮稳定,backlog,未验证,,,,改
+T39-a,W4,W4,E2E 刀1：frame-harness 打包入口 + X07 结构四条（vite build/preview 5175）,R7,e2e,T30、T33、X07、X10、X12,harness 入口 + 5175 静态根,pnpm --filter @repo/e2e e2e → 5 passed,merged,"5 passed / exit=0 / 5.4s（冒烟 526ms + X07 四条 125/105/103/103ms）；门禁 Tasks: 32 successful, 32 total / exit=0 / 42.6s",R7,,2026-12-12,落地 62e1a96（9 files +150 -16）：harness/entry.ts（100ms doc + locateFrame/resolveScene 绑 resolveFrame + URL 计数）/ e2e/vite.config.ts（harness-dist + preview 5175）/ html script 改 ../harness/entry.ts / playwright webServer 数组 / package.json 加 build:harness+preview:harness+deps / tsconfig include / spec 去 skip / gitignore append。D3：liveObjectUrls 由入口临时包 URL.createObjectURL/revokeObjectURL 真测，不恒 0。坑：push 两次被拒（8fbc648、2a4799e 均为 docs 先行），rebase 后 hash 87c9d8e→62e1a96；webServer url 不能写根路径（无 index.html 会 404）。
+T39-b,W4,W4,E2E 刀2：像素同帧一致 + 7 条离线主流程（CAN-01/08、TML-03/10、PLY-01/02/03）,R7,e2e,T39-a,像素基线 + 8 条脚本,同帧差 <0.5% 且 7 条全绿,backlog,未验证,,,,依赖 T39-a；须先冻结截图口径（编辑器画布 / 播放页 / renderToCanvas 三者取其二）
+T39-c,W4,W4,E2E 刀3：6 条需后端/导出的主流程（PRJ-01/02/07/10、EXP-01/05）,R7,e2e,T39-a、T33-c 第二步 / T32,后端夹具 + 导出夹具,6 条全绿,backlog,未验证,,,,需本地 supabase 实例与 12s 导出基线
 T40,W4,W4,帧预算打磨与虚拟化调优,R1,engine,T32、X06,性能报告 + 优化提交,1080p 60 元素 ≥ 50fps,backlog,未验证,,,,
 T41,W5,W5,版本历史与回滚,R5,data,T24,快照表 + 回滚接口,回滚后可继续编辑,backlog,未验证,,,,
 T42,W5,W5,回收站与清理任务,R5,data,T41,软删字段 + 定时清理,30 天规则生效,backlog,未验证,,,,
