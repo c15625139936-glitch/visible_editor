@@ -6,8 +6,10 @@
  * 撑破容器，1280 宽下横向溢出（A1 最常见的翻车点），中区与右栏都靠这条兜住。
  */
 import type { CSSProperties } from "react";
+import type { Doc } from "@repo/schema";
 import { EditorProvider } from "./app-provider.tsx";
 import { INITIAL_DOC } from "./fixture.ts";
+import type { DocSource } from "./doc-source.ts";
 import { TopBar } from "./TopBar.tsx";
 import { SceneList } from "./SceneList.tsx";
 import { CanvasArea } from "./CanvasArea.tsx";
@@ -30,9 +32,16 @@ const BOTTOM_STYLE: CSSProperties = { gridColumn: "1 / -1", gridRow: "3", minWid
 /** 中区（画布）：唯一的弹性列，minWidth:0 配合 minmax(0,1fr) 防溢出 */
 const CENTER_STYLE: CSSProperties = { gridRow: "2", gridColumn: "2", minWidth: 0, minHeight: 0 };
 
-export function App() {
+export interface AppProps {
+  readonly initialDoc?: Doc;
+  readonly docSource?: DocSource;
+  readonly docReason?: string;
+}
+
+export function App(props: AppProps) {
+  const initialDoc = props.initialDoc ?? INITIAL_DOC;
   return (
-    <EditorProvider initialDoc={INITIAL_DOC}>
+    <EditorProvider initialDoc={initialDoc}>
       <div data-role="editor-shell" style={SHELL_STYLE}>
         <div style={TOP_STYLE}>
           <TopBar />
@@ -48,6 +57,23 @@ export function App() {
         </div>
         <div style={BOTTOM_STYLE}>
           <TimelineBar />
+        </div>
+        <div
+          data-role="doc-source"
+          style={{
+            position: "fixed",
+            right: 8,
+            bottom: 8,
+            fontSize: 12,
+            opacity: 0.75,
+            background: "#fff",
+            border: "1px solid #d8d8d8",
+            borderRadius: 4,
+            padding: "2px 6px",
+            zIndex: 10,
+          }}
+        >
+          {`doc-source=${props.docSource ?? "fixture"} reason=${props.docReason ?? "none"}`}
         </div>
       </div>
     </EditorProvider>

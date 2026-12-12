@@ -98,6 +98,9 @@ importers:
 
   apps/editor:
     dependencies:
+      '@repo/data':
+        specifier: workspace:*
+        version: link:../../packages/data
       '@repo/editor-ui':
         specifier: workspace:*
         version: link:../../packages/editor-ui
@@ -113,6 +116,9 @@ importers:
       '@repo/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@supabase/supabase-js':
+        specifier: 'catalog:'
+        version: 2.120.0
       react:
         specifier: 'catalog:'
         version: 19.3.1

@@ -14,10 +14,12 @@
     "react": "catalog:",
     "react-dom": "catalog:",
     "@repo/schema": "workspace:*",
+    "@repo/data": "workspace:*",
     "@repo/element-spec": "workspace:*",
     "@repo/engine": "workspace:*",
     "@repo/editor-ui": "workspace:*",
-    "@repo/ui": "workspace:*"
+    "@repo/ui": "workspace:*",
+    "@supabase/supabase-js": "catalog:"
   },
   "devDependencies": {
     "@types/react": "catalog:",
