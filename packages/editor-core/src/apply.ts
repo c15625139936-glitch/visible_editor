@@ -1,0 +1,150 @@
+/**
+ * 命令执行层（T26-a）：先校验再改，失败返回 ok:false，绝不抛（D8）。
+ *
+ * 本刀只落地时间轴真正需要的两条：element.patch（含 timing.start/duration）
+ * 与 keyframe.move。其余 16 条返回 VALIDATION「未实现」，由 T26-b / T27 补齐。
+ *
+ * 值域与跨字段约束一律交给 schema 兜底（Scene.safeParse）：元素时间区间不得
+ * 超出场景时长、关键帧必须严格递增，这两条已在 schema 的 superRefine 里，
+ * 本层再写一遍只会形成两套口径。
+ */
+import { Scene } from "@repo/schema";
+import type { Doc, Element } from "@repo/schema";
+import type {
+  ApplyCommand,
+  CommandKind,
+  CommandResult,
+  DocCommand,
+  ElementPatchCommand,
+  InvertCommand,
+  KeyframeMoveCommand,
+} from "./commands";
+
+/** 根段禁写：props 只由 T27 写；localAnim / id / type 不可经补丁改 */
+const FORBIDDEN_ROOTS = new Set(["props", "localAnim", "id", "type"]);
+
+export const IMPLEMENTED_KINDS = ["element.patch", "keyframe.move"] as const satisfies readonly CommandKind[];
+
+function splitPath(path: string): { head: string; tail: string | null } {
+  const dot = path.indexOf(".");
+  if (dot < 0) return { head: path, tail: null };
+  const head = path.slice(0, dot);
+  const tail = path.slice(dot + 1);
+  if (tail === "" || tail.includes(".")) throw new Error(`路径只支持最多两层：${path}`);
+  return { head, tail };
+}
+
+/** 结构共享的点分赋值：只换被触到的两层对象 */
+function setAtPath(element: Element, path: string, value: unknown): Element {
+  const { head, tail } = splitPath(path);
+  if (tail === null) return { ...element, [head]: value } as Element;
+  const nested = (element as unknown as Record<string, unknown>)[head];
+  if (typeof nested !== "object" || nested === null) throw new Error(`路径 ${path} 的中段不是对象`);
+  return { ...element, [head]: { ...(nested as Record<string, unknown>), [tail]: value } } as Element;
+}
+
+function getAtPath(element: Element, path: string): unknown {
+  const { head, tail } = splitPath(path);
+  const value = (element as unknown as Record<string, unknown>)[head];
+  if (tail === null) return value;
+  if (typeof value !== "object" || value === null) return undefined;
+  return (value as Record<string, unknown>)[tail];
+}
+
+function fail(kind: "VALIDATION" | "NOT_FOUND", message: string): CommandResult {
+  return { ok: false, error: { kind, message } };
+}
+
+function replaceScene(doc: Doc, scene: Scene): Doc {
+  const index = doc.scenes.findIndex((item) => item.id === scene.id);
+  if (index < 0) return doc;
+  const scenes = doc.scenes.slice();
+  scenes[index] = scene;
+  return { ...doc, scenes };
+}
+
+function acceptScene(doc: Doc, scene: Scene): CommandResult {
+  const check = Scene.safeParse(scene);
+  if (!check.success) return fail("VALIDATION", check.error.issues[0]?.message ?? "场景校验失败");
+  return { ok: true, doc: replaceScene(doc, scene) };
+}
+
+function applyElementPatch(doc: Doc, command: ElementPatchCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const index = scene.elements.findIndex((item) => item.id === command.elementId);
+  const element = index < 0 ? undefined : scene.elements[index];
+  if (element === undefined) return fail("NOT_FOUND", `元素不存在：${command.elementId}`);
+
+  const root = command.path.split(".")[0] ?? "";
+  if (FORBIDDEN_ROOTS.has(root)) return fail("VALIDATION", `路径禁写：${command.path}`);
+
+  let next: Element;
+  try {
+    next = setAtPath(element, command.path, command.value);
+  } catch (error) {
+    return fail("VALIDATION", error instanceof Error ? error.message : String(error));
+  }
+
+  const elements = scene.elements.slice();
+  elements[index] = next;
+  return acceptScene(doc, { ...scene, elements });
+}
+
+function applyKeyframeMove(doc: Doc, command: KeyframeMoveCommand): CommandResult {
+  if (command.fromMs === command.toMs) return fail("VALIDATION", "起点与目标相同");
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+
+  const trackIndex = scene.animations.findIndex(
+    (track) => track.targetId === command.elementId && track.property === command.property,
+  );
+  const track = trackIndex < 0 ? undefined : scene.animations[trackIndex];
+  if (track === undefined) return fail("NOT_FOUND", `动画轨不存在：${command.elementId}/${command.property}`);
+  if (track.keyframes.some((frame) => frame.t === command.toMs)) {
+    return fail("VALIDATION", `目标时间已有关键帧：${command.toMs}ms`);
+  }
+  const frameIndex = track.keyframes.findIndex((frame) => frame.t === command.fromMs);
+  const moved = frameIndex < 0 ? undefined : track.keyframes[frameIndex];
+  if (moved === undefined) return fail("NOT_FOUND", `关键帧不存在：${command.fromMs}ms`);
+
+  const keyframes = track.keyframes.slice();
+  keyframes[frameIndex] = { ...moved, t: command.toMs };
+  for (let i = 1; i < keyframes.length; i += 1) {
+    const prev = keyframes[i - 1];
+    const cur = keyframes[i];
+    if (prev === undefined || cur === undefined) continue;
+    if (cur.t <= prev.t) return fail("VALIDATION", "平移后关键帧不再严格递增");
+  }
+
+  const animations = scene.animations.slice();
+  animations[trackIndex] = { ...track, keyframes };
+  return acceptScene(doc, { ...scene, animations });
+}
+
+export const applyCommand: ApplyCommand = (doc, command) => {
+  switch (command.kind) {
+    case "element.patch":
+      return applyElementPatch(doc, command);
+    case "keyframe.move":
+      return applyKeyframeMove(doc, command);
+    default: {
+      const kind: DocCommand["kind"] = command.kind;
+      return fail("VALIDATION", `命令尚未实现（T26-b / T27）：${kind}`);
+    }
+  }
+};
+
+/** 逆命令只服务「撤销一致」验收；运行时撤销走 doc 快照对（T14-a D1） */
+export const invertCommand: InvertCommand = (docBefore, command) => {
+  if (command.kind === "element.patch") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    const element = scene?.elements.find((item) => item.id === command.elementId);
+    if (element === undefined) return null;
+    return { ...command, value: getAtPath(element, command.path) };
+  }
+  if (command.kind === "keyframe.move") {
+    return { ...command, fromMs: command.toMs, toMs: command.fromMs };
+  }
+  return null;
+};
