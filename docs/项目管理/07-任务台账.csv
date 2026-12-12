@@ -22,7 +22,8 @@ T10,W1,W1,时钟：audio 与 rAF 双源同步,R1,engine,T02,查询式双源时�
 T11,W1,W1,五种缓动与插值,R1,engine,T02,`easing.ts`,t=0 / t=1 边界值单测,backlog,未验证,,,,
 T12,W1,W1,resolve 求值：场景定位与元素状态,R1,engine,T02,`locateFrame` + `resolveScene`,fixture 快照匹配（移交 T13）,merged,通过（随 T02 交付，4 用例）,R1,,2026-12-02,见 CHG-011
 T13,W1,W1,标准与压测 fixtures,R1,schema,T01,3 场景文档 + 50 元素文档,schema 解析通过,backlog,未验证,,,,
-T14,W1,W1,文档 store 与撤销栈,R2,editor-core,T03,`createStore` + patch 对,连撤 20 步回到初始态,backlog,未验证,,,,2026-12-11 核实：未开工，仅 T03 在 editor-core；挡住 T26/T27
+T14-a,W1,W1,文档 store 与撤销栈（store 部分）,R2,editor-core,T03,`createStore` + 撤销快照对（`packages/editor-core/src/store.ts`）,pnpm --filter @repo/editor-core test → 12 passed；连撤 20 步回到初始态,merged,12 passed / 198ms / tc_exit=0 / 门禁 32 successful 30.5s / commit 2da6cd6,,,2026-12-13,快照式撤销（before/after 引用），不推导逆命令：applyCommand/invertCommand 语义归 T26/T27；宿主接线拆到 T14-b
+T14-b,W1,W1,apps/editor 接入文档 store + 撤销/重做快捷键,R6,apps/editor,T14-a,`app-provider` 换 `createStore` + Cmd/Ctrl+Z、Shift+Cmd/Ctrl+Z,撤销后画布回到上一步且可重做,backlog,未验证,,,,T14-a 只交 editor-core；宿主仍用 useState(doc)，撤销在应用里尚不可见
 T15,W1,W1,选中、层级、编组命令,R2,editor-core,T03,对应命令实现,嵌套编组单测,backlog,未验证,,,,
 T16,W1,W1,几何命令与吸附计算,R2,editor-core,T03,move/resize/rotate/align/snap,吸附阈值单测,backlog,未验证,,,,
 T17,W1,W1,用例骨架与 E2E 工程,R7,e2e,—,Playwright 配置 + 冒烟用例（测试账号脚本待 T33-c 第二步）,"pnpm --filter @repo/e2e e2e → 1 passed, 4 skipped",merged,"1 passed, 4 skipped / exit=0（冷启动 2.1s，冒烟 490ms）；门禁 Tasks: 32 successful, 32 total / exit=0 / 40.0s；五区计数 scene-item=2 / canvasarea=1 / inspectorpanel=1 / timelinebar=1；x07 四条仍 skip",R7,,2026-12-12,落地 27c9bf2（8 files +151）：@repo/e2e + tsconfig + globals.d.ts（declare global）+ playwright.config（单 webServer 5173 / workers 1 / reuseExistingServer=!CI）+ smoke.spec + editor vite.config 加 optimizeDeps.include=[@supabase/supabase-js] + workspace packages 加 e2e / catalog 加 @playwright/test ^1.66.0。坑：冷 dev 首见动态 import 触发 re-optimize 整页 reload，5s 断言窗口被打空；@repo/data 是 linked 包不能 include；根无 playwright 需 --filter；.gitignore 误插 test-results 连做三次去重才复原。遗留：x07 四条待 T39（frame-harness.bundle.js 未建）；测试账号脚本待本地 supabase（T33-c 第二步）；player 5174 / 静态根 5175 未进 webServer。
@@ -36,7 +37,7 @@ T23,W2,W2,类型化查询层（项目/文档/素材）,R5,data,T04,12 个函数�
 T24,W2,W2,自动保存与本地草稿,R5,data,T23,防抖保存 + 乐观锁,断网重连不丢改动,merged,已验收,e17f551,,,CHG-034；41 passed；B10 落盘失败降级；删未知文件已入纪律
 T25,W2,W2,RLS 越权矩阵集成测试,R7,data,T06,双账号用例集,所有拒绝路径断言通过,merged,通过（36 格单值断言；M6 三条各红；逼出 T23 conflictOn 越权泄漏）,a01331e,,,CHG-035；探针 testing/probe-storage-select.mjs 已留可复跑
 X08,W2,W2,属性面板生成器（只产 PanelSpec，零 React）,R3,editor-ui,X04、T08,panel-spec.ts + CONTROL_BINDINGS,四种元素面板零硬编码；临时加字段即自动出现,merged,通过（9 用例）,R3,asset 降级为 URL 输入（T21/T22）,2026-12-02,见 CHG-022
-T26,W3,W3,时间轴编辑命令（trim/split/move/reorder）,R2,editor-core,T14,四条命令实现,命令单测 + 撤销一致,backlog,未验证,,,,
+T26,W3,W3,时间轴编辑命令（trim/split/move/reorder）,R2,editor-core,T14-a,四条命令实现,命令单测 + 撤销一致,backlog,未验证,,,,
 T27,W3,W3,关键帧命令与插值选择,R2,editor-core,T26、X02,关键帧增删改,删关键帧后回退默认值,backlog,未验证,,,,
 T28-a,W3,W3,三层轨道渲染与虚拟化（Timeline + 换算/轨道/虚拟化纯函数）,R3,editor-ui,T12、X02,packages/editor-ui/src/timeline/* 六文件 + index.ts 三组导出,pnpm --filter @repo/editor-ui test → 55 passed,merged,55 passed / exit=0 / tc_exit=0 / 门禁 32 successful / 1m18s / commit d3ff181,R3,,2026-12-13,见 31-T28a时间轴派发书.md；L1/L3 固定轨常驻（空轨也占一行）；L3 无文档级音频故为空轨；不接线 apps/editor，接线归 T28-b
 T28-b,W3,W3,apps/editor 接线：TimelineBar 占位换 Timeline + 1000 条块帧率实测,R6,apps/editor,T28-a,底栏接线 + e2e 帧率用例,pnpm --filter @repo/e2e e2e → 9 passed / avg ≤ 20ms,merged,9 passed(8.7s)/blocks=177 avg=16.67ms maxScroll=2840 / tc_exit=0 / 门禁 32 successful 39.9s / commit 9f4eaae,,,2026-12-13,selectedSceneId 先取画布当前场景 scenes[0].id（与 CANVAS_SCENE_INDEX 对齐），不依赖 T31；T31 落地后改接选中态；已接线：TimelineBar 为薄包装挂 <Timeline>，大文档压测走 5175 harness 页（?doc= 有 16KB 请求行上限）
