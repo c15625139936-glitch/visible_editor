@@ -4,6 +4,12 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   plugins: [react()],
   server: { port: 5173, strictPort: true },
+  // T17：doc-source 用动态 import() 取 data 层（T33-c D3 的按需加载）。
+  // 预构建必须包含 supabase-js，否则冷启动时 Vite 在运行期才首次发现这个依赖，
+  // 会触发 re-optimize + 整页 reload，把 Playwright 的首屏断言打空（T39 全体用例都会随机红）。
+  optimizeDeps: {
+    include: ["@supabase/supabase-js"],
+  },
   test: {
     environment: "jsdom",
     globals: false,
