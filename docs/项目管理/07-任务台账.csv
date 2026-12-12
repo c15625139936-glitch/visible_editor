@@ -38,8 +38,9 @@ T25,W2,W2,RLS 越权矩阵集成测试,R7,data,T06,双账号用例集,所有拒�
 X08,W2,W2,属性面板生成器（只产 PanelSpec，零 React）,R3,editor-ui,X04、T08,panel-spec.ts + CONTROL_BINDINGS,四种元素面板零硬编码；临时加字段即自动出现,merged,通过（9 用例）,R3,asset 降级为 URL 输入（T21/T22）,2026-12-02,见 CHG-022
 T26,W3,W3,时间轴编辑命令（trim/split/move/reorder）,R2,editor-core,T14,四条命令实现,命令单测 + 撤销一致,backlog,未验证,,,,
 T27,W3,W3,关键帧命令与插值选择,R2,editor-core,T26、X02,关键帧增删改,删关键帧后回退默认值,backlog,未验证,,,,
-T28,W3,W3,三层轨道渲染与虚拟化,R3,editor-ui,T12、X02,Timeline 组件,1000 条块滚动 60fps,backlog,未验证,,,,2026-12-11 核实：dep T12/X02 均 merged，已解锁
-T29,W3,W3,条块拖拽 / 分割 / 吸附视图,R3,editor-ui,T28,交互层与吸附参考线,拖拽 200 次无错位,backlog,未验证,,,,
+T28-a,W3,W3,三层轨道渲染与虚拟化（Timeline + 换算/轨道/虚拟化纯函数）,R3,editor-ui,T12、X02,packages/editor-ui/src/timeline/* 六文件 + index.ts 三组导出,pnpm --filter @repo/editor-ui test → 55 passed,merged,55 passed / exit=0 / tc_exit=0 / 门禁 32 successful / 1m18s / commit d3ff181,R3,,2026-12-13,见 31-T28a时间轴派发书.md；L1/L3 固定轨常驻（空轨也占一行）；L3 无文档级音频故为空轨；不接线 apps/editor，接线归 T28-b
+T28-b,W3,W3,apps/editor 接线：TimelineBar 占位换 Timeline + 1000 条块帧率实测,R6,apps/editor,T28-a,底栏接线 + e2e 帧率用例,1000 条块滚动 ≥ 60fps,backlog,未验证,,,,selectedSceneId 先取画布当前场景 scenes[0].id（与 CANVAS_SCENE_INDEX 对齐），不依赖 T31；T31 落地后改接选中态
+T29,W3,W3,条块拖拽 / 分割 / 吸附视图,R3,editor-ui,T28-a,交互层与吸附参考线,拖拽 200 次无错位,backlog,未验证,,,,
 T30,W3,W3,编辑器五区组装,R6,apps/editor,T18、T20,EditorProvider + 五区组件,pnpm build && pnpm test --force && pnpm typecheck,merged,通过（4 用例；全仓 128）,R6,,2026-12-03,见 CHG-026 落地补记；拖动靠宿主自批（onTransformChange 缺结束出口，挂账）；A1 待真机 1440/1280 复核
 T30-fix,W3,W3,画布适配容器（fitScale 初始化 scale）,R6,apps/editor,T30,容器测量 + fitScale + 零尺寸守卫,"grep -rn ""scale = 1"" apps/editor/src 为 0",merged,通过（128 passed / 16 任务）,R1,,2026-12-03,见 CHG-027；commit a2af939；F3 真鼠标逐帧跟手待人工冒烟
 T31,W3,W3,场景切换与左右栏联动,R6,apps/editor,T30,场景态与选中态同步逻辑,切场景后选中态清空,backlog,未验证,,,,
@@ -57,7 +58,7 @@ T39-a,W4,W4,E2E 刀1：frame-harness 打包入口 + X07 结构四条（vite buil
 T39-b1,W4,W4,E2E 刀2-b1：播放页三条主流程（PLY-01/02/03）,R7,e2e,T39-a,e2e/player-playback.spec.ts,pnpm --filter @repo/e2e e2e → 8 passed,merged,"8 passed / exit=0 / 12.7s（PLY-01 1.2s / PLY-02 381ms / PLY-03 2.3s）；门禁 Tasks: 32 successful, 32 total / exit=0 / 1m8s",R7,,2026-12-12,落地 30cd299（2 files +66）：三场景 doc（500ms×3）在用例内构造并 base64url 进 ?doc=；断言读 player-stats 的 scene=i/3 与 playing=1→0、t=1499。三条均按产品现状降级：方向键翻页 / present 页内动画与音频跟随 / 末页已结束提示 / 场景转场均未实现（见 06 缺项清单），不视为已交付。
 T39-b2,W4,W4,E2E 刀2-b2：同帧像素一致（播放页宿主 vs renderToCanvas 离屏）,R7,e2e,T39-b1,像素基线 + 冻结截图口径,同帧差 <0.5%,backlog,未验证,,,,需扩展 harness 支持任意 doc + 任意 t；需 pngjs + pixelmatch；编辑器侧无时间轴、无法 seek 到任意 t，宿主代表取播放页
 T39-c,W4,W4,E2E 刀3：6 条需后端/导出的主流程（PRJ-01/02/07/10、EXP-01/05）,R7,e2e,T39-a、T33-c 第二步 / T32,后端夹具 + 导出夹具,6 条全绿,backlog,未验证,,,,需本地 supabase 实例与 12s 导出基线
-T39-d,W4,W4,E2E 刀4：CAN-01/08 + TML-03/10（依赖编辑器命令面）,R7,e2e,T14、T15、T16、T28、T29,素材库拖入 + 播放头拖动夹具,4 条全绿,backlog,未验证,,,,apps/editor 当前无素材库组件、TimelineBar 仍「占位·未接入 T28」，四条均无法执行；先等命令面落地
+T39-d,W4,W4,E2E 刀4：CAN-01/08 + TML-03/10（依赖编辑器命令面）,R7,e2e,T14、T15、T16、T28-a、T29,素材库拖入 + 播放头拖动夹具,4 条全绿,backlog,未验证,,,,apps/editor 当前无素材库组件、TimelineBar 仍「占位·未接入 T28」，四条均无法执行；先等命令面落地
 T40,W4,W4,帧预算打磨与虚拟化调优,R1,engine,T32、X06,性能报告 + 优化提交,1080p 60 元素 ≥ 50fps,backlog,未验证,,,,
 T41,W5,W5,版本历史与回滚,R5,data,T24,快照表 + 回滚接口,回滚后可继续编辑,backlog,未验证,,,,
 T42,W5,W5,回收站与清理任务,R5,data,T41,软删字段 + 定时清理,30 天规则生效,backlog,未验证,,,,
