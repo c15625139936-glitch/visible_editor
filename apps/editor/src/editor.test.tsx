@@ -128,7 +128,10 @@ describe("整树装配冒烟", () => {
     expect(container.querySelector('[data-role="editor-shell"]')).not.toBeNull();
     expect(container.querySelector('[data-role="ui-viewport"]')).not.toBeNull();
     expect(container.querySelector('[data-role="ui-element-layer"]')).not.toBeNull();
-    // T30 底栏是静态占位，区里零 t 求值——只验它在，不验内容
+    // T28-b 起底栏接真时间轴：区还在，区内换成 Timeline 的三条轨道
     expect(container.querySelector('[data-role="editor-timelinebar"]')).not.toBeNull();
+    expect(container.querySelector('[data-role="timeline"]')).not.toBeNull();
+    // fixture 两场景各 5000ms：L1 两块 + 选中场景（scene-1）的两元素一音频 = 5 块
+    expect(container.querySelectorAll('[data-role="timeline-block"]')).toHaveLength(5);
   });
 });

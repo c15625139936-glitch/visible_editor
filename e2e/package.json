@@ -13,12 +13,17 @@
   "devDependencies": {
     "@playwright/test": "catalog:",
     "@types/node": "^26.6.11",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:"
   },
   "dependencies": {
     "@repo/schema": "workspace:*",
     "@repo/engine": "workspace:*",
-    "@repo/renderer": "workspace:*"
+    "@repo/renderer": "workspace:*",
+    "@repo/editor-ui": "workspace:*",
+    "react": "catalog:",
+    "react-dom": "catalog:"
   }
 }

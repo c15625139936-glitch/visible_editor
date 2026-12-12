@@ -233,6 +233,9 @@ importers:
 
   e2e:
     dependencies:
+      '@repo/editor-ui':
+        specifier: workspace:*
+        version: link:../packages/editor-ui
       '@repo/engine':
         specifier: workspace:*
         version: link:../packages/engine
@@ -242,6 +245,12 @@ importers:
       '@repo/schema':
         specifier: workspace:*
         version: link:../packages/schema
+      react:
+        specifier: 'catalog:'
+        version: 19.3.1
+      react-dom:
+        specifier: 'catalog:'
+        version: 19.3.1(react@19.3.1)
     devDependencies:
       '@playwright/test':
         specifier: 'catalog:'
@@ -249,6 +258,12 @@ importers:
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
+      '@types/react':
+        specifier: 'catalog:'
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: 'catalog:'
+        version: 19.3.0(@types/react@19.3.3)
       typescript:
         specifier: 'catalog:'
         version: 5.9.3

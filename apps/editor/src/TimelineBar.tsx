@@ -1,78 +1,29 @@
 /**
- * 底栏：时间轴占位（T30 五区之一）。
+ * 底栏：时间轴（T28-b 接线）。
  *
- * **纯静态占位**：只画几条硬编码的 L1 场景条块，用来占住底栏这一格、
- * 让五区布局看起来完整。明确不做：接 T28 三层轨道、任何 `t` 求值、任何
- * `resolveScene` 调用——本文件不许 import engine。
+ * T30 的静态占位在这里整块替换：数据来自 `useEditor().doc`，组件是
+ * `@repo/editor-ui` 的 `<Timeline>`（L1 场景轨 / L2 选中场景 / L3 全局轨）。
  *
- * 条块数量与宽度都写死，不读 doc：读 doc 会变成"假装联动"，比空着更误导。
- * 等 T28 开工再整块替换。
+ * `selectedSceneId` 取 `doc.scenes[0].id`：画布当前渲染的就是 `CANVAS_SCENE_INDEX = 0`
+ * （app-provider 的内部常量），时间轴 L2 跟着画布走，才不会「轴上一套、画布一套」。
+ * T31 把选中场景提到 provider 后再改接那里，届时本文件只换一个 id 来源。
+ *
+ * 外层保留 `data-role="editor-timelinebar"`：T30 装配冒烟断的是「这个区在不在」，
+ * 换内部组件不该顺手把区的标识也换掉——区的存在与组件内部结构是两件事。
  */
 import type { CSSProperties, ReactNode } from "react";
+import { Timeline } from "@repo/editor-ui";
+import { useEditor } from "./app-provider.tsx";
 
-const BAR_STYLE: CSSProperties = {
-  display: "flex",
-  alignItems: "stretch",
-  gap: "var(--space-2)",
-  height: "100%",
-  padding: "var(--space-3)",
-  borderTop: "var(--border-width) solid var(--color-border)",
-  backgroundColor: "var(--color-bg-surface)",
-  fontFamily: "var(--font-family-ui)",
-  fontSize: "var(--font-size-sm)",
-  overflowX: "auto",
-};
-
-const LABEL_STYLE: CSSProperties = {
-  alignSelf: "center",
-  color: "var(--color-text-muted)",
-  whiteSpace: "nowrap",
-};
-
-const TRACK_STYLE: CSSProperties = {
-  display: "flex",
-  flex: "1 1 auto",
-  alignItems: "center",
-  gap: "var(--space-1)",
-  minWidth: 0,
-};
-
-const CLIP_STYLE: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  height: "var(--space-5)",
-  padding: "0 var(--space-2)",
-  borderRadius: "var(--radius-sm)",
-  color: "var(--color-text)",
-  backgroundColor: "var(--color-bg-disabled)",
-  whiteSpace: "nowrap",
-};
-
-/** 硬编码占位条块：宽窄只是视觉示意，不代表真实时长 */
-const PLACEHOLDER_CLIPS: readonly { id: string; label: string; basis: string }[] = [
-  { id: "ph-1", label: "场景 1", basis: "3 30%" },
-  { id: "ph-2", label: "场景 2", basis: "2 20%" },
-  { id: "ph-3", label: "（预留）", basis: "1 10%" },
-];
+const WRAP_STYLE: CSSProperties = { width: "100%", height: "100%", minWidth: 0 };
 
 export function TimelineBar(): ReactNode {
+  const { doc } = useEditor();
+  const sceneId = doc.scenes[0]?.id;
+  if (sceneId === undefined) return null;
   return (
-    <footer data-role="editor-timelinebar" style={BAR_STYLE}>
-      <span data-role="editor-timeline-label" style={LABEL_STYLE}>
-        时间轴（占位 · 未接入 T28）
-      </span>
-      <div data-role="editor-timeline-track" style={TRACK_STYLE}>
-        {PLACEHOLDER_CLIPS.map((clip) => (
-          <div
-            key={clip.id}
-            data-role="editor-timeline-clip"
-            style={{ ...CLIP_STYLE, flex: clip.basis }}
-          >
-            {clip.label}
-          </div>
-        ))}
-      </div>
-    </footer>
+    <div data-role="editor-timelinebar" style={WRAP_STYLE}>
+      <Timeline doc={doc} selectedSceneId={sceneId} />
+    </div>
   );
 }
