@@ -46,3 +46,36 @@ export {
 } from "./canvas/hit-test";
 export { ElementLayer, type ElementLayerProps } from "./canvas/ElementLayer";
 export { SelectionBox, type SelectionBoxProps } from "./canvas/SelectionBox";
+
+export {
+  DEFAULT_PX_PER_MS,
+  FALLBACK_VIEWPORT_PX,
+  MAX_VIEWPORT_PX,
+  MIN_BLOCK_WIDTH_PX,
+  OVERSCAN_PX,
+  ROW_HEIGHT_PX,
+  RULER_HEIGHT_PX,
+  TIMELINE_ZOOM,
+  clampPxPerMs,
+  msToPx,
+  pxToMs,
+  rulerStepMs,
+  sceneStarts,
+  timelineTotalMs,
+  visibleWindow,
+  type TimelineWindow,
+} from "./timeline/layout";
+export {
+  L1_ROW_KEY,
+  L3_LABEL,
+  L3_ROW_KEY,
+  buildTracks,
+  placeBlocks,
+  type BlockKind,
+  type LaneId,
+  type PlacedBlock,
+  type TimelineBlock,
+  type TimelineRow,
+  type TrackSet,
+} from "./timeline/tracks";
+export { Timeline, type TimelineProps } from "./timeline/Timeline";
