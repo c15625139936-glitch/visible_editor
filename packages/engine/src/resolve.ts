@@ -4,12 +4,13 @@
  * 同一组入参必然得到同一帧——本文件所有函数不读 Date.now / Math.random，
  * 无模块级可变状态，这是导出可复现的基础（40 号规则：engine 求值纯函数）。
  *
- * T02 阶段只做"静态帧"：
- * - 动画轨（scene.animations）在这里被读出但**忽略**，不做关键帧插值；
- *   W1 的 T11/T12 只向 ResolvedElement.props 填值，不改形状。
+ * T02 静态帧 + T11 关键帧插值：
+ * - scene.animations 按 (targetId, property) 命中元素并填充 ResolvedElement.props；
+ *   T11 用五种缓动做分段插值，ResolvedElement / SceneSnapshot 形状未变。
  * - props 覆盖表恒为空对象：属性一律回落元素静态值（元素本体即真相）。
  */
-import type { AnimatableProperty, Doc, Element, Scene } from "@repo/schema";
+import type { AnimatableProperty, AnimationTrack, Doc, Element, Scene } from "@repo/schema";
+import { ease } from "./easing";
 import type { Frame } from "./frame";
 
 /**
@@ -76,15 +77,63 @@ export function resolveScene(scene: Scene, t: number): SceneSnapshot {
     .map((element, docIndex) => ({ element, docIndex }))
     .sort((a, b) => a.element.zIndex - b.element.zIndex || a.docIndex - b.docIndex);
 
-  const elements: ResolvedElement[] = ordered.map(({ element }) => ({
-    element,
-    visible:
+  const elements: ResolvedElement[] = ordered.map(({ element }) => {
+    const visible =
       withinScene &&
       t >= element.timing.start &&
-      t < element.timing.start + element.timing.duration,
-    // T02 不做插值：scene.animations 全部忽略，覆盖表恒空（W1 T11/T12 往里填）
-    props: {},
-  }));
+      t < element.timing.start + element.timing.duration;
+    return {
+      element,
+      visible,
+      // 不可见元素给空表：区间外采样会把动画夹在端点上，渲染那一刻会闪一下末值
+      props: visible ? sampleTracks(scene, element, t) : {},
+    };
+  });
 
   return { localT: t, elements };
+}
+
+/**
+ * 采样一条关键帧轨在元素内时刻 localT 的值（T11）。
+ *
+ * 分段规则：落点在两帧之间时，用**左端帧**的 easing 把归一化进度 u 变换后线性插值；
+ * 落点在首帧之前 / 末帧之后夹平到端点值，不外插。
+ */
+export function sampleKeyframes(
+  keyframes: AnimationTrack["keyframes"],
+  localT: number,
+): number | null {
+  const first = keyframes[0];
+  const last = keyframes[keyframes.length - 1];
+  if (first === undefined || last === undefined) return null;
+  if (localT <= first.t) return first.value;
+  if (localT >= last.t) return last.value;
+  for (let i = 0; i < keyframes.length - 1; i += 1) {
+    const from = keyframes[i];
+    const to = keyframes[i + 1];
+    if (from === undefined || to === undefined) continue;
+    if (localT < to.t) {
+      const span = to.t - from.t;
+      const u = span <= 0 ? 1 : (localT - from.t) / span;
+      return from.value + (to.value - from.value) * ease(from.easing, u);
+    }
+  }
+  return last.value;
+}
+
+/** 元素在当前时刻的全部动画轨覆盖表；可见性由调用方判断，这里不重复 */
+function sampleTracks(
+  scene: Scene,
+  element: Element,
+  t: number,
+): Partial<Record<AnimatableProperty, number>> {
+  const localT = t - element.timing.start;
+  const props: Partial<Record<AnimatableProperty, number>> = {};
+  for (const track of scene.animations) {
+    if (track.targetId !== element.id) continue;
+    const value = sampleKeyframes(track.keyframes, localT);
+    if (value === null || !Number.isFinite(value)) continue;
+    props[track.property] = value;
+  }
+  return props;
 }

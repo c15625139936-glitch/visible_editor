@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { SCHEMA_VERSION } from "@repo/schema";
 import type { Doc, Element, Scene } from "@repo/schema";
+import { ease } from "./easing";
 import { locateFrame, resolveScene } from "./resolve";
 
 function makeTextElement(
@@ -37,7 +38,7 @@ function makeTextElement(
 
 /**
  * 场景夹具：文档顺序 b(z=2) / a(z=1) / c(z=1，后半段消失)，
- * 并挂一条 x 动画轨，用来验证 T02 确实忽略插值（props 恒空）。
+ * 并挂一条 x 动画轨，用来验证 T11 的分段插值与帧外夹平。
  */
 const scene: Scene = {
   id: "s1",
@@ -70,14 +71,14 @@ const doc: Doc = {
   scenes: [scene, { ...scene, id: "s2", duration: 2000, elements: [], animations: [] }],
 };
 
-describe("resolveScene（静态帧）", () => {
+describe("resolveScene（求值 + 插值）", () => {
   it("t=0 返回全部元素，按 zIndex 稳定排序、相同 z 保持文档顺序", () => {
     const snapshot = resolveScene(scene, 0);
     expect(snapshot.elements).toHaveLength(3);
     expect(snapshot.elements.map((r) => r.element.id)).toEqual(["a", "c", "b"]);
     expect(snapshot.elements.every((r) => r.visible)).toBe(true);
-    // 动画轨被忽略：即使 a 挂着 x 轨，覆盖表仍为空
-    expect(snapshot.elements.map((r) => r.props)).toEqual([{}, {}, {}]);
+    // T11：a 挂着 x 轨，t=0 命中首帧 0.1；c / b 无轨，覆盖表为空
+    expect(snapshot.elements.map((r) => r.props)).toEqual([{ x: 0.1 }, {}, {}]);
   });
 
   it("t 落在场景区间外时全部 visible=false，不抛错且数组形状不变", () => {
@@ -93,6 +94,36 @@ describe("resolveScene（静态帧）", () => {
       ["c", false],
       ["b", true],
     ]);
+  });
+
+  it("T11：区间内插值、帧外夹平、不可见元素不填覆盖表", () => {
+    const midT = resolveScene(scene, 1000);
+    expect(midT.elements[0]?.props.x).toBeCloseTo(0.3, 12);
+    // 末帧之后夹平到末值，不外插
+    expect(resolveScene(scene, 3500).elements[0]?.props.x).toBe(0.5);
+    // c 在 2500ms 已不可见，不给覆盖表，避免渲染闪末值
+    expect(resolveScene(scene, 2500).elements[1]?.props).toEqual({});
+  });
+
+  it("T11：段内按左端帧 easing 插值", () => {
+    const eased: Scene = {
+      ...scene,
+      animations: [
+        {
+          targetId: "a",
+          property: "opacity",
+          keyframes: [
+            { t: 0, value: 0, easing: "easeOut" },
+            { t: 1000, value: 1, easing: "linear" },
+          ],
+        },
+      ],
+    };
+    expect(resolveScene(eased, 200).elements[0]?.props.opacity).toBeCloseTo(
+      ease("easeOut", 0.2),
+      12,
+    );
+    expect(resolveScene(eased, 1200).elements[0]?.props.opacity).toBe(1);
   });
 
   it("同一 t 求值两次结果深比较相等（纯函数）", () => {
