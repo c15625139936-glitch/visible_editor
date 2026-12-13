@@ -172,7 +172,7 @@ describe("未实现命令与撤销一致", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("VALIDATION");
-    expect(IMPLEMENTED_KINDS).toHaveLength(7);
+    expect(IMPLEMENTED_KINDS).toHaveLength(8);
   });
 
   it("element.patch 逆后再 apply，文档回到原状", () => {
@@ -543,5 +543,102 @@ describe("applyCommand · keyframe.add / remove / setValue（T27）", () => {
     expect(back.ok).toBe(true);
     if (!back.ok) return;
     expect(frameValue(back.doc, 1000)).toBe(0.5);
+  });
+});
+
+describe("applyCommand · scene.trim（T26-b2）", () => {
+  const cmd = (durationMs: number) =>
+    ({ kind: "scene.trim", sceneId: "s1", durationMs }) as const;
+
+  const withCue = (loop: boolean) => {
+    const doc = makeDoc();
+    doc.scenes[0]!.audio.push({
+      id: "cue-1",
+      src: "http://localhost:5174/demo-audio.wav",
+      start: 0,
+      duration: 1000,
+      volume: 1,
+      loop,
+      fadeIn: 0,
+      fadeOut: 0,
+    });
+    return doc;
+  };
+
+  it("加长场景只改 duration，元素不动", () => {
+    const result = applyCommand(makeDoc(), cmd(6000));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(scene0(result.doc).duration).toBe(6000);
+    expect(scene0(result.doc).elements[0]?.timing).toEqual({ start: 0, duration: 3000 });
+  });
+
+  it("缩短场景把越尾元素的 duration 钳到新时长", () => {
+    const result = applyCommand(makeDoc(), cmd(2000));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(scene0(result.doc).duration).toBe(2000);
+    expect(scene0(result.doc).elements[0]?.timing).toEqual({ start: 0, duration: 2000 });
+  });
+
+  it("元素起点在新时长之外 → VALIDATION", () => {
+    const doc = makeDoc();
+    doc.scenes[0]!.elements[0]!.timing = { start: 2500, duration: 400 };
+    const result = applyCommand(doc, cmd(2000));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("VALIDATION");
+    expect(result.error.message).toContain("t1");
+  });
+
+  it("非循环音频越界 → VALIDATION（钳了无命令可恢复）", () => {
+    const result = applyCommand(withCue(false), cmd(800));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.message).toContain("cue-1");
+  });
+
+  it("loop 音频越界不拦，duration 原样保留", () => {
+    const result = applyCommand(withCue(true), cmd(800));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(scene0(result.doc).audio[0]?.duration).toBe(1000);
+  });
+
+  it("时长低于下限 → VALIDATION", () => {
+    const result = applyCommand(makeDoc(), cmd(50));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.message).toContain("100");
+  });
+
+  it("缩短的逆是命令数组，依序跑完回到原状", () => {
+    const before = makeDoc();
+    const command = cmd(2000);
+    const result = applyCommand(before, command);
+    if (!result.ok) throw new Error("前置失败");
+    const inverse = invertCommand(before, command);
+    expect(inverse).not.toBeNull();
+    if (inverse === null) return;
+    expect("kind" in inverse).toBe(false);
+    if ("kind" in inverse) return;
+    expect(inverse).toHaveLength(2);
+    let cur = result.doc;
+    for (const item of inverse) {
+      const step = applyCommand(cur, item);
+      expect(step.ok).toBe(true);
+      if (step.ok) cur = step.doc;
+    }
+    expect(scene0(cur).duration).toBe(5000);
+    expect(cur.scenes[0]?.elements[0]?.timing.duration).toBe(3000);
+  });
+
+  it("加长的逆是单条 scene.trim 回原时长", () => {
+    const inverse = invertCommand(makeDoc(), cmd(6000));
+    expect(inverse).not.toBeNull();
+    if (inverse === null || !("kind" in inverse)) return;
+    expect(inverse.kind).toBe("scene.trim");
+    if (inverse.kind !== "scene.trim") return;
+    expect(inverse.durationMs).toBe(5000);
   });
 });

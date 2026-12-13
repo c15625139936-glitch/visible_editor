@@ -8,7 +8,7 @@
  * 超出场景时长、关键帧必须严格递增，这两条已在 schema 的 superRefine 里，
  * 本层再写一遍只会形成两套口径。
  */
-import { Scene } from "@repo/schema";
+import { LIMITS, Scene } from "@repo/schema";
 import type { AnimatableProperty, Doc, Element } from "@repo/schema";
 import type {
   ApplyCommand,
@@ -23,6 +23,7 @@ import type {
   KeyframeRemoveCommand,
   KeyframeSetValueCommand,
   SceneMoveCommand,
+  SceneTrimCommand,
 } from "./commands";
 
 /** 根段禁写：props 只由 T27 写；localAnim / id / type 不可经补丁改 */
@@ -36,6 +37,7 @@ export const IMPLEMENTED_KINDS = [
   "keyframe.remove",
   "keyframe.setValue",
   "scene.move",
+  "scene.trim",
 ] as const satisfies readonly CommandKind[];
 
 function splitPath(path: string): { head: string; tail: string | null } {
@@ -265,6 +267,35 @@ function applyKeyframeMove(doc: Doc, command: KeyframeMoveCommand): CommandResul
   return acceptScene(doc, { ...scene, animations });
 }
 
+function applySceneTrim(doc: Doc, command: SceneTrimCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const next = command.durationMs;
+  if (!Number.isInteger(next) || next < LIMITS.minSceneMs || next > LIMITS.maxSceneMs) {
+    return fail("VALIDATION", `场景时长须是 ${LIMITS.minSceneMs}–${LIMITS.maxSceneMs} 之间的整数：${next}`);
+  }
+  if (next === scene.duration) return { ok: true, doc };
+  if (next > scene.duration) return acceptScene(doc, { ...scene, duration: next });
+
+  const blockers: string[] = [];
+  for (const element of scene.elements) {
+    if (element.timing.start >= next) blockers.push(`元素 ${element.id} 起点 ${element.timing.start}ms`);
+  }
+  for (const cue of scene.audio) {
+    if (cue.loop) continue;
+    if (cue.start + cue.duration > next) blockers.push(`音频 ${cue.id} 区间 ${cue.start}–${cue.start + cue.duration}ms`);
+  }
+  if (blockers.length > 0) {
+    return fail("VALIDATION", `缩短到 ${next}ms 会越界：${blockers.join("、")}。起点越界的元素须先手动缩短；非循环音频钳了无法恢复（命令表无 audio.*）`);
+  }
+
+  const elements = scene.elements.map((element) => {
+    if (element.timing.start + element.timing.duration <= next) return element;
+    return { ...element, timing: { ...element.timing, duration: next - element.timing.start } };
+  });
+  return acceptScene(doc, { ...scene, duration: next, elements });
+}
+
 export const applyCommand: ApplyCommand = (doc, command) => {
   switch (command.kind) {
     case "element.patch":
@@ -273,6 +304,8 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applyElementReorder(doc, command);
     case "scene.move":
       return applySceneMove(doc, command);
+    case "scene.trim":
+      return applySceneTrim(doc, command);
     case "keyframe.add":
       return applyKeyframeAdd(doc, command);
     case "keyframe.move":
@@ -307,6 +340,24 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
     const fromIndex = docBefore.scenes.findIndex((item) => item.id === command.sceneId);
     if (fromIndex < 0) return null;
     return { ...command, toIndex: fromIndex };
+  }
+  if (command.kind === "scene.trim") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    if (scene === undefined) return null;
+    const from = scene.duration;
+    if (command.durationMs >= from) return { ...command, durationMs: from };
+    const inverse: DocCommand[] = [{ ...command, durationMs: from }];
+    for (const element of scene.elements) {
+      if (element.timing.start + element.timing.duration <= command.durationMs) continue;
+      inverse.push({
+        kind: "element.patch",
+        sceneId: command.sceneId,
+        elementId: element.id,
+        path: "timing.duration",
+        value: element.timing.duration,
+      });
+    }
+    return inverse;
   }
   if (command.kind === "keyframe.add") {
     return {
