@@ -208,6 +208,17 @@ function formatTick(atMs: number): string {
   return `${seconds % 1 === 0 ? String(seconds) : seconds.toFixed(1)}s`;
 }
 
+/** L1 场景块的重排拖动：只记位移，落点由映射层按块中心换算 */
+interface SceneDragState {
+  readonly blockId: string;
+  readonly sceneId: string;
+  readonly pointerId: number;
+  readonly originX: number;
+  readonly originStartMs: number;
+  readonly durationMs: number;
+  readonly deltaPx: number;
+}
+
 export function Timeline(props: TimelineProps): ReactNode {
   const { doc, selectedSceneId, onSelectScene, onBlockMove, onBlockSplit } = props;
   const pxPerMs = clampPxPerMs(props.pxPerMs ?? DEFAULT_PX_PER_MS);
@@ -276,6 +287,7 @@ export function Timeline(props: TimelineProps): ReactNode {
   };
 
   const [drag, setDrag] = useState<DragState | null>(null);
+  const [sceneDrag, setSceneDrag] = useState<SceneDragState | null>(null);
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
   const dragResultRef = useRef<DragPreview | null>(null);
 
@@ -368,6 +380,60 @@ export function Timeline(props: TimelineProps): ReactNode {
     setDragPreview(null);
   };
 
+  /**
+   * L1 场景块的拖拽独立于 beginDrag：场景块拖的是顺序，不是时长。
+   * 复用 applyDrag 会被 clampTiming 与吸附把"想换到第 2 位"吸成"原地不动"。
+   */
+  const beginSceneDrag = (event: ReactPointerEvent<HTMLElement>, block: TimelineBlock): void => {
+    if (onBlockMove === undefined) return;
+    if (block.sceneId === undefined) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const blockElement = event.currentTarget.closest('[data-role="timeline-block"]');
+    if (blockElement instanceof HTMLElement) {
+      blockElement.setPointerCapture(event.pointerId);
+    }
+    setSceneDrag({
+      blockId: block.id,
+      sceneId: block.sceneId,
+      pointerId: event.pointerId,
+      originX: event.clientX,
+      originStartMs: block.startMs,
+      durationMs: block.endMs - block.startMs,
+      deltaPx: 0,
+    });
+  };
+
+  const updateSceneDrag = (event: ReactPointerEvent<HTMLElement>): void => {
+    setSceneDrag((prev) => {
+      if (prev === null || event.pointerId !== prev.pointerId) return prev;
+      const deltaPx = Math.round(event.clientX - prev.originX);
+      return deltaPx === prev.deltaPx ? prev : { ...prev, deltaPx };
+    });
+  };
+
+  const finishSceneDrag = (event: ReactPointerEvent<HTMLElement>): void => {
+    if (sceneDrag === null || event.pointerId !== sceneDrag.pointerId) return;
+    const dragged = sceneDrag;
+    setSceneDrag(null);
+    if (dragged.deltaPx === 0) return;
+    // 不能用 pxToMs：它把负数夹成 0，位移的符号必须保留
+    const startMs = Math.round(dragged.originStartMs + dragged.deltaPx / pxPerMs);
+    onBlockMove?.({
+      blockId: dragged.blockId,
+      kind: "scene",
+      sceneId: dragged.sceneId,
+      mode: "move",
+      startMs,
+      durationMs: dragged.durationMs,
+      snappedToMs: null,
+    });
+  };
+
+  const cancelSceneDrag = (): void => {
+    setSceneDrag(null);
+  };
+
   const splitBlock = (event: ReactMouseEvent<HTMLElement>, block: TimelineBlock): void => {
     if (onBlockSplit === undefined) return;
     if (block.kind !== "element" && block.kind !== "audio") return;
@@ -438,7 +504,12 @@ export function Timeline(props: TimelineProps): ReactNode {
             const index = rowIndex.get(entry.block.rowKey) ?? 0;
             const preview =
               dragPreview !== null && dragPreview.blockId === entry.block.id ? dragPreview : null;
-            const leftPx = preview === null ? entry.leftPx : Math.round(msToPx(preview.startMs, pxPerMs));
+            const sceneShiftPx =
+              sceneDrag !== null && sceneDrag.blockId === entry.block.id ? sceneDrag.deltaPx : 0;
+            const leftPx =
+              preview === null
+                ? entry.leftPx + sceneShiftPx
+                : Math.round(msToPx(preview.startMs, pxPerMs));
             const widthPx =
               preview === null
                 ? entry.widthPx
@@ -447,6 +518,10 @@ export function Timeline(props: TimelineProps): ReactNode {
             const draggable =
               onBlockMove !== undefined &&
               entry.block.kind !== "scene" &&
+              entry.block.sceneId !== undefined;
+            const sceneDraggable =
+              onBlockMove !== undefined &&
+              entry.block.kind === "scene" &&
               entry.block.sceneId !== undefined;
             return (
               <div
@@ -462,23 +537,33 @@ export function Timeline(props: TimelineProps): ReactNode {
                   splitBlock(event, entry.block);
                 }}
                 onPointerDown={
-                  draggable
+                  sceneDraggable
                     ? (event) => {
-                        beginDrag(event, entry.block, "move");
+                        beginSceneDrag(event, entry.block);
                       }
-                    : undefined
+                    : draggable
+                      ? (event) => {
+                          beginDrag(event, entry.block, "move");
+                        }
+                      : undefined
                 }
-                onPointerMove={draggable ? updateDrag : undefined}
-                onPointerUp={draggable ? finishDrag : undefined}
-                onPointerCancel={draggable ? cancelDrag : undefined}
+                onPointerMove={
+                  sceneDraggable ? updateSceneDrag : draggable ? updateDrag : undefined
+                }
+                onPointerUp={
+                  sceneDraggable ? finishSceneDrag : draggable ? finishDrag : undefined
+                }
+                onPointerCancel={
+                  sceneDraggable ? cancelSceneDrag : draggable ? cancelDrag : undefined
+                }
                 style={{
                   ...BLOCK_BASE_STYLE,
                   ...tone,
                   left: leftPx,
                   top: rowTop(index) + (ROW_HEIGHT_PX - BLOCK_HEIGHT_PX) / 2,
                   width: widthPx,
-                  cursor: draggable ? "grab" : tone.cursor,
-                  touchAction: draggable ? "none" : undefined,
+                  cursor: draggable || sceneDraggable ? "grab" : tone.cursor,
+                  touchAction: draggable || sceneDraggable ? "none" : undefined,
                 }}
               >
                 {widthPx >= LABEL_MIN_WIDTH_PX ? entry.block.label : null}

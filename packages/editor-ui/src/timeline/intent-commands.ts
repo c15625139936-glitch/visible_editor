@@ -16,6 +16,20 @@ export type IntentCommandResult =
   | { readonly ok: true; readonly commands: readonly DocCommand[] }
   | { readonly ok: false; readonly reason: string };
 
+/**
+ * 全局毫秒落在哪条场景的区间里（0 基）。负数归首条，超出总长归末条。
+ * L1 重排的落点靠它换算：块中心落在谁的区间，就换到谁的位置。
+ */
+export function sceneIndexAtMs(doc: Doc, atMs: number): number {
+  const starts = sceneStarts(doc.scenes);
+  let index = 0;
+  for (let i = 0; i < starts.length; i += 1) {
+    const start = starts[i];
+    if (start !== undefined && atMs >= start) index = i;
+  }
+  return index;
+}
+
 export function sceneStartOf(doc: Doc, sceneId: string): number | null {
   const index = doc.scenes.findIndex((scene) => scene.id === sceneId);
   if (index < 0) return null;
@@ -42,7 +56,16 @@ export function moveIntentToCommands(doc: Doc, intent: BlockMoveIntent): IntentC
     return { ok: false, reason: "音频条没有对应命令（命令表无 audio.*），不可写回" };
   }
   if (intent.kind === "scene") {
-    return { ok: false, reason: "L1 场景块不可拖" };
+    if (intent.mode !== "move") {
+      return { ok: false, reason: "场景块只支持整体重排，改时长会让元素 timing 越界" };
+    }
+    const fromIndex = doc.scenes.findIndex((item) => item.id === intent.sceneId);
+    if (fromIndex < 0) return { ok: false, reason: `场景不存在：${intent.sceneId}` };
+    // 落点按块中心换算，不按位移量：位移会被吸附吸成原地，换位就永远不发生
+    const centerMs = Math.round(intent.startMs + intent.durationMs / 2);
+    const toIndex = sceneIndexAtMs(doc, centerMs);
+    if (toIndex === fromIndex) return { ok: true, commands: [] };
+    return { ok: true, commands: [{ kind: "scene.move", sceneId: intent.sceneId, toIndex }] };
   }
 
   const localStartMs = Math.round(intent.startMs - sceneStartMs);

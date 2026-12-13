@@ -134,14 +134,50 @@ describe("moveIntentToCommands（T26-c）", () => {
     expect(mapped.reason).toContain("audio");
   });
 
-  it("场景块 → ok:false（L1 不可拖）", () => {
+  it("场景块拖进 s1 区间 → scene.move 换到 0", () => {
+    const mapped = moveIntentToCommands(
+      makeDoc(),
+      intent({ blockId: "scene:s2", kind: "scene", sceneId: "s2", mode: "move", startMs: 0, durationMs: 4000 }),
+    );
+    expect(mapped.ok).toBe(true);
+    if (!mapped.ok) return;
+    expect(mapped.commands).toHaveLength(1);
+    const cmd = mapped.commands[0];
+    if (cmd === undefined || cmd.kind !== "scene.move") return;
+    expect(cmd.sceneId).toBe("s2");
+    expect(cmd.toIndex).toBe(0);
+  });
+
+  it("场景块中心仍在自己区间 → 空命令（不 commit）", () => {
     const mapped = moveIntentToCommands(
       makeDoc(),
       intent({ blockId: "scene:s2", kind: "scene", sceneId: "s2", mode: "move", startMs: 5000, durationMs: 4000 }),
     );
+    expect(mapped.ok).toBe(true);
+    if (!mapped.ok) return;
+    expect(mapped.commands).toHaveLength(0);
+  });
+
+  it("场景块 trim → ok:false（改时长会让元素 timing 越界）", () => {
+    const mapped = moveIntentToCommands(
+      makeDoc(),
+      intent({ blockId: "scene:s2", kind: "scene", sceneId: "s2", mode: "trim-start", startMs: 5500, durationMs: 3500 }),
+    );
     expect(mapped.ok).toBe(false);
     if (mapped.ok) return;
     expect(mapped.reason).toContain("场景块");
+  });
+
+  it("拖到总长之后 → 落末位（s1 → 1）", () => {
+    const mapped = moveIntentToCommands(
+      makeDoc(),
+      intent({ blockId: "scene:s1", kind: "scene", sceneId: "s1", mode: "move", startMs: 12000, durationMs: 5000 }),
+    );
+    expect(mapped.ok).toBe(true);
+    if (!mapped.ok) return;
+    const cmd = mapped.commands[0];
+    if (cmd === undefined || cmd.kind !== "scene.move") return;
+    expect(cmd.toIndex).toBe(1);
   });
 
   it("场景不存在 → ok:false", () => {
