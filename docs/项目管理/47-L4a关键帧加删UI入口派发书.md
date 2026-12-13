@@ -1,6 +1,6 @@
 # 47 L4-a 关键帧加删 UI 入口派发书
 
-> 状态：merged｜产品提交 `07cf246`｜docs 记录 2026-12-14
+> 状态：merged｜产品提交 `07cf246`（rebase 后 `f49576e`）｜docs 记录 2026-12-14
 > 上游：`41`（T27 三条 keyframe 命令已 merged，但停在测试层）、`44 §5-6`（同型缺口：命令有、入口无）、`45`（T44-a 提示条，本刀复用其通道）
 > 本刀之后，`keyframe.add` / `keyframe.remove` 终于有可点的入口；`keyframe.move` / `setValue` 的入口仍缺，见 §7。
 
