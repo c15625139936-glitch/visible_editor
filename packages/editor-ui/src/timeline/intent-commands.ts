@@ -141,10 +141,13 @@ export function moveIntentToCommands(doc: Doc, intent: BlockMoveIntent): IntentC
 }
 
 /** 加帧目标：全局作品毫秒 + 元素定位；属性由「该元素唯一的动画轨」推出 */
+/** 加帧目标：全局作品毫秒 + 元素定位；property 缺省时靠「唯一轨」推断 */
 export interface KeyframeAddTarget {
   readonly sceneId: string;
   readonly elementId: string;
   readonly atMs: number;
+  /** 由关键帧行给出；块级入口缺省，按「该元素唯一的动画轨」推断 */
+  readonly property?: AnimatableProperty | undefined;
 }
 
 /** 删帧目标：属性显式给出，因为一个元素可能有多条轨 */
@@ -161,30 +164,18 @@ export interface KeyframeRemoveTarget {
  * 取值口径（已确认）：**取前一帧的 value**。加帧只起锚点作用，插值曲线在该点
  * 前后本来连续，画面不变；代价是不能凭空指定新值，改值走 keyframe.setValue。
  */
-export function keyframeAddCommand(doc: Doc, target: KeyframeAddTarget): IntentCommandResult {
-  const sceneStartMs = sceneStartOf(doc, target.sceneId);
-  if (sceneStartMs === null) return { ok: false, reason: `场景不存在：${target.sceneId}` };
-  const scene = doc.scenes.find((item) => item.id === target.sceneId);
-  if (scene === undefined) return { ok: false, reason: `场景不存在：${target.sceneId}` };
-  const element = scene.elements.find((item) => item.id === target.elementId);
-  if (element === undefined) return { ok: false, reason: `元素不存在：${target.elementId}` };
-
-  const tracks = scene.animations.filter((item) => item.targetId === target.elementId);
-  if (tracks.length === 0) {
-    return { ok: false, reason: `元素 ${target.elementId} 还没有动画轨，加帧前需先建立轨` };
-  }
-  if (tracks.length > 1) {
-    const names = tracks.map((item) => item.property).join(" / ");
-    return {
-      ok: false,
-      reason: `元素 ${target.elementId} 有 ${String(tracks.length)} 条动画轨（${names}），多轨共行无法判定属性，先拆行（L4-b）`,
-    };
-  }
-  const track = tracks[0];
-  if (track === undefined) return { ok: false, reason: `元素 ${target.elementId} 的动画轨取不到` };
-
-  const rawMs = Math.round(target.atMs - sceneStartMs - element.timing.start);
-  const atMs = Math.min(Math.max(rawMs, 0), element.timing.duration);
+/** 单条轨上的加帧判定：时刻夹进元素区间、同时刻拒绝、取前一帧 value */
+function keyframeAddOnTrack(
+  sceneId: string,
+  elementId: string,
+  timing: { readonly start: number; readonly duration: number },
+  track: {
+    readonly property: AnimatableProperty;
+    readonly keyframes: readonly { readonly t: number; readonly value: number }[];
+  },
+  rawAtMs: number,
+): IntentCommandResult {
+  const atMs = Math.min(Math.max(rawAtMs, 0), timing.duration);
   if (track.keyframes.some((frame) => frame.t === atMs)) {
     return { ok: false, reason: `该时刻已有关键帧（${track.property}@${String(atMs)}ms）` };
   }
@@ -198,10 +189,7 @@ export function keyframeAddCommand(doc: Doc, target: KeyframeAddTarget): IntentC
     }
   }
   if (previousValue === null) {
-    return {
-      ok: false,
-      reason: `该属性在 ${String(atMs)}ms 之前没有可参照的帧值，加帧会改变画面`,
-    };
+    return { ok: false, reason: `该属性在 ${String(atMs)}ms 之前没有可参照的帧值，加帧会改变画面` };
   }
 
   return {
@@ -209,14 +197,54 @@ export function keyframeAddCommand(doc: Doc, target: KeyframeAddTarget): IntentC
     commands: [
       {
         kind: "keyframe.add",
-        sceneId: target.sceneId,
-        elementId: target.elementId,
+        sceneId,
+        elementId,
         property: track.property,
         atMs,
         value: previousValue,
       },
     ],
   };
+}
+
+/**
+ * L4-a/L4-b 加帧：先定位元素，再决定「用哪条轨」。
+ *
+ * - 行级入口（双击关键帧行）自带 property → 直接取该轨；
+ * - 块级入口（双击元素块）没带 property → 只有唯一轨时可用，多轨必须拒绝并点名，
+ *   否则会静默改错属性。判定本身与 clamping 都收进 keyframeAddOnTrack，两份入口不会漂移。
+ */
+export function keyframeAddCommand(doc: Doc, target: KeyframeAddTarget): IntentCommandResult {
+  const sceneStartMs = sceneStartOf(doc, target.sceneId);
+  if (sceneStartMs === null) return { ok: false, reason: `场景不存在：${target.sceneId}` };
+  const scene = doc.scenes.find((item) => item.id === target.sceneId);
+  if (scene === undefined) return { ok: false, reason: `场景不存在：${target.sceneId}` };
+  const element = scene.elements.find((item) => item.id === target.elementId);
+  if (element === undefined) return { ok: false, reason: `元素不存在：${target.elementId}` };
+
+  const tracks = scene.animations.filter((item) => item.targetId === target.elementId);
+  const rawAtMs = Math.round(target.atMs - sceneStartMs - element.timing.start);
+
+  if (target.property !== undefined) {
+    const picked = tracks.find((item) => item.property === target.property);
+    if (picked === undefined) {
+      return { ok: false, reason: `找不到动画轨：${target.elementId}/${target.property}` };
+    }
+    return keyframeAddOnTrack(target.sceneId, target.elementId, element.timing, picked, rawAtMs);
+  }
+  if (tracks.length === 0) {
+    return { ok: false, reason: `元素 ${target.elementId} 还没有动画轨，加帧前需先建立轨` };
+  }
+  if (tracks.length > 1) {
+    const names = tracks.map((item) => item.property).join(" / ");
+    return {
+      ok: false,
+      reason: `元素 ${target.elementId} 有 ${String(tracks.length)} 条动画轨（${names}），多轨共行无法判定属性，请双击对应关键帧行`,
+    };
+  }
+  const only = tracks[0];
+  if (only === undefined) return { ok: false, reason: `元素 ${target.elementId} 的动画轨取不到` };
+  return keyframeAddOnTrack(target.sceneId, target.elementId, element.timing, only, rawAtMs);
 }
 
 /**

@@ -7,7 +7,7 @@
  *
  * 纯函数：不读 React，不读 clock。
  */
-import type { Doc, Element } from "@repo/schema";
+import type { AnimatableProperty, Doc, Element } from "@repo/schema";
 import { MIN_BLOCK_WIDTH_PX, msToPx, sceneStarts, type TimelineWindow } from "./layout";
 
 export type LaneId = "L1" | "L2" | "L3";
@@ -21,6 +21,12 @@ export interface TimelineRow {
   readonly key: string;
   readonly lane: LaneId;
   readonly label: string;
+  /** 所属场景；L1 / L3 行为 undefined */
+  readonly sceneId?: string | undefined;
+  /** 关键帧行专用：这一行画的是哪个属性（元素行/音频行为 undefined） */
+  readonly keyframeProperty?: AnimatableProperty | undefined;
+  /** 关键帧行专用：挂靠的元素 id */
+  readonly elementId?: string | undefined;
 }
 
 export interface TimelineBlock {
@@ -82,7 +88,13 @@ export function buildTracks(doc: Doc, selectedSceneId: string): TrackSet {
 
     selected.elements.forEach((element) => {
       const rowKey = `L2:${element.id}`;
-      rows.push({ key: rowKey, lane: "L2", label: elementLabel(element) });
+      rows.push({
+        key: rowKey,
+        lane: "L2",
+        label: elementLabel(element),
+        sceneId: selected.id,
+        elementId: element.id,
+      });
 
       const startMs = sceneStartMs + element.timing.start;
       blocks.push({
@@ -100,12 +112,21 @@ export function buildTracks(doc: Doc, selectedSceneId: string): TrackSet {
 
       selected.animations.forEach((track) => {
         if (track.targetId !== element.id) return;
+        const keyframeRowKey = `L2:${element.id}:kf:${track.property}`;
+        rows.push({
+          key: keyframeRowKey,
+          lane: "L2",
+          label: `关键帧 ${track.property}`,
+          sceneId: selected.id,
+          elementId: element.id,
+          keyframeProperty: track.property,
+        });
         track.keyframes.forEach((keyframe, keyframeIndex) => {
           const atMs = startMs + keyframe.t;
           blocks.push({
             id: `kf:${element.id}:${track.property}:${String(keyframeIndex)}`,
             lane: "L2",
-            rowKey,
+            rowKey: keyframeRowKey,
             startMs: atMs,
             endMs: atMs,
             label: `${track.property} ${String(keyframe.value)}`,

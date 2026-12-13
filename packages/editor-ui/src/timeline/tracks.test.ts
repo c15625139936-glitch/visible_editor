@@ -84,7 +84,7 @@ describe("三层轨道（T28-a）", () => {
   it("L2 只在选中场景内展开，关键帧按元素起点换算成绝对毫秒", () => {
     const tracks = buildTracks(makeDoc(), "sc-2");
     const l2Rows = tracks.rows.filter((row) => row.lane === "L2");
-    expect(l2Rows.map((row) => row.label)).toEqual(["正文", "音频 1"]);
+    expect(l2Rows.map((row) => row.label)).toEqual(["正文", "关键帧 opacity", "音频 1"]);
 
     const keyframes = tracks.blocks.filter((block) => block.kind === "keyframe");
     expect(keyframes.map((block) => block.startMs)).toEqual([600, 750]);
@@ -133,5 +133,51 @@ describe("三层轨道（T28-a）", () => {
     const placed = placeBlocks(tracks.blocks, { startMs: 0, endMs: 1200 }, 0.08);
     const keyframe = placed.filter((entry) => entry.block.kind === "keyframe");
     expect(keyframe.map((entry) => entry.widthPx)).toEqual([2, 2]);
+  });
+});
+
+describe("L4-b 多轨拆行", () => {
+  function docWithTwoTracks(): Doc {
+    const base = makeDoc();
+    return {
+      ...base,
+      scenes: base.scenes.map((scene) =>
+        scene.id === "sc-1"
+          ? {
+              ...scene,
+              animations: [
+                ...scene.animations,
+                {
+                  targetId: "el-1",
+                  property: "opacity" as const,
+                  keyframes: [
+                    { t: 0, value: 0, easing: "linear" as const },
+                    { t: 300, value: 1, easing: "linear" as const },
+                  ],
+                },
+              ],
+            }
+          : scene,
+      ),
+    };
+  }
+
+  it("同一元素的两条轨各占一行，label 带属性名", () => {
+    const tracks = buildTracks(docWithTwoTracks(), "sc-1");
+    const kfRows = tracks.rows.filter((row) => row.keyframeProperty !== undefined);
+    expect(kfRows.map((row) => row.label)).toEqual(["关键帧 x", "关键帧 opacity"]);
+    expect(kfRows.map((row) => row.keyframeProperty)).toEqual(["x", "opacity"]);
+  });
+
+  it("关键帧块落在各自的行，元素行不再承载关键帧", () => {
+    const tracks = buildTracks(docWithTwoTracks(), "sc-1");
+    const keys = new Set(
+      tracks.blocks.filter((block) => block.kind === "keyframe").map((block) => block.rowKey),
+    );
+    expect(keys.size).toBe(2);
+    const elementRow = tracks.rows.find((row) => row.key === "L2:el-1");
+    expect(elementRow?.keyframeProperty).toBeUndefined();
+    const audioRow = tracks.rows.find((row) => row.label === "音频 1");
+    expect(audioRow?.keyframeProperty).toBeUndefined();
   });
 });

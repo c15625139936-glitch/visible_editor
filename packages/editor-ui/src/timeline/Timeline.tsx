@@ -32,7 +32,7 @@ import {
   visibleWindow,
 } from "./layout";
 import { L1_ROW_KEY, L3_ROW_KEY, buildTracks, placeBlocks } from "./tracks";
-import type { BlockKind, TimelineBlock } from "./tracks";
+import type { BlockKind, TimelineBlock, TimelineRow } from "./tracks";
 import { applyDrag } from "./interaction";
 import type { BlockMoveIntent, BlockSplitIntent, DragResult } from "./interaction";
 import { collectSnapPoints, splitTimingAt } from "./snap";
@@ -260,6 +260,25 @@ function keyframeRemoveTargetOf(block: TimelineBlock): KeyframeRemoveTarget | nu
     elementId: block.elementId,
     property: block.property as AnimatableProperty,
     atMs: block.startMs,
+  };
+}
+
+
+/** 行级加帧：关键帧行自带属性，双击空白处即可定位时刻（offsetX 相对内容左端） */
+function keyframeAddTargetFromRow(
+  row: TimelineRow,
+  offsetPx: number,
+  pxPerMs: number,
+): KeyframeAddTarget | null {
+  if (row.keyframeProperty === undefined) return null;
+  if (row.sceneId === undefined || row.elementId === undefined) return null;
+  const ratio = pxPerMs <= 0 ? DEFAULT_PX_PER_MS : pxPerMs;
+  const safeOffset = Number.isFinite(offsetPx) ? Math.max(0, offsetPx) : 0;
+  return {
+    sceneId: row.sceneId,
+    elementId: row.elementId,
+    atMs: Math.round(safeOffset / ratio),
+    property: row.keyframeProperty,
   };
 }
 
@@ -606,6 +625,33 @@ export function Timeline(props: TimelineProps): ReactNode {
               </span>
             ))}
           </div>
+          {tracks.rows
+            .filter((row) => visibleRowKeys.has(row.key))
+            .map((row) => {
+              const index = rowIndex.get(row.key) ?? 0;
+              return (
+                <div
+                  key={`row:${row.key}`}
+                  data-role="timeline-row"
+                  data-row-kind={row.keyframeProperty === undefined ? "plain" : "keyframe"}
+                  data-keyframe-property={row.keyframeProperty}
+                  data-element-id={row.elementId}
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    width: "100%",
+                    height: ROW_HEIGHT_PX,
+                    top: rowTop(index),
+                  }}
+                  onDoubleClick={(event) => {
+                    const target = keyframeAddTargetFromRow(row, event.nativeEvent.offsetX, pxPerMs);
+                    if (target === null || onKeyframeAdd === undefined) return;
+                    onKeyframeAdd(target);
+                  }}
+                />
+              );
+            })}
+
           {placed.map((entry) => {
             const index = rowIndex.get(entry.block.rowKey) ?? 0;
             const preview =

@@ -123,3 +123,69 @@ describe("L4-a 关键帧入口接线", () => {
     expect(container.querySelector('[data-role="timeline-block"][data-kind="keyframe"]')).not.toBeNull();
   });
 });
+
+describe("L4-b 关键帧行双击", () => {
+  function docWithTwoTracks(): typeof INITIAL_DOC {
+    const base = docWithTrack().doc;
+    const first = base.scenes[0];
+    if (first === undefined) throw new Error("fixture 无场景");
+    const element = first.elements[0];
+    if (element === undefined) throw new Error("fixture 无元素");
+    return {
+      ...base,
+      scenes: base.scenes.map((scene) =>
+        scene.id === first.id
+          ? {
+              ...scene,
+              animations: [
+                ...scene.animations,
+                {
+                  targetId: element.id,
+                  property: "opacity" as const,
+                  keyframes: [
+                    { t: 0, value: 0, easing: "linear" as const },
+                    { t: 300, value: 1, easing: "linear" as const },
+                  ],
+                },
+              ],
+            }
+          : scene,
+      ),
+    };
+  }
+
+  it("双击关键帧行 → onKeyframeAdd 带该行属性", () => {
+    const { sceneId, elementId } = docWithTrack();
+    const doc = docWithTwoTracks();
+    const onAdd = vi.fn();
+    renderTimeline(doc, sceneId, { onAdd });
+    expect(container.querySelectorAll('[data-role="timeline-row"]').length).toBeGreaterThanOrEqual(3);
+    const row = container.querySelector(
+      '[data-role="timeline-row"][data-keyframe-property="opacity"]',
+    );
+    expect(row).not.toBeNull();
+    fire(row, "dblclick");
+    expect(onAdd).toHaveBeenCalledTimes(1);
+    const target = onAdd.mock.calls[0]?.[0] as {
+      sceneId: string;
+      elementId: string;
+      atMs: number;
+      property?: string;
+    };
+    expect(target.property).toBe("opacity");
+    expect(target.sceneId).toBe(sceneId);
+    expect(target.elementId).toBe(elementId);
+    expect(Number.isInteger(target.atMs)).toBe(true);
+  });
+
+  it("双击普通元素行不抢加帧，交回元素块语义", () => {
+    const doc = docWithTwoTracks();
+    const { sceneId } = docWithTrack();
+    const onAdd = vi.fn();
+    renderTimeline(doc, sceneId, { onAdd });
+    const plain = container.querySelector('[data-role="timeline-row"][data-row-kind="plain"]');
+    expect(plain).not.toBeNull();
+    fire(plain, "dblclick");
+    expect(onAdd).not.toHaveBeenCalled();
+  });
+});
