@@ -1,0 +1,110 @@
+/**
+ * 意图 → 命令（T26-c）。
+ *
+ * T29 抛出的是「像素世界」的语言：全局毫秒 + 吸附命中。命令是「文档世界」的语言：
+ * 场景内相对毫秒、关键帧相对元素起点。这一层只做换算与判定，不碰 doc、不碰 React。
+ *
+ * 明确有一条**不可写**：音频条。18 条命令里没有 audio.*，硬造一条就是伪造契约，
+ * 所以这里返回 ok:false 并带上原因，由调用方保持块不动。
+ */
+import type { AnimatableProperty, Doc } from "@repo/schema";
+import type { DocCommand, ElementPatchCommand, KeyframeMoveCommand } from "@repo/editor-core";
+import { sceneStarts } from "./layout";
+import type { BlockMoveIntent } from "./interaction";
+
+export type IntentCommandResult =
+  | { readonly ok: true; readonly commands: readonly DocCommand[] }
+  | { readonly ok: false; readonly reason: string };
+
+export function sceneStartOf(doc: Doc, sceneId: string): number | null {
+  const index = doc.scenes.findIndex((scene) => scene.id === sceneId);
+  if (index < 0) return null;
+  return sceneStarts(doc.scenes)[index] ?? null;
+}
+
+/**
+ * move / trim-start / trim-end 三种模式 → 命令序列。
+ *
+ * - element move：只改 timing.start
+ * - element trim-end：只改 timing.duration
+ * - element trim-start：起点与时长同时变 → **两条命令**，调用方必须合并成一次 commit，
+ *   否则一次拖动会占两步历史
+ * - keyframe move：关键帧 t 相对元素起点，要连减两级（场景起点 + 元素起点）
+ * - 音频 / 场景块：不可写
+ */
+export function moveIntentToCommands(doc: Doc, intent: BlockMoveIntent): IntentCommandResult {
+  const sceneStartMs = sceneStartOf(doc, intent.sceneId);
+  if (sceneStartMs === null) return { ok: false, reason: `场景不存在：${intent.sceneId}` };
+  const scene = doc.scenes.find((item) => item.id === intent.sceneId);
+  if (scene === undefined) return { ok: false, reason: `场景不存在：${intent.sceneId}` };
+
+  if (intent.kind === "audio") {
+    return { ok: false, reason: "音频条没有对应命令（命令表无 audio.*），不可写回" };
+  }
+  if (intent.kind === "scene") {
+    return { ok: false, reason: "L1 场景块不可拖" };
+  }
+
+  const localStartMs = Math.round(intent.startMs - sceneStartMs);
+  const durationMs = Math.round(intent.durationMs);
+
+  if (intent.kind === "element") {
+    const elementId = intent.elementId;
+    if (elementId === undefined) return { ok: false, reason: "意图缺 elementId" };
+    const element = scene.elements.find((item) => item.id === elementId);
+    if (element === undefined) return { ok: false, reason: `元素不存在：${elementId}` };
+
+    const patch = (path: string, value: number): ElementPatchCommand => ({
+      kind: "element.patch",
+      sceneId: intent.sceneId,
+      elementId,
+      path,
+      value,
+    });
+
+    if (intent.mode === "move") {
+      if (localStartMs === element.timing.start) return { ok: true, commands: [] };
+      return { ok: true, commands: [patch("timing.start", localStartMs)] };
+    }
+    if (intent.mode === "trim-end") {
+      if (durationMs === element.timing.duration) return { ok: true, commands: [] };
+      return { ok: true, commands: [patch("timing.duration", durationMs)] };
+    }
+    if (localStartMs === element.timing.start && durationMs === element.timing.duration) {
+      return { ok: true, commands: [] };
+    }
+    return {
+      ok: true,
+      commands: [patch("timing.start", localStartMs), patch("timing.duration", durationMs)],
+    };
+  }
+
+  const elementId = intent.elementId;
+  const keyframeIndex = intent.keyframeIndex;
+  const property = intent.property;
+  if (elementId === undefined || keyframeIndex === undefined || property === undefined) {
+    return { ok: false, reason: "关键帧意图缺定位信息（elementId / property / keyframeIndex）" };
+  }
+  const element = scene.elements.find((item) => item.id === elementId);
+  if (element === undefined) return { ok: false, reason: `元素不存在：${elementId}` };
+  const track = scene.animations.find(
+    (item) => item.targetId === elementId && item.property === property,
+  );
+  const frame = track?.keyframes[keyframeIndex];
+  if (track === undefined || frame === undefined) {
+    return { ok: false, reason: `关键帧不存在：${elementId}/${property}#${String(keyframeIndex)}` };
+  }
+
+  const toMs = Math.round(intent.startMs - sceneStartMs - element.timing.start);
+  if (toMs === frame.t) return { ok: true, commands: [] };
+  const propertyKey: AnimatableProperty = track.property;
+  const command: KeyframeMoveCommand = {
+    kind: "keyframe.move",
+    sceneId: intent.sceneId,
+    elementId,
+    property: propertyKey,
+    fromMs: frame.t,
+    toMs,
+  };
+  return { ok: true, commands: [command] };
+}

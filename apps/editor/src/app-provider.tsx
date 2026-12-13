@@ -20,8 +20,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from "react";
 import type { Canvas, Doc, Element, Scene } from "@repo/schema";
 import { setFieldValue } from "@repo/element-spec";
-import { createStore } from "@repo/editor-core";
-import type { DocStore, HistoryDepth } from "@repo/editor-core";
+import { applyCommand, createStore } from "@repo/editor-core";
+import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
 
 /** 一次字段改动：[点分路径, 新值]；路径口径与 Inspector 的 `field.key` 完全一致 */
 export type FieldChange = readonly [path: string, value: unknown];
@@ -50,6 +50,8 @@ export interface EditorContextValue {
   redo: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  /** 依次应用命令序列；任一条失败即整体放弃（不 commit），成功时合并成**一次**历史 */
+  applyDocCommands: (commands: readonly DocCommand[], label: string) => boolean;
 }
 
 const EditorContext = createContext<EditorContextValue | null>(null);
@@ -153,6 +155,23 @@ export function EditorProvider({
     store.redo();
   }, [store]);
 
+  /** 命令链：全部成功才落一次 commit（元素 trim-start 会产出两条命令） */
+  const applyDocCommands = useCallback(
+    (commands: readonly DocCommand[], label: string): boolean => {
+      let next = store.getDoc();
+      const from = next;
+      for (const command of commands) {
+        const result = applyCommand(next, command);
+        if (!result.ok) return false;
+        next = result.doc;
+      }
+      if (next === from) return true;
+      store.commit({ doc: next, label });
+      return true;
+    },
+    [store],
+  );
+
   // 全局快捷键：doc 是唯一真源，受控输入框的原生 undo 无意义，一律拦下走历史栈
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -180,6 +199,7 @@ export function EditorProvider({
       redo,
       canUndo: depth.undo > 0,
       canRedo: depth.redo > 0,
+      applyDocCommands,
     }),
     [
       doc,
@@ -193,6 +213,7 @@ export function EditorProvider({
       redo,
       depth.undo,
       depth.redo,
+      applyDocCommands,
     ],
   );
 
