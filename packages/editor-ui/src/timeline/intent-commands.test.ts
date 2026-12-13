@@ -168,6 +168,30 @@ describe("moveIntentToCommands（T26-c）", () => {
     expect(mapped.reason).toContain("场景块");
   });
 
+  it("场景块右缘 trim → 一条 scene.trim", () => {
+    const mapped = moveIntentToCommands(
+      makeDoc(),
+      intent({ blockId: "scene:s2", kind: "scene", sceneId: "s2", mode: "trim-end", startMs: 5000, durationMs: 3500 }),
+    );
+    expect(mapped.ok).toBe(true);
+    if (!mapped.ok) return;
+    expect(mapped.commands).toHaveLength(1);
+    const cmd = mapped.commands[0];
+    if (cmd === undefined || cmd.kind !== "scene.trim") return;
+    expect(cmd.sceneId).toBe("s2");
+    expect(cmd.durationMs).toBe(3500);
+  });
+
+  it("场景块右缘 trim 与原时长相同 → 空命令", () => {
+    const mapped = moveIntentToCommands(
+      makeDoc(),
+      intent({ blockId: "scene:s2", kind: "scene", sceneId: "s2", mode: "trim-end", startMs: 5000, durationMs: 4000 }),
+    );
+    expect(mapped.ok).toBe(true);
+    if (!mapped.ok) return;
+    expect(mapped.commands).toHaveLength(0);
+  });
+
   it("拖到总长之后 → 落末位（s1 → 1）", () => {
     const mapped = moveIntentToCommands(
       makeDoc(),

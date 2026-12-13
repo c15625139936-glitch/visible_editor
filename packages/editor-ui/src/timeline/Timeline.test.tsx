@@ -36,6 +36,22 @@ function countRole(html: string, role: string): number {
 }
 
 describe("Timeline 组件（T28-a）", () => {
+  it("接了 onBlockMove 才有 trim 手柄：场景块各 1 个右缘", () => {
+    const plain = renderToStaticMarkup(
+      createElement(Timeline, { doc: makeDoc(2, 500), selectedSceneId: "big-0" }),
+    );
+    expect(countRole(plain, "timeline-trim")).toBe(0);
+
+    const wired = renderToStaticMarkup(
+      createElement(Timeline, {
+        doc: makeDoc(2, 500),
+        selectedSceneId: "big-0",
+        onBlockMove: () => undefined,
+      }),
+    );
+    expect(countRole(wired, "timeline-trim")).toBe(4);
+  });
+
   it("三条轨道都在：L1 场景轨、L2 选中场景、L3 全局轨", () => {
     const html = renderToStaticMarkup(
       createElement(Timeline, { doc: makeDoc(2, 500), selectedSceneId: "big-1" }),

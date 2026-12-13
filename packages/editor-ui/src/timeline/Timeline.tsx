@@ -61,6 +61,7 @@ const BLOCK_HEIGHT_PX = 16;
 const LABEL_MIN_WIDTH_PX = 36;
 const TRIM_HANDLE_PX = 5;
 const TRIM_MIN_BLOCK_PX = 14;
+const MIN_SCENE_MS = 100;
 
 const TRIM_HANDLE_STYLE: CSSProperties = {
   position: "absolute",
@@ -218,6 +219,16 @@ interface SceneDragState {
   readonly durationMs: number;
   readonly deltaPx: number;
 }
+/** L1 场景块右缘改时长：与重排共用 blockId，但 delta 只作用于 duration */
+interface SceneTrimState {
+  readonly blockId: string;
+  readonly sceneId: string;
+  readonly pointerId: number;
+  readonly originX: number;
+  readonly originStartMs: number;
+  readonly originDurationMs: number;
+  readonly deltaPx: number;
+}
 
 export function Timeline(props: TimelineProps): ReactNode {
   const { doc, selectedSceneId, onSelectScene, onBlockMove, onBlockSplit } = props;
@@ -288,6 +299,7 @@ export function Timeline(props: TimelineProps): ReactNode {
 
   const [drag, setDrag] = useState<DragState | null>(null);
   const [sceneDrag, setSceneDrag] = useState<SceneDragState | null>(null);
+  const [sceneTrim, setSceneTrim] = useState<SceneTrimState | null>(null);
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
   const dragResultRef = useRef<DragPreview | null>(null);
 
@@ -434,6 +446,65 @@ export function Timeline(props: TimelineProps): ReactNode {
     setSceneDrag(null);
   };
 
+  /**
+   * 场景块的右缘 trim 也独立于 beginDrag：clampTiming 会把"想拉长"夹回场景原长。
+   * pointerup 会落在块本体（手柄 pointerdown 时把 capture 给块），所以收尾挂在块事件上。
+   */
+  const beginSceneTrim = (event: ReactPointerEvent<HTMLElement>, block: TimelineBlock): void => {
+    if (onBlockMove === undefined) return;
+    if (block.sceneId === undefined) return;
+    const bounds = sceneBounds(block);
+    if (bounds === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const blockElement = event.currentTarget.closest('[data-role="timeline-block"]');
+    if (blockElement instanceof HTMLElement) {
+      blockElement.setPointerCapture(event.pointerId);
+    }
+    setSceneTrim({
+      blockId: block.id,
+      sceneId: block.sceneId,
+      pointerId: event.pointerId,
+      originX: event.clientX,
+      originStartMs: bounds.startMs,
+      originDurationMs: bounds.durationMs,
+      deltaPx: 0,
+    });
+  };
+
+  const updateSceneTrim = (event: ReactPointerEvent<HTMLElement>): void => {
+    setSceneTrim((prev) => {
+      if (prev === null || event.pointerId !== prev.pointerId) return prev;
+      const deltaPx = Math.round(event.clientX - prev.originX);
+      return deltaPx === prev.deltaPx ? prev : { ...prev, deltaPx };
+    });
+  };
+
+  const finishSceneTrim = (event: ReactPointerEvent<HTMLElement>): void => {
+    if (sceneTrim === null || event.pointerId !== sceneTrim.pointerId) return;
+    const trimmed = sceneTrim;
+    setSceneTrim(null);
+    if (trimmed.deltaPx === 0) return;
+    // 不用 pxToMs：它把负数夹成 0，缩短方向的位移必须保留符号
+    const durationMs = Math.max(
+      MIN_SCENE_MS,
+      Math.round(trimmed.originDurationMs + trimmed.deltaPx / pxPerMs),
+    );
+    onBlockMove?.({
+      blockId: trimmed.blockId,
+      kind: "scene",
+      sceneId: trimmed.sceneId,
+      mode: "trim-end",
+      startMs: trimmed.originStartMs,
+      durationMs,
+      snappedToMs: null,
+    });
+  };
+
+  const cancelSceneTrim = (): void => {
+    setSceneTrim(null);
+  };
+
   const splitBlock = (event: ReactMouseEvent<HTMLElement>, block: TimelineBlock): void => {
     if (onBlockSplit === undefined) return;
     if (block.kind !== "element" && block.kind !== "audio") return;
@@ -548,13 +619,31 @@ export function Timeline(props: TimelineProps): ReactNode {
                       : undefined
                 }
                 onPointerMove={
-                  sceneDraggable ? updateSceneDrag : draggable ? updateDrag : undefined
+                  sceneTrim !== null
+                    ? updateSceneTrim
+                    : sceneDraggable
+                      ? updateSceneDrag
+                      : draggable
+                        ? updateDrag
+                        : undefined
                 }
                 onPointerUp={
-                  sceneDraggable ? finishSceneDrag : draggable ? finishDrag : undefined
+                  sceneTrim !== null
+                    ? finishSceneTrim
+                    : sceneDraggable
+                      ? finishSceneDrag
+                      : draggable
+                        ? finishDrag
+                        : undefined
                 }
                 onPointerCancel={
-                  sceneDraggable ? cancelSceneDrag : draggable ? cancelDrag : undefined
+                  sceneTrim !== null
+                    ? cancelSceneTrim
+                    : sceneDraggable
+                      ? cancelSceneDrag
+                      : draggable
+                        ? cancelDrag
+                        : undefined
                 }
                 style={{
                   ...BLOCK_BASE_STYLE,
@@ -567,6 +656,16 @@ export function Timeline(props: TimelineProps): ReactNode {
                 }}
               >
                 {widthPx >= LABEL_MIN_WIDTH_PX ? entry.block.label : null}
+                {sceneDraggable && widthPx >= TRIM_MIN_BLOCK_PX ? (
+                  <span
+                    data-role="timeline-trim"
+                    data-edge="end"
+                    style={{ ...TRIM_HANDLE_STYLE, right: 0 }}
+                    onPointerDown={(event) => {
+                      beginSceneTrim(event, entry.block);
+                    }}
+                  />
+                ) : null}
                 {draggable && widthPx >= TRIM_MIN_BLOCK_PX ? (
                   <>
                     <span

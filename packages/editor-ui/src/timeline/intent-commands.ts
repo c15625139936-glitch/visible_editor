@@ -56,8 +56,16 @@ export function moveIntentToCommands(doc: Doc, intent: BlockMoveIntent): IntentC
     return { ok: false, reason: "音频条没有对应命令（命令表无 audio.*），不可写回" };
   }
   if (intent.kind === "scene") {
+    if (intent.mode === "trim-end") {
+      const durationMs = Math.round(intent.durationMs);
+      if (durationMs === scene.duration) return { ok: true, commands: [] };
+      return { ok: true, commands: [{ kind: "scene.trim", sceneId: intent.sceneId, durationMs }] };
+    }
     if (intent.mode !== "move") {
-      return { ok: false, reason: "场景块只支持整体重排，改时长会让元素 timing 越界" };
+      return {
+        ok: false,
+        reason: "场景块只支持整体重排与右缘改时长；左缘 trim 会把场景起点前移，另立一刀",
+      };
     }
     const fromIndex = doc.scenes.findIndex((item) => item.id === intent.sceneId);
     if (fromIndex < 0) return { ok: false, reason: `场景不存在：${intent.sceneId}` };
