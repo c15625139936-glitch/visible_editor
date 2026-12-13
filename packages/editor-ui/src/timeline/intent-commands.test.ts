@@ -212,3 +212,130 @@ describe("moveIntentToCommands（T26-c）", () => {
     expect(mapped.ok).toBe(false);
   });
 });
+
+import { keyframeAddCommand, keyframeRemoveCommand } from "./intent-commands.ts";
+
+/**
+ * 以下用例都基于 fixture 的 s2 / t2：场景起点 5000ms，元素 timing 1000..3000，
+ * 轨 property=x、帧 t=0(value 0.1) / t=800(value 0.5)。绝对毫秒因此是 6000 起。
+ */
+function s2Parts() {
+  const base = makeDoc();
+  const scene = base.scenes.find((item) => item.id === "s2");
+  if (scene === undefined) throw new Error("fixture 缺 s2");
+  const track = scene.animations[0];
+  if (track === undefined) throw new Error("fixture 缺动画轨");
+  return { base, scene, track };
+}
+
+function withS2(scene: ReturnType<typeof s2Parts>["scene"], animations: typeof scene.animations): ReturnType<typeof s2Parts>["base"] {
+  const { base } = s2Parts();
+  return { ...base, scenes: base.scenes.map((item) => (item.id === "s2" ? { ...scene, animations } : item)) };
+}
+
+describe("keyframeAddCommand", () => {
+  it("单轨元素在中间加帧：取前一帧的值，时刻按元素起点换算", () => {
+    const { base } = s2Parts();
+    const mapped = keyframeAddCommand(base, { sceneId: "s2", elementId: "t2", atMs: 6500 });
+    expect(mapped.ok).toBe(true);
+    if (!mapped.ok) return;
+    const cmd = mapped.commands[0];
+    expect(cmd?.kind).toBe("keyframe.add");
+    if (cmd?.kind !== "keyframe.add") return;
+    expect(cmd.atMs).toBe(500);
+    expect(cmd.value).toBe(0.1);
+    expect(cmd.property).toBe("x");
+  });
+
+  it("超出元素尾部：夹到 timing.duration 末", () => {
+    const { base } = s2Parts();
+    const mapped = keyframeAddCommand(base, { sceneId: "s2", elementId: "t2", atMs: 9000 });
+    expect(mapped.ok).toBe(true);
+    if (!mapped.ok) return;
+    const cmd = mapped.commands[0];
+    if (cmd?.kind !== "keyframe.add") throw new Error("期望 keyframe.add");
+    expect(cmd.atMs).toBe(2000);
+    expect(cmd.value).toBe(0.5);
+  });
+
+  it("该时刻已有关键帧 → 拒绝", () => {
+    const { base } = s2Parts();
+    const mapped = keyframeAddCommand(base, { sceneId: "s2", elementId: "t2", atMs: 6800 });
+    expect(mapped.ok).toBe(false);
+    if (mapped.ok) return;
+    expect(mapped.reason).toContain("已有关键帧");
+  });
+
+  it("首个帧之前没有可参照值 → 拒绝", () => {
+    const { scene, track } = s2Parts();
+    const shifted = [{ ...track, keyframes: track.keyframes.map((frame, index) => ({ ...frame, t: 500 + index * 400 })) }];
+    const doc = withS2(scene, shifted);
+    const mapped = keyframeAddCommand(doc, { sceneId: "s2", elementId: "t2", atMs: 6300 });
+    expect(mapped.ok).toBe(false);
+    if (mapped.ok) return;
+    expect(mapped.reason).toContain("没有可参照");
+  });
+
+  it("元素有多条动画轨 → 拒绝（多轨共行无法判定属性）", () => {
+    const { scene, track } = s2Parts();
+    const doc = withS2(scene, [...scene.animations, track]);
+    const mapped = keyframeAddCommand(doc, { sceneId: "s2", elementId: "t2", atMs: 6500 });
+    expect(mapped.ok).toBe(false);
+    if (mapped.ok) return;
+    expect(mapped.reason).toContain("动画轨");
+  });
+
+  it("元素没有动画轨 → 拒绝", () => {
+    const { scene } = s2Parts();
+    const doc = withS2(scene, []);
+    const mapped = keyframeAddCommand(doc, { sceneId: "s2", elementId: "t2", atMs: 6500 });
+    expect(mapped.ok).toBe(false);
+    if (mapped.ok) return;
+    expect(mapped.reason).toContain("建立轨");
+  });
+});
+
+describe("keyframeRemoveCommand", () => {
+  it("命中中间帧 → keyframe.remove 带原 t", () => {
+    const { base } = s2Parts();
+    const mapped = keyframeRemoveCommand(base, {
+      sceneId: "s2",
+      elementId: "t2",
+      property: "x",
+      atMs: 6800,
+    });
+    expect(mapped.ok).toBe(true);
+    if (!mapped.ok) return;
+    const cmd = mapped.commands[0];
+    if (cmd?.kind !== "keyframe.remove") throw new Error("期望 keyframe.remove");
+    expect(cmd.atMs).toBe(800);
+    expect(cmd.property).toBe("x");
+  });
+
+  it("只剩一帧 → 拒绝，避免删空动画轨", () => {
+    const { scene, track } = s2Parts();
+    const doc = withS2(scene, [{ ...track, keyframes: track.keyframes.slice(0, 1) }]);
+    const mapped = keyframeRemoveCommand(doc, {
+      sceneId: "s2",
+      elementId: "t2",
+      property: "x",
+      atMs: 6000,
+    });
+    expect(mapped.ok).toBe(false);
+    if (mapped.ok) return;
+    expect(mapped.reason).toContain("至少保留");
+  });
+
+  it("时刻没有关键帧 → 拒绝", () => {
+    const { base } = s2Parts();
+    const mapped = keyframeRemoveCommand(base, {
+      sceneId: "s2",
+      elementId: "t2",
+      property: "x",
+      atMs: 6500,
+    });
+    expect(mapped.ok).toBe(false);
+    if (mapped.ok) return;
+    expect(mapped.reason).toContain("没有关键帧");
+  });
+});

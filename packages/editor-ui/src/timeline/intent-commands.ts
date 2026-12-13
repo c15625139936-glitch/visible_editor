@@ -139,3 +139,127 @@ export function moveIntentToCommands(doc: Doc, intent: BlockMoveIntent): IntentC
   };
   return { ok: true, commands: [command] };
 }
+
+/** 加帧目标：全局作品毫秒 + 元素定位；属性由「该元素唯一的动画轨」推出 */
+export interface KeyframeAddTarget {
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly atMs: number;
+}
+
+/** 删帧目标：属性显式给出，因为一个元素可能有多条轨 */
+export interface KeyframeRemoveTarget {
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly property: AnimatableProperty;
+  readonly atMs: number;
+}
+
+/**
+ * L4-a 加帧：时刻先夹进元素区间，再要求「该属性在此刻之前有帧值」。
+ *
+ * 取值口径（已确认）：**取前一帧的 value**。加帧只起锚点作用，插值曲线在该点
+ * 前后本来连续，画面不变；代价是不能凭空指定新值，改值走 keyframe.setValue。
+ */
+export function keyframeAddCommand(doc: Doc, target: KeyframeAddTarget): IntentCommandResult {
+  const sceneStartMs = sceneStartOf(doc, target.sceneId);
+  if (sceneStartMs === null) return { ok: false, reason: `场景不存在：${target.sceneId}` };
+  const scene = doc.scenes.find((item) => item.id === target.sceneId);
+  if (scene === undefined) return { ok: false, reason: `场景不存在：${target.sceneId}` };
+  const element = scene.elements.find((item) => item.id === target.elementId);
+  if (element === undefined) return { ok: false, reason: `元素不存在：${target.elementId}` };
+
+  const tracks = scene.animations.filter((item) => item.targetId === target.elementId);
+  if (tracks.length === 0) {
+    return { ok: false, reason: `元素 ${target.elementId} 还没有动画轨，加帧前需先建立轨` };
+  }
+  if (tracks.length > 1) {
+    const names = tracks.map((item) => item.property).join(" / ");
+    return {
+      ok: false,
+      reason: `元素 ${target.elementId} 有 ${String(tracks.length)} 条动画轨（${names}），多轨共行无法判定属性，先拆行（L4-b）`,
+    };
+  }
+  const track = tracks[0];
+  if (track === undefined) return { ok: false, reason: `元素 ${target.elementId} 的动画轨取不到` };
+
+  const rawMs = Math.round(target.atMs - sceneStartMs - element.timing.start);
+  const atMs = Math.min(Math.max(rawMs, 0), element.timing.duration);
+  if (track.keyframes.some((frame) => frame.t === atMs)) {
+    return { ok: false, reason: `该时刻已有关键帧（${track.property}@${String(atMs)}ms）` };
+  }
+
+  let previousT = Number.NEGATIVE_INFINITY;
+  let previousValue: number | null = null;
+  for (const frame of track.keyframes) {
+    if (frame.t < atMs && frame.t > previousT) {
+      previousT = frame.t;
+      previousValue = frame.value;
+    }
+  }
+  if (previousValue === null) {
+    return {
+      ok: false,
+      reason: `该属性在 ${String(atMs)}ms 之前没有可参照的帧值，加帧会改变画面`,
+    };
+  }
+
+  return {
+    ok: true,
+    commands: [
+      {
+        kind: "keyframe.add",
+        sceneId: target.sceneId,
+        elementId: target.elementId,
+        property: track.property,
+        atMs,
+        value: previousValue,
+      },
+    ],
+  };
+}
+
+/**
+ * L4-a 删帧：按「属性 + 时刻」精确命中；剩最后一帧时拒绝——删空会破坏动画轨，
+ * 与 applyKeyframeRemove 的 VALIDATION 同口径，在映射层先拦一次以便 UI 给准话。
+ */
+export function keyframeRemoveCommand(
+  doc: Doc,
+  target: KeyframeRemoveTarget,
+): IntentCommandResult {
+  const sceneStartMs = sceneStartOf(doc, target.sceneId);
+  if (sceneStartMs === null) return { ok: false, reason: `场景不存在：${target.sceneId}` };
+  const scene = doc.scenes.find((item) => item.id === target.sceneId);
+  if (scene === undefined) return { ok: false, reason: `场景不存在：${target.sceneId}` };
+  const element = scene.elements.find((item) => item.id === target.elementId);
+  if (element === undefined) return { ok: false, reason: `元素不存在：${target.elementId}` };
+
+  const track = scene.animations.find(
+    (item) => item.targetId === target.elementId && item.property === target.property,
+  );
+  if (track === undefined) {
+    return { ok: false, reason: `找不到动画轨：${target.elementId}/${target.property}` };
+  }
+
+  const rawMs = Math.round(target.atMs - sceneStartMs - element.timing.start);
+  const frame = track.keyframes.find((item) => item.t === rawMs);
+  if (frame === undefined) {
+    return { ok: false, reason: `该时刻没有关键帧（${target.property}@${String(rawMs)}ms）` };
+  }
+  if (track.keyframes.length <= 1) {
+    return { ok: false, reason: "只剩一个关键帧，删除会破坏动画轨（至少保留 1 帧）" };
+  }
+
+  return {
+    ok: true,
+    commands: [
+      {
+        kind: "keyframe.remove",
+        sceneId: target.sceneId,
+        elementId: target.elementId,
+        property: target.property,
+        atMs: frame.t,
+      },
+    ],
+  };
+}

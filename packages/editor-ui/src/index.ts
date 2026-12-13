@@ -103,3 +103,6 @@ export {
   type DragOrigin,
   type DragResult,
 } from "./timeline/interaction";
+
+export { keyframeAddCommand, keyframeRemoveCommand } from "./timeline/intent-commands.ts";
+export type { KeyframeAddTarget, KeyframeRemoveTarget } from "./timeline/intent-commands.ts";

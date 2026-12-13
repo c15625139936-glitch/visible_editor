@@ -17,14 +17,14 @@
  */
 import { useCallback } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { Timeline, moveIntentToCommands } from "@repo/editor-ui";
-import type { BlockMoveIntent } from "@repo/editor-ui";
+import { Timeline, keyframeAddCommand, keyframeRemoveCommand, moveIntentToCommands } from "@repo/editor-ui";
+import type { BlockMoveIntent, KeyframeAddTarget, KeyframeRemoveTarget } from "@repo/editor-ui";
 import { useEditor } from "./app-provider.tsx";
 
 const WRAP_STYLE: CSSProperties = { width: "100%", height: "100%", minWidth: 0 };
 
 export function TimelineBar(): ReactNode {
-  const { doc, selectedSceneId, applyDocCommands } = useEditor();
+  const { doc, selectedSceneId, applyDocCommands, reportCommandError } = useEditor();
   const sceneId = selectedSceneId;
 
   const onBlockMove = useCallback(
@@ -36,9 +36,41 @@ export function TimelineBar(): ReactNode {
     [doc, applyDocCommands],
   );
 
+  const onKeyframeAdd = useCallback(
+    (target: KeyframeAddTarget): void => {
+      const mapped = keyframeAddCommand(doc, target);
+      if (!mapped.ok) {
+        reportCommandError("加关键帧", mapped.reason);
+        return;
+      }
+      if (mapped.commands.length === 0) return;
+      applyDocCommands(mapped.commands, "加关键帧");
+    },
+    [doc, applyDocCommands, reportCommandError],
+  );
+
+  const onKeyframeRemove = useCallback(
+    (target: KeyframeRemoveTarget): void => {
+      const mapped = keyframeRemoveCommand(doc, target);
+      if (!mapped.ok) {
+        reportCommandError("删关键帧", mapped.reason);
+        return;
+      }
+      if (mapped.commands.length === 0) return;
+      applyDocCommands(mapped.commands, "删关键帧");
+    },
+    [doc, applyDocCommands, reportCommandError],
+  );
+
   return (
     <div data-role="editor-timelinebar" style={WRAP_STYLE}>
-      <Timeline doc={doc} selectedSceneId={sceneId} onBlockMove={onBlockMove} />
+      <Timeline
+        doc={doc}
+        selectedSceneId={sceneId}
+        onBlockMove={onBlockMove}
+        onKeyframeAdd={onKeyframeAdd}
+        onKeyframeRemove={onKeyframeRemove}
+      />
     </div>
   );
 }

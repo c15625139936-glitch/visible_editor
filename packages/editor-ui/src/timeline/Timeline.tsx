@@ -37,6 +37,8 @@ import { applyDrag } from "./interaction";
 import type { BlockMoveIntent, BlockSplitIntent, DragResult } from "./interaction";
 import { collectSnapPoints, splitTimingAt } from "./snap";
 import type { DragMode } from "./snap";
+import type { AnimatableProperty } from "@repo/schema";
+import type { KeyframeAddTarget, KeyframeRemoveTarget } from "./intent-commands";
 
 export interface TimelineProps {
   readonly doc: Doc;
@@ -54,6 +56,10 @@ export interface TimelineProps {
   readonly onBlockMove?: ((intent: BlockMoveIntent) => void) | undefined;
   /** 条块双击一分为二时抛出意图；不给回调则不可分割 */
   readonly onBlockSplit?: ((intent: BlockSplitIntent) => void) | undefined;
+  /** 双击元素块加关键帧；不给回调则双击仍走分割 */
+  readonly onKeyframeAdd?: ((target: KeyframeAddTarget) => void) | undefined;
+  /** 右键关键帧块删帧；不给回调则右键为浏览器默认行为 */
+  readonly onKeyframeRemove?: ((target: KeyframeRemoveTarget) => void) | undefined;
 }
 
 const LANE_COLUMN_PX = 120;
@@ -230,8 +236,37 @@ interface SceneTrimState {
   readonly deltaPx: number;
 }
 
+/** 双击元素块 → 加帧目标：块左端就是 startMs，offsetX 直接换算成偏移毫秒 */
+function keyframeAddTargetOf(
+  block: TimelineBlock,
+  offsetPx: number,
+  pxPerMs: number,
+): KeyframeAddTarget | null {
+  if (block.kind !== "element") return null;
+  if (block.sceneId === undefined || block.elementId === undefined) return null;
+  const ratio = pxPerMs <= 0 ? DEFAULT_PX_PER_MS : pxPerMs;
+  const safeOffset = Number.isFinite(offsetPx) ? Math.max(0, offsetPx) : 0;
+  const atMs = Math.min(block.endMs, Math.round(block.startMs + safeOffset / ratio));
+  return { sceneId: block.sceneId, elementId: block.elementId, atMs };
+}
+
+/** 右键关键帧块 → 删帧目标：块的 startMs 就是该帧的绝对时刻 */
+function keyframeRemoveTargetOf(block: TimelineBlock): KeyframeRemoveTarget | null {
+  if (block.kind !== "keyframe") return null;
+  if (block.sceneId === undefined || block.elementId === undefined) return null;
+  if (block.property === undefined) return null;
+  return {
+    sceneId: block.sceneId,
+    elementId: block.elementId,
+    property: block.property as AnimatableProperty,
+    atMs: block.startMs,
+  };
+}
+
+
 export function Timeline(props: TimelineProps): ReactNode {
-  const { doc, selectedSceneId, onSelectScene, onBlockMove, onBlockSplit } = props;
+  const { doc, selectedSceneId, onSelectScene, onBlockMove, onBlockSplit, onKeyframeAdd, onKeyframeRemove } =
+    props;
   const pxPerMs = clampPxPerMs(props.pxPerMs ?? DEFAULT_PX_PER_MS);
 
   const tracks = useMemo(() => buildTracks(doc, selectedSceneId), [doc, selectedSceneId]);
@@ -605,7 +640,18 @@ export function Timeline(props: TimelineProps): ReactNode {
                   handleBlockClick(entry.block);
                 }}
                 onDoubleClick={(event) => {
+                  const target = keyframeAddTargetOf(entry.block, event.nativeEvent.offsetX, pxPerMs);
+                  if (target !== null && onKeyframeAdd !== undefined) {
+                    onKeyframeAdd(target);
+                    return;
+                  }
                   splitBlock(event, entry.block);
+                }}
+                onContextMenu={(event) => {
+                  const target = keyframeRemoveTargetOf(entry.block);
+                  if (target === null || onKeyframeRemove === undefined) return;
+                  event.preventDefault();
+                  onKeyframeRemove(target);
                 }}
                 onPointerDown={
                   sceneDraggable

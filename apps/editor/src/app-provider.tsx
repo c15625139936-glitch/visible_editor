@@ -59,6 +59,8 @@ export interface EditorContextValue {
   /** 最近一次命令失败的原因；任何一次成功提交都会清空 */
   commandError: CommandErrorInfo | null;
   dismissCommandError: () => void;
+  /** 映射层（非命令层）拒绝时的上报口，复用同一条提示条 */
+  reportCommandError: (label: string, message: string) => void;
 }
 
 export interface CommandErrorInfo {
@@ -229,6 +231,10 @@ export function EditorProvider({
     setCommandError(null);
   }, []);
 
+  const reportCommandError = useCallback((label: string, message: string): void => {
+    setCommandError({ label, message, kind: "VALIDATION" });
+  }, []);
+
   const value = useMemo<EditorContextValue>(
     () => ({
       doc,
@@ -248,6 +254,7 @@ export function EditorProvider({
       applyDocCommands,
       commandError,
       dismissCommandError,
+      reportCommandError,
     }),
     [
       doc,
@@ -266,6 +273,7 @@ export function EditorProvider({
       applyDocCommands,
       commandError,
       dismissCommandError,
+      reportCommandError,
     ],
   );
 
