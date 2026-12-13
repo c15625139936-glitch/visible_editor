@@ -291,3 +291,71 @@ export function keyframeRemoveCommand(
     ],
   };
 }
+
+/** L4-c 选中的形状：与删帧目标同形（场景 / 元素 / 属性 / 作品绝对毫秒） */
+export type KeyframeSelection = KeyframeRemoveTarget;
+
+/** 改值目标：在选中形状上补一个数值 */
+export interface KeyframeSetValueTarget extends KeyframeSelection {
+  readonly value: number;
+}
+
+/** 把作品绝对毫秒折成轨内时刻，再按「属性 + 时刻」命中那一帧 */
+function keyframeFrameOf(
+  doc: Doc,
+  target: KeyframeSelection,
+): { readonly value: number; readonly frameT: number } | { readonly reason: string } {
+  const sceneStartMs = sceneStartOf(doc, target.sceneId);
+  if (sceneStartMs === null) return { reason: `场景不存在：${target.sceneId}` };
+  const scene = doc.scenes.find((item) => item.id === target.sceneId);
+  if (scene === undefined) return { reason: `场景不存在：${target.sceneId}` };
+  const element = scene.elements.find((item) => item.id === target.elementId);
+  if (element === undefined) return { reason: `元素不存在：${target.elementId}` };
+  const track = scene.animations.find(
+    (item) => item.targetId === target.elementId && item.property === target.property,
+  );
+  if (track === undefined) {
+    return { reason: `找不到动画轨：${target.elementId}/${target.property}` };
+  }
+  const rawMs = Math.round(target.atMs - sceneStartMs - element.timing.start);
+  const frame = track.keyframes.find((item) => item.t === rawMs);
+  if (frame === undefined) {
+    return { reason: `该时刻没有关键帧（${target.property}@${String(rawMs)}ms）` };
+  }
+  return { value: frame.value, frameT: frame.t };
+}
+
+/** 面板读值：命中就拿当前 value，否则 null（选中态已失效，界面据此不显示） */
+export function readKeyframeValue(doc: Doc, target: KeyframeSelection): number | null {
+  const hit = keyframeFrameOf(doc, target);
+  return "reason" in hit ? null : hit.value;
+}
+
+/**
+ * L4-c 改值：命中才发命令；与当前值相同视为无操作（不写历史）。
+ * `keyframe.setValue` 的 `atMs` 与 add/remove 一致，都是**相对元素起点**的轨内时刻。
+ */
+export function keyframeSetValueCommand(
+  doc: Doc,
+  target: KeyframeSetValueTarget,
+): IntentCommandResult {
+  if (!Number.isFinite(target.value)) {
+    return { ok: false, reason: "关键帧 value 必须是有限数字" };
+  }
+  const hit = keyframeFrameOf(doc, target);
+  if ("reason" in hit) return { ok: false, reason: hit.reason };
+  if (hit.value === target.value) return { ok: true, commands: [] };
+  return {
+    ok: true,
+    commands: [
+      {
+        kind: "keyframe.setValue",
+        sceneId: target.sceneId,
+        elementId: target.elementId,
+        property: target.property,
+        atMs: hit.frameT,
+        value: target.value,
+      },
+    ],
+  };
+}

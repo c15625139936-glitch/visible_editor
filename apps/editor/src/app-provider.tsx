@@ -19,6 +19,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Canvas, Doc, Element, Scene } from "@repo/schema";
+import type { KeyframeSelection } from "@repo/editor-ui";
 import { setFieldValue } from "@repo/element-spec";
 import { applyCommand, createStore } from "@repo/editor-core";
 import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
@@ -44,6 +45,10 @@ export interface EditorContextValue {
   selectedElement: Element | null;
   /** 只改选中态；null 表示点空白取消选中 */
   select: (id: string | null) => void;
+  /** L4-c 选中的关键帧；null 表示未选（右栏不显示关键帧区） */
+  selectedKeyframe: KeyframeSelection | null;
+  /** 选中 / 取消选中一条关键帧（单击时间轴圆点触发） */
+  selectKeyframe: (target: KeyframeSelection | null) => void;
   /** 面板单字段写回（落元素本体） */
   patchField: (elementId: string, path: string, value: unknown) => void;
   /** 批量写回：同一元素的多条路径合并成一次 doc 变更（拖动落地用） */
@@ -96,6 +101,7 @@ export function EditorProvider({
   const [doc, setDoc] = useState<Doc>(() => store.getDoc());
   const [depth, setDepth] = useState<HistoryDepth>(() => store.getDepth());
   const [selectedElementId, setSelectedElementId] = useState<string | null>(initialSelectedId);
+  const [selectedKeyframe, setSelectedKeyframe] = useState<KeyframeSelection | null>(null);
   const [selectedSceneId, setSelectedSceneId] = useState<string>(() =>
     firstSceneIdOf(store.getDoc()),
   );
@@ -235,6 +241,10 @@ export function EditorProvider({
     setCommandError({ label, message, kind: "VALIDATION" });
   }, []);
 
+  const selectKeyframe = useCallback((target: KeyframeSelection | null): void => {
+    setSelectedKeyframe(target);
+  }, []);
+
   const value = useMemo<EditorContextValue>(
     () => ({
       doc,
@@ -245,6 +255,8 @@ export function EditorProvider({
       selectedElementId,
       selectedElement,
       select,
+      selectedKeyframe,
+      selectKeyframe,
       patchField,
       patchFields,
       undo,
@@ -264,6 +276,8 @@ export function EditorProvider({
       selectedElementId,
       selectedElement,
       select,
+      selectedKeyframe,
+      selectKeyframe,
       patchField,
       patchFields,
       undo,

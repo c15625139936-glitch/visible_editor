@@ -60,6 +60,8 @@ export interface TimelineProps {
   readonly onKeyframeAdd?: ((target: KeyframeAddTarget) => void) | undefined;
   /** 右键关键帧块删帧；不给回调则右键为浏览器默认行为 */
   readonly onKeyframeRemove?: ((target: KeyframeRemoveTarget) => void) | undefined;
+  /** 单击关键帧圆点选中该帧（L4-c）；不给回调则单击仍是空操作 */
+  readonly onKeyframeSelect?: ((target: KeyframeRemoveTarget) => void) | undefined;
 }
 
 const LANE_COLUMN_PX = 120;
@@ -683,6 +685,11 @@ export function Timeline(props: TimelineProps): ReactNode {
                 data-lane={entry.block.lane}
                 title={entry.block.label}
                 onClick={() => {
+                  const picked = keyframeRemoveTargetOf(entry.block);
+                  if (picked !== null && props.onKeyframeSelect !== undefined) {
+                    props.onKeyframeSelect(picked);
+                    return;
+                  }
                   handleBlockClick(entry.block);
                 }}
                 onDoubleClick={(event) => {
