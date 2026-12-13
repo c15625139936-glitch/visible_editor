@@ -22,7 +22,10 @@ import type {
   KeyframeMoveCommand,
   KeyframeRemoveCommand,
   KeyframeSetValueCommand,
+  SceneAddCommand,
   SceneMoveCommand,
+  SceneRemoveCommand,
+  SceneSplitCommand,
   SceneTrimCommand,
 } from "./commands";
 
@@ -36,7 +39,10 @@ export const IMPLEMENTED_KINDS = [
   "keyframe.move",
   "keyframe.remove",
   "keyframe.setValue",
+  "scene.add",
   "scene.move",
+  "scene.remove",
+  "scene.split",
   "scene.trim",
 ] as const satisfies readonly CommandKind[];
 
@@ -296,6 +302,89 @@ function applySceneTrim(doc: Doc, command: SceneTrimCommand): CommandResult {
   return acceptScene(doc, { ...scene, duration: next, elements });
 }
 
+function applySceneAdd(doc: Doc, command: SceneAddCommand): CommandResult {
+  if (!Number.isInteger(command.index) || command.index < 0 || command.index > doc.scenes.length) {
+    return fail("VALIDATION", `插入位置越界：${command.index}（0–${doc.scenes.length}）`);
+  }
+  if (doc.scenes.some((item) => item.id === command.scene.id)) {
+    return fail("VALIDATION", `场景 id 已存在：${command.scene.id}`);
+  }
+  const check = Scene.safeParse(command.scene);
+  if (!check.success) return fail("VALIDATION", check.error.issues[0]?.message ?? "场景校验失败");
+  const scenes = doc.scenes.slice();
+  scenes.splice(command.index, 0, check.data);
+  return { ok: true, doc: { ...doc, scenes } };
+}
+
+function applySceneRemove(doc: Doc, command: SceneRemoveCommand): CommandResult {
+  const index = doc.scenes.findIndex((item) => item.id === command.sceneId);
+  if (index < 0) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const scenes = doc.scenes.slice();
+  scenes.splice(index, 1);
+  return { ok: true, doc: { ...doc, scenes } };
+}
+
+function applySceneSplit(doc: Doc, command: SceneSplitCommand): CommandResult {
+  const index = doc.scenes.findIndex((item) => item.id === command.sceneId);
+  const scene = doc.scenes[index];
+  if (index < 0 || scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  if (command.newSceneId === command.sceneId) return fail("VALIDATION", "新场景 id 不能与被拆分的场景相同");
+  if (doc.scenes.some((item) => item.id === command.newSceneId)) {
+    return fail("VALIDATION", `场景 id 已存在：${command.newSceneId}`);
+  }
+  const at = command.atLocalMs;
+  if (!Number.isInteger(at)) return fail("VALIDATION", `切点必须是整数毫秒：${at}`);
+  if (at < LIMITS.minSceneMs || scene.duration - at < LIMITS.minSceneMs) {
+    return fail("VALIDATION", `两段时长都须 ≥ ${LIMITS.minSceneMs}ms：切点 ${at}ms、原时长 ${scene.duration}ms`);
+  }
+
+  const blockers: string[] = [];
+  for (const element of scene.elements) {
+    const end = element.timing.start + element.timing.duration;
+    if (element.timing.start < at && end > at) blockers.push(`元素 ${element.id}`);
+  }
+  for (const cue of scene.audio) {
+    if (cue.loop) blockers.push(`音频 ${cue.id}（loop）`);
+    else if (cue.start < at && cue.start + cue.duration > at) blockers.push(`音频 ${cue.id}（跨切点）`);
+  }
+  if (blockers.length > 0) {
+    return fail("VALIDATION", `切点 ${at}ms 处存在跨界对象，请先调整：${blockers.join("、")}`);
+  }
+
+  const leftElements = scene.elements.filter((element) => element.timing.start < at);
+  const rightElements = scene.elements
+    .filter((element) => element.timing.start >= at)
+    .map((element) => ({ ...element, timing: { ...element.timing, start: element.timing.start - at } }));
+  const leftIds = new Set(leftElements.map((element) => element.id));
+  const rightIds = new Set(rightElements.map((element) => element.id));
+  const left = {
+    ...scene,
+    duration: at,
+    elements: leftElements,
+    audio: scene.audio.filter((cue) => cue.start < at),
+    animations: scene.animations.filter((track) => leftIds.has(track.targetId)),
+  };
+  const right = {
+    ...scene,
+    id: command.newSceneId,
+    name: `${scene.name.slice(0, 114)}（续）`,
+    duration: scene.duration - at,
+    elements: rightElements,
+    audio: scene.audio.filter((cue) => cue.start >= at).map((cue) => ({ ...cue, start: cue.start - at })),
+    animations: scene.animations.filter((track) => rightIds.has(track.targetId)),
+  };
+
+  const leftCheck = Scene.safeParse(left);
+  if (!leftCheck.success) return fail("VALIDATION", `左段校验失败：${leftCheck.error.issues[0]?.message ?? ""}`);
+  const rightCheck = Scene.safeParse(right);
+  if (!rightCheck.success) return fail("VALIDATION", `右段校验失败：${rightCheck.error.issues[0]?.message ?? ""}`);
+
+  const scenes = doc.scenes.slice();
+  scenes[index] = leftCheck.data;
+  scenes.splice(index + 1, 0, rightCheck.data);
+  return { ok: true, doc: { ...doc, scenes } };
+}
+
 export const applyCommand: ApplyCommand = (doc, command) => {
   switch (command.kind) {
     case "element.patch":
@@ -306,6 +395,12 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applySceneMove(doc, command);
     case "scene.trim":
       return applySceneTrim(doc, command);
+    case "scene.add":
+      return applySceneAdd(doc, command);
+    case "scene.remove":
+      return applySceneRemove(doc, command);
+    case "scene.split":
+      return applySceneSplit(doc, command);
     case "keyframe.add":
       return applyKeyframeAdd(doc, command);
     case "keyframe.move":
@@ -358,6 +453,25 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
       });
     }
     return inverse;
+  }
+  if (command.kind === "scene.add") {
+    return { kind: "scene.remove", sceneId: command.scene.id };
+  }
+  if (command.kind === "scene.remove") {
+    const index = docBefore.scenes.findIndex((item) => item.id === command.sceneId);
+    const scene = docBefore.scenes[index];
+    if (index < 0 || scene === undefined) return null;
+    return { kind: "scene.add", index, scene };
+  }
+  if (command.kind === "scene.split") {
+    const index = docBefore.scenes.findIndex((item) => item.id === command.sceneId);
+    const original = docBefore.scenes[index];
+    if (index < 0 || original === undefined) return null;
+    return [
+      { kind: "scene.remove", sceneId: command.newSceneId },
+      { kind: "scene.remove", sceneId: command.sceneId },
+      { kind: "scene.add", index, scene: original },
+    ];
   }
   if (command.kind === "keyframe.add") {
     return {

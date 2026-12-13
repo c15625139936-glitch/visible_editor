@@ -172,7 +172,7 @@ describe("未实现命令与撤销一致", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("VALIDATION");
-    expect(IMPLEMENTED_KINDS).toHaveLength(8);
+    expect(IMPLEMENTED_KINDS).toHaveLength(11);
   });
 
   it("element.patch 逆后再 apply，文档回到原状", () => {
@@ -640,5 +640,177 @@ describe("applyCommand · scene.trim（T26-b2）", () => {
     expect(inverse.kind).toBe("scene.trim");
     if (inverse.kind !== "scene.trim") return;
     expect(inverse.durationMs).toBe(5000);
+  });
+});
+
+describe("applyCommand · scene.split（T26-b3）", () => {
+  const splitCmd = (atLocalMs: number, newSceneId = "s1-b") =>
+    ({ kind: "scene.split", sceneId: "s1", newSceneId, atLocalMs }) as const;
+
+  const splitReady = () => {
+    const doc = makeDoc();
+    const scene = doc.scenes[0]!;
+    const base = scene.elements[0]!;
+    scene.elements[0]!.timing = { start: 0, duration: 1000 };
+    scene.elements.push({ ...base, id: "t2", timing: { start: 1500, duration: 1000 } });
+    return doc;
+  };
+
+  const pushCue = (doc: ReturnType<typeof makeDoc>, start: number, duration: number, loop = false) => {
+    doc.scenes[0]!.audio.push({
+      id: "cue-1",
+      src: "http://localhost:5174/demo-audio.wav",
+      start,
+      duration,
+      volume: 1,
+      loop,
+      fadeIn: 0,
+      fadeOut: 0,
+    });
+    return doc;
+  };
+
+  it("元素骑跨切点 → VALIDATION 并点名元素", () => {
+    const result = applyCommand(makeDoc(), splitCmd(2000));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.message).toContain("t1");
+  });
+
+  it("切在 1000：左段留 t1 与其动画轨，右段拿 t2 且 start 归零", () => {
+    const result = applyCommand(splitReady(), splitCmd(1000));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const left = result.doc.scenes[0];
+    const right = result.doc.scenes[1];
+    expect(result.doc.scenes).toHaveLength(2);
+    expect(left?.duration).toBe(1000);
+    expect(left?.elements.map((item) => item.id)).toEqual(["t1"]);
+    expect(left?.animations).toHaveLength(1);
+    expect(right?.id).toBe("s1-b");
+    expect(right?.duration).toBe(4000);
+    expect(right?.elements.map((item) => item.id)).toEqual(["t2"]);
+    expect(right?.elements[0]?.timing.start).toBe(500);
+    expect(right?.animations).toHaveLength(0);
+  });
+
+  it("两段时长之和等于原时长", () => {
+    const result = applyCommand(splitReady(), splitCmd(1000));
+    if (!result.ok) throw new Error("前置失败");
+    const left = result.doc.scenes[0];
+    const right = result.doc.scenes[1];
+    expect((left?.duration ?? 0) + (right?.duration ?? 0)).toBe(5000);
+  });
+
+  it("切点低于下限 → VALIDATION", () => {
+    const result = applyCommand(splitReady(), splitCmd(50));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.message).toContain("100");
+  });
+
+  it("新场景 id 已被占用 → VALIDATION", () => {
+    const doc = splitReady();
+    doc.scenes.push({ ...scene0(doc), id: "s9" });
+    const result = applyCommand(doc, splitCmd(1000, "s9"));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.message).toContain("s9");
+  });
+
+  it("loop 音频一律拒绝", () => {
+    const result = applyCommand(pushCue(splitReady(), 0, 1000, true), splitCmd(1000));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.message).toContain("cue-1");
+  });
+
+  it("非 loop 音频随切点右移，start 归零", () => {
+    const result = applyCommand(pushCue(splitReady(), 1200, 500), splitCmd(1000));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.doc.scenes[1]?.audio[0]?.start).toBe(200);
+    expect(result.doc.scenes[1]?.audio[0]?.duration).toBe(500);
+    expect(result.doc.scenes[0]?.audio).toHaveLength(0);
+  });
+
+  it("逆是三条序列，跑完回到单场景原状", () => {
+    const before = splitReady();
+    const command = splitCmd(1000);
+    const result = applyCommand(before, command);
+    if (!result.ok) throw new Error("前置失败");
+    const inverse = invertCommand(before, command);
+    expect(inverse).not.toBeNull();
+    if (inverse === null) return;
+    expect("kind" in inverse).toBe(false);
+    if ("kind" in inverse) return;
+    expect(inverse).toHaveLength(3);
+    let cur = result.doc;
+    for (const item of inverse) {
+      const step = applyCommand(cur, item);
+      expect(step.ok).toBe(true);
+      if (step.ok) cur = step.doc;
+    }
+    expect(cur.scenes).toHaveLength(1);
+    expect(cur.scenes[0]?.id).toBe("s1");
+    expect(cur.scenes[0]?.duration).toBe(5000);
+    expect(cur.scenes[0]?.elements.map((item) => item.timing.start)).toEqual([0, 1500]);
+  });
+});
+
+describe("applyCommand · scene.add / scene.remove（T26-b3 附属）", () => {
+  it("scene.add 在指定位置插入，逆是移除", () => {
+    const before = makeDoc();
+    const command = { kind: "scene.add", index: 1, scene: { ...scene0(before), id: "s9" } } as const;
+    const result = applyCommand(before, command);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.doc.scenes).toHaveLength(2);
+    expect(result.doc.scenes[1]?.id).toBe("s9");
+    const inverse = invertCommand(before, command);
+    expect(inverse).not.toBeNull();
+    if (inverse === null || !("kind" in inverse)) return;
+    expect(inverse.kind).toBe("scene.remove");
+    if (inverse.kind !== "scene.remove") return;
+    expect(inverse.sceneId).toBe("s9");
+  });
+
+  it("scene.add 的 id 冲突与位置越界都拒绝", () => {
+    const before = makeDoc();
+    const dup = applyCommand(before, { kind: "scene.add", index: 0, scene: scene0(before) } as const);
+    expect(dup.ok).toBe(false);
+    const out = applyCommand(before, {
+      kind: "scene.add",
+      index: 9,
+      scene: { ...scene0(before), id: "s9" },
+    } as const);
+    expect(out.ok).toBe(false);
+  });
+
+  it("scene.remove 不存在的 id → NOT_FOUND", () => {
+    const result = applyCommand(makeDoc(), { kind: "scene.remove", sceneId: "nope" } as const);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("NOT_FOUND");
+  });
+
+  it("scene.remove 的逆是原位 add，跑完恢复原状", () => {
+    const before = makeDoc();
+    const command = { kind: "scene.remove", sceneId: "s1" } as const;
+    const result = applyCommand(before, command);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.doc.scenes).toHaveLength(0);
+    const inverse = invertCommand(before, command);
+    expect(inverse).not.toBeNull();
+    if (inverse === null || !("kind" in inverse)) return;
+    expect(inverse.kind).toBe("scene.add");
+    if (inverse.kind !== "scene.add") return;
+    expect(inverse.index).toBe(0);
+    const step = applyCommand(result.doc, inverse);
+    expect(step.ok).toBe(true);
+    if (!step.ok) return;
+    expect(step.doc.scenes).toHaveLength(1);
+    expect(step.doc.scenes[0]?.id).toBe("s1");
   });
 });
