@@ -23,8 +23,8 @@ import type { KeyframeSelection } from "@repo/editor-ui";
 import { setFieldValue } from "@repo/element-spec";
 import { applyCommand, createStore } from "@repo/editor-core";
 import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
-import { createAutosave } from "@repo/data";
-import type { Autosave, AutosaveStatus } from "@repo/data";
+import { createAutosave, readDraft } from "@repo/data";
+import type { Autosave, AutosaveStatus, StorageLike } from "@repo/data";
 import { defaultStorage } from "./save-session.ts";
 import type { SaveTarget } from "./save-session.ts";
 
@@ -55,6 +55,16 @@ export interface EditorContextValue {
   selectKeyframe: (target: KeyframeSelection | null) => void;
   /** T33-c 2a 保存状态；未注入 saveTarget 时为 null（界面不展示保存徽标） */
   saveStatus: AutosaveStatus | null;
+  /** T33-c 2b 冲突时服务器版本号；无冲突为 null */
+  saveConflict: { readonly version: number } | null;
+  /** T33-c 2b 挂载时同步读到的本地草稿（只给恢复入口用） */
+  saveDraftOffer: { readonly savedAtMs: number } | null;
+  /** 采纳服务器版本（覆盖本地内容），解除冲突 */
+  acceptServerDoc: () => void;
+  /** 恢复本地草稿：写入文档并立刻发一次保存 */
+  restoreDraft: () => void;
+  /** 丢弃本地草稿，文档保持不动 */
+  discardDraft: () => void;
   /** 面板单字段写回（落元素本体） */
   patchField: (elementId: string, path: string, value: unknown) => void;
   /** 批量写回：同一元素的多条路径合并成一次 doc 变更（拖动落地用） */
@@ -144,25 +154,37 @@ export function EditorProvider({
     [store],
   );
 
-  /** T33-c 2a 保存会话：有 saveTarget 才建；所有写入 / 撤销 / 重做都经 store 订阅喂给它 */
+  /** T33-c 2a/2b 保存会话：有 saveTarget 才建；所有写入 / 撤销 / 重做都经 store 订阅喂给它 */
   const saveRef = useRef<Autosave | null>(null);
+  const saveStorageRef = useRef<StorageLike | null>(null);
+  const saveProjectIdRef = useRef<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<AutosaveStatus | null>(null);
+  const [saveDraftOffer, setSaveDraftOffer] = useState<{ readonly savedAtMs: number } | null>(null);
 
   useEffect(() => {
     const target = saveTarget;
     if (target === undefined) {
       saveRef.current = null;
+      saveStorageRef.current = null;
+      saveProjectIdRef.current = null;
       setSaveStatus(null);
+      setSaveDraftOffer(null);
       return;
     }
+    const storage = target.storage ?? defaultStorage();
     const auto = createAutosave({
       api: target.api,
-      storage: target.storage ?? defaultStorage(),
+      storage,
       now: () => Date.now(),
     });
     saveRef.current = auto;
+    saveStorageRef.current = storage;
+    saveProjectIdRef.current = target.projectId;
+    const draft = readDraft(storage, target.projectId);
+    setSaveDraftOffer(draft === null ? null : { savedAtMs: draft.savedAtMs });
     const unsubscribe = auto.subscribe((next) => {
       setSaveStatus(next);
+      if (next.state === "saved") setSaveDraftOffer(null);
     });
     setSaveStatus(auto.status());
     void auto.hydrate(target.projectId);
@@ -180,6 +202,39 @@ export function EditorProvider({
       }),
     [store],
   );
+
+  const saveConflict =
+    saveStatus?.conflict === undefined
+      ? null
+      : { version: saveStatus.conflict.current.version };
+
+  /** T33-c 2b：采纳服务器版本——先让文档回到服务器内容，再让会话把基线推上去 */
+  const acceptServerDoc = useCallback((): void => {
+    const auto = saveRef.current;
+    const current = auto?.status().conflict?.current;
+    if (auto === null || current === undefined) return;
+    store.replace(current.doc);
+    auto.acceptServer();
+  }, [store]);
+
+  /** T33-c 2b：恢复草稿——文档换成草稿内容并立刻发一次保存（hydrate 本身不排定时器） */
+  const restoreDraft = useCallback((): void => {
+    const auto = saveRef.current;
+    const storage = saveStorageRef.current;
+    const projectId = saveProjectIdRef.current;
+    if (auto === null || storage === null || projectId === null) return;
+    const draft = readDraft(storage, projectId);
+    if (draft === null) return;
+    store.replace(draft.doc);
+    setSaveDraftOffer(null);
+    void auto.flush();
+  }, [store]);
+
+  /** T33-c 2b：丢弃本地草稿，只清存储与提示，文档不动 */
+  const discardDraft = useCallback((): void => {
+    saveRef.current?.discardDraft();
+    setSaveDraftOffer(null);
+  }, []);
 
   const select = useCallback((id: string | null): void => {
     setSelectedElementId(id);
@@ -302,6 +357,11 @@ export function EditorProvider({
       selectedKeyframe,
       selectKeyframe,
       saveStatus,
+      saveConflict,
+      saveDraftOffer,
+      acceptServerDoc,
+      restoreDraft,
+      discardDraft,
       patchField,
       patchFields,
       undo,
@@ -324,6 +384,11 @@ export function EditorProvider({
       selectedKeyframe,
       selectKeyframe,
       saveStatus,
+      saveConflict,
+      saveDraftOffer,
+      acceptServerDoc,
+      restoreDraft,
+      discardDraft,
       patchField,
       patchFields,
       undo,

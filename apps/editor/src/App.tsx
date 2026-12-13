@@ -174,18 +174,67 @@ const SAVE_TONE: Record<AutosaveState, string> = {
   offline: "#b26a00",
 };
 
-/** T33-c 2a 保存状态徽标：状态由 provider 里那一个会话下发，这里只负责显示 */
+const BADGE_BUTTON_STYLE: CSSProperties = {
+  border: "1px solid var(--color-border)",
+  borderRadius: 4,
+  background: "#ffffff",
+  padding: "2px 6px",
+  fontSize: 11,
+  cursor: "pointer",
+};
+
+/**
+ * T33-c 2a/2b 保存状态徽标：状态一律取会话的 `status()`，UI 不自己推断。
+ * 冲突时只给「用服务器版本」；草稿只在不冲突时给「恢复 / 丢弃」——
+ * 冲突态下恢复草稿会被 `flush` 拒（引擎 D3 停手），给了按钮也点不出结果。
+ */
 export function SaveStatusBadge(): ReactNode {
-  const { saveStatus } = useEditor();
+  const { saveStatus, saveConflict, saveDraftOffer, acceptServerDoc, restoreDraft, discardDraft } =
+    useEditor();
   if (saveStatus === null) return null;
+  const showDraft =
+    saveDraftOffer !== null &&
+    (saveStatus.state === "idle" || saveStatus.state === "pending" || saveStatus.state === "offline");
   return (
     <div data-role="save-status" data-state={saveStatus.state} style={SAVE_BADGE_STYLE}>
       <span
         data-role="save-status-text"
         style={{ color: SAVE_TONE[saveStatus.state], fontWeight: 600 }}
       >
-        {SAVE_TEXT[saveStatus.state]}
+        {saveConflict === null
+          ? SAVE_TEXT[saveStatus.state]
+          : `版本冲突（服务器 v${String(saveConflict.version)}）`}
       </span>
+      {saveConflict !== null ? (
+        <button
+          type="button"
+          data-role="save-accept-server"
+          onClick={acceptServerDoc}
+          style={BADGE_BUTTON_STYLE}
+        >
+          用服务器版本
+        </button>
+      ) : null}
+      {showDraft ? (
+        <button
+          type="button"
+          data-role="save-restore-draft"
+          onClick={restoreDraft}
+          style={BADGE_BUTTON_STYLE}
+        >
+          恢复草稿
+        </button>
+      ) : null}
+      {showDraft ? (
+        <button
+          type="button"
+          data-role="save-discard-draft"
+          onClick={discardDraft}
+          style={BADGE_BUTTON_STYLE}
+        >
+          丢弃
+        </button>
+      ) : null}
     </div>
   );
 }
