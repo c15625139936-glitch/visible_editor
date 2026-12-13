@@ -4,9 +4,8 @@
  * T30 的静态占位在这里整块替换：数据来自 `useEditor().doc`，组件是
  * `@repo/editor-ui` 的 `<Timeline>`（L1 场景轨 / L2 选中场景 / L3 全局轨）。
  *
- * `selectedSceneId` 取 `doc.scenes[0].id`：画布当前渲染的就是 `CANVAS_SCENE_INDEX = 0`
- * （app-provider 的内部常量），时间轴 L2 跟着画布走，才不会「轴上一套、画布一套」。
- * T31 把选中场景提到 provider 后再改接那里，届时本文件只换一个 id 来源。
+ * `selectedSceneId` 直接取 provider 的 `selectedSceneId`（T31）：画布与时间轴 L2
+ * 同源于一处，才不会「轴上一套、画布一套」。切场景后 L2 跟着换，L3 全局轨不变。
  *
  * 拖拽落库（T26-c）：意图 → 命令由 `moveIntentToCommands` 换算，命令由
  * `applyDocCommands` 依次执行再**一次** commit——元素 trim-start 会产出两条命令，
@@ -25,8 +24,8 @@ import { useEditor } from "./app-provider.tsx";
 const WRAP_STYLE: CSSProperties = { width: "100%", height: "100%", minWidth: 0 };
 
 export function TimelineBar(): ReactNode {
-  const { doc, applyDocCommands } = useEditor();
-  const sceneId = doc.scenes[0]?.id;
+  const { doc, selectedSceneId, applyDocCommands } = useEditor();
+  const sceneId = selectedSceneId;
 
   const onBlockMove = useCallback(
     (intent: BlockMoveIntent): void => {
@@ -37,7 +36,6 @@ export function TimelineBar(): ReactNode {
     [doc, applyDocCommands],
   );
 
-  if (sceneId === undefined) return null;
   return (
     <div data-role="editor-timelinebar" style={WRAP_STYLE}>
       <Timeline doc={doc} selectedSceneId={sceneId} onBlockMove={onBlockMove} />

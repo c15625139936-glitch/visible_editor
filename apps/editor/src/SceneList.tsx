@@ -1,12 +1,11 @@
 /**
  * 左栏：场景列表（T30 五区之一）。
  *
- * 只做两件事：列出 doc 里的场景、高亮当前选中的那条。
- * 明确不做：接 T31 的场景切换与左右栏联动——点场景**只改这里的高亮态**，
- * 不换中区画布内容。所以高亮是纯视图状态（局部 useState），不进 EditorProvider，
- * 免得把"选了哪个场景"误当成文档真相。
+ * 列出 doc 里的场景、高亮当前选中的那条、点击切换（T31）。
+ * 高亮不再是局部视图状态：`selectedSceneId` 由 EditorProvider 持有，
+ * 点场景 = 换画布 + 换时间轴 L2 + 清空元素选中。若这里再存一份 local state，
+ * 就立刻出现"左栏亮 A、画布画 B"的分叉——同一份状态只能有一个源。
  */
-import { useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { useEditor } from "./app-provider.tsx";
 
@@ -33,9 +32,7 @@ function itemStyle(active: boolean): CSSProperties {
 }
 
 export function SceneList(): ReactNode {
-  const { doc } = useEditor();
-  const first = doc.scenes[0];
-  const [activeId, setActiveId] = useState<string>(first?.id ?? "");
+  const { doc, selectedSceneId, selectScene } = useEditor();
 
   return (
     <nav data-role="editor-scenelist" aria-label="场景列表" style={LIST_STYLE}>
@@ -43,10 +40,10 @@ export function SceneList(): ReactNode {
         <div
           key={scene.id}
           data-role="editor-scene-item"
-          data-active={String(scene.id === activeId)}
-          style={itemStyle(scene.id === activeId)}
+          data-active={String(scene.id === selectedSceneId)}
+          style={itemStyle(scene.id === selectedSceneId)}
           onClick={() => {
-            setActiveId(scene.id);
+            selectScene(scene.id);
           }}
         >
           {index + 1}. {scene.name}

@@ -26,13 +26,17 @@ import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
 /** 一次字段改动：[点分路径, 新值]；路径口径与 Inspector 的 `field.key` 完全一致 */
 export type FieldChange = readonly [path: string, value: unknown];
 
-/** T30 画布固定渲染第一条场景；点左栏场景只改高亮、不换画布内容（联动归 T31） */
+/** 首场景下标：`selectedSceneId` 失效（换文档 / 该场景已被删）时的回退目标 */
 const CANVAS_SCENE_INDEX = 0;
 
 export interface EditorContextValue {
   doc: Doc;
-  /** 画布当前渲染的场景（scenes[CANVAS_SCENE_INDEX]） */
+  /** 画布当前渲染的场景（由 `selectedSceneId` 派生，失效时回退首场景） */
   scene: Scene;
+  /** 当前选中场景 id；画布、时间轴 L2、左栏高亮都由它派生（T31） */
+  selectedSceneId: string;
+  /** 切换场景，并清空元素选中态——元素只在其所属场景内存在（T31 判据） */
+  selectScene: (sceneId: string) => void;
   /** 作品级画布（尺寸与换算基准的唯一来源） */
   canvas: Canvas;
   selectedElementId: string | null;
@@ -80,8 +84,14 @@ export function EditorProvider({
   const [doc, setDoc] = useState<Doc>(() => store.getDoc());
   const [depth, setDepth] = useState<HistoryDepth>(() => store.getDepth());
   const [selectedElementId, setSelectedElementId] = useState<string | null>(initialSelectedId);
+  const [selectedSceneId, setSelectedSceneId] = useState<string>(() =>
+    firstSceneIdOf(store.getDoc()),
+  );
+  /** 写入站点靠它定位场景；走 ref 是为了让 applyChanges 不随切场景重建 */
+  const sceneIdRef = useRef<string>(selectedSceneId);
+  sceneIdRef.current = selectedSceneId;
 
-  const scene = initialSceneOf(doc);
+  const scene = sceneOf(doc, selectedSceneId);
   const selectedElement =
     selectedElementId === null ? null : (findElement(scene, selectedElementId) ?? null);
 
@@ -89,6 +99,12 @@ export function EditorProvider({
   useEffect(() => {
     if (store.getDoc() !== initialDoc) store.reset(initialDoc);
   }, [store, initialDoc]);
+
+  // 选中场景被删（或换成了不含它的文档）时回落首场景，避免画布读 undefined
+  useEffect(() => {
+    if (doc.scenes.some((item) => item.id === selectedSceneId)) return;
+    setSelectedSceneId(firstSceneIdOf(doc));
+  }, [doc, selectedSceneId]);
 
   // store 是文档与历史深度的唯一通知源；卸载时退订
   useEffect(
@@ -107,11 +123,18 @@ export function EditorProvider({
     setSelectedElementId(id);
   }, []);
 
+  const selectScene = useCallback((sceneId: string): void => {
+    setSelectedSceneId(sceneId);
+    setSelectedElementId(null);
+  }, []);
+
   /** 唯一的写入站点：把多条改动折进一次 commit，未触及分支保持引用不变 */
   const applyChanges = useCallback(
     (elementId: string, changes: readonly FieldChange[], label: string): void => {
       const prev = store.getDoc();
-      const target = prev.scenes[CANVAS_SCENE_INDEX];
+      const sceneIndex = prev.scenes.findIndex((item) => item.id === sceneIdRef.current);
+      if (sceneIndex < 0) return;
+      const target = prev.scenes[sceneIndex];
       if (target === undefined) return;
       const index = target.elements.findIndex((element) => element.id === elementId);
       if (index < 0) return;
@@ -127,7 +150,7 @@ export function EditorProvider({
       const elements = target.elements.slice();
       elements[index] = next;
       const scenes = prev.scenes.slice();
-      scenes[CANVAS_SCENE_INDEX] = { ...target, elements };
+      scenes[sceneIndex] = { ...target, elements };
       store.commit({ doc: { ...prev, scenes }, label });
     },
     [store],
@@ -189,6 +212,8 @@ export function EditorProvider({
     () => ({
       doc,
       scene,
+      selectedSceneId,
+      selectScene,
       canvas: doc.canvas,
       selectedElementId,
       selectedElement,
@@ -204,6 +229,8 @@ export function EditorProvider({
     [
       doc,
       scene,
+      selectedSceneId,
+      selectScene,
       selectedElementId,
       selectedElement,
       select,
@@ -218,6 +245,15 @@ export function EditorProvider({
   );
 
   return <EditorContext.Provider value={value}>{children}</EditorContext.Provider>;
+}
+
+function firstSceneIdOf(doc: Doc): string {
+  return initialSceneOf(doc).id;
+}
+
+/** 按 id 取场景；id 失效时回退首场景（画布不允许读 undefined） */
+function sceneOf(doc: Doc, sceneId: string): Scene {
+  return doc.scenes.find((item) => item.id === sceneId) ?? initialSceneOf(doc);
 }
 
 function initialSceneOf(doc: Doc): Scene {

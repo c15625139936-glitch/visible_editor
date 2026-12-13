@@ -49,6 +49,14 @@ function typeInto(id: string, value: string): void {
   });
 }
 
+function findInScene(doc: Doc, sceneId: string, id: string): Element {
+  const scene = doc.scenes.find((item) => item.id === sceneId);
+  if (scene === undefined) throw new Error(`找不到场景 ${sceneId}`);
+  const element = scene.elements.find((item) => item.id === id);
+  if (element === undefined) throw new Error(`找不到元素 ${id}`);
+  return element;
+}
+
 function mount(selectedId: string | null): void {
   root = createRoot(container);
   act(() => {
@@ -198,5 +206,56 @@ describe("撤销 / 重做（T14-b）", () => {
     expect(latest.canUndo).toBe(true);
     pressKey(false);
     expect(latest.doc).toBe(before);
+  });
+});
+
+describe("场景联动（T31）", () => {
+  it("切场景 → 元素选中态清空，画布与时间轴 L2 同源换场", () => {
+    mount("t1");
+    expect(latest.selectedSceneId).toBe("scene-1");
+    expect(latest.scene.id).toBe("scene-1");
+    expect(latest.selectedElementId).toBe("t1");
+
+    act(() => {
+      latest.selectScene("scene-2");
+    });
+
+    // 判据：切场景后选中态清空——元素只在其所属场景内存在
+    expect(latest.selectedElementId).toBeNull();
+    expect(latest.selectedElement).toBeNull();
+    // 画布场景与 selectedSceneId 必须同源，否则就是"左栏亮 A、画布画 B"
+    expect(latest.selectedSceneId).toBe("scene-2");
+    expect(latest.scene.id).toBe("scene-2");
+    expect(latest.scene.name).toBe("内容");
+  });
+
+  it("切场景不进历史：doc 引用不变、canUndo 仍为 false", () => {
+    mount("t1");
+    const before = latest.doc;
+    act(() => {
+      latest.selectScene("scene-2");
+    });
+    expect(latest.doc, "选中场景不是文档真相，不该产生历史").toBe(before);
+    expect(latest.canUndo).toBe(false);
+  });
+
+  it("切到第二场景改文字 → 落 scene-2，scene-1 引用不变", () => {
+    mount("t1");
+    act(() => {
+      latest.selectScene("scene-2");
+    });
+    act(() => {
+      latest.select("t2");
+    });
+    const before = latest.doc;
+    const sceneOneBefore = before.scenes[0];
+
+    typeInto("t2:text", "第二幕：改后正文");
+
+    const after = latest.doc;
+    expect((findInScene(after, "scene-2", "t2") as TextElement).text).toBe("第二幕：改后正文");
+    // 写入站点按 selectedSceneId 定位；写死 scenes[0] 的旧实现会把这里写坏
+    expect(after.scenes[0], "编辑第二场景却动了第一场景").toBe(sceneOneBefore);
+    expect(safeParseDoc(after).success, "跨场景写入后文档不再合法").toBe(true);
   });
 });
