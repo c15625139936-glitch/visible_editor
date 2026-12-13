@@ -172,7 +172,7 @@ describe("未实现命令与撤销一致", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("VALIDATION");
-    expect(IMPLEMENTED_KINDS).toHaveLength(4);
+    expect(IMPLEMENTED_KINDS).toHaveLength(7);
   });
 
   it("element.patch 逆后再 apply，文档回到原状", () => {
@@ -359,5 +359,189 @@ describe("applyCommand · element.reorder（T26-b1）", () => {
     expect(back.ok).toBe(true);
     if (!back.ok) return;
     expect(elementIds(back.doc)).toEqual(["a", "b", "c"]);
+  });
+});
+
+function track0(doc: Doc) {
+  const track = scene0(doc).animations[0];
+  if (track === undefined) throw new Error("fixture 无动画轨");
+  return track;
+}
+
+function frameTimes(doc: Doc): number[] {
+  return track0(doc).keyframes.map((frame) => frame.t);
+}
+
+function frameValue(doc: Doc, atMs: number): number | undefined {
+  return track0(doc).keyframes.find((frame) => frame.t === atMs)?.value;
+}
+
+describe("applyCommand · keyframe.add / remove / setValue（T27）", () => {
+  it("add 在中间插入：时间仍严格递增，原 doc 不变", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, {
+      kind: "keyframe.add",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "x",
+      atMs: 500,
+      value: 0.42,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(frameTimes(result.doc)).toEqual([0, 500, 1000, 2000]);
+    expect(frameValue(result.doc, 500)).toBe(0.42);
+    expect(frameTimes(doc)).toEqual([0, 1000, 2000]);
+  });
+
+  it("add 到已有关键帧时间 → VALIDATION", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, {
+      kind: "keyframe.add",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "x",
+      atMs: 1000,
+      value: 0.9,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("VALIDATION");
+  });
+
+  it("add 到不存在的动画轨 → NOT_FOUND（命令表无 animation.add）", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, {
+      kind: "keyframe.add",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "opacity",
+      atMs: 500,
+      value: 0.5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("NOT_FOUND");
+    expect(result.error.message).toContain("animation.add");
+  });
+
+  it("add 的逆是 remove：跑完回到原状", () => {
+    const doc = makeDoc();
+    const command: DocCommand = {
+      kind: "keyframe.add",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "x",
+      atMs: 500,
+      value: 0.42,
+    };
+    const added = applyCommand(doc, command);
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    const inverse = invertCommand(doc, command);
+    if (inverse === null || !("kind" in inverse)) throw new Error("keyframe.add 逆应为单条");
+    expect(inverse.kind).toBe("keyframe.remove");
+    const back = applyCommand(added.doc, inverse);
+    expect(back.ok).toBe(true);
+    if (!back.ok) return;
+    expect(frameTimes(back.doc)).toEqual([0, 1000, 2000]);
+  });
+
+  it("remove 删中间一帧：剩 2 帧仍合法", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, {
+      kind: "keyframe.remove",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "x",
+      atMs: 1000,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(frameTimes(result.doc)).toEqual([0, 2000]);
+  });
+
+  it("remove 删到只剩 1 帧 → VALIDATION（轨道至少 2 帧）", () => {
+    const doc = makeDoc();
+    const first = applyCommand(doc, {
+      kind: "keyframe.remove",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "x",
+      atMs: 1000,
+    });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    const second = applyCommand(first.doc, {
+      kind: "keyframe.remove",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "x",
+      atMs: 0,
+    });
+    expect(second.ok).toBe(false);
+    if (second.ok) return;
+    expect(second.error.kind).toBe("VALIDATION");
+    expect(second.error.message).toContain("至少 2 帧");
+  });
+
+  it("remove 不存在的时间 → NOT_FOUND", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, {
+      kind: "keyframe.remove",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "x",
+      atMs: 999,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("NOT_FOUND");
+  });
+
+  it("remove 的逆取原值：恢复时间与原 value", () => {
+    const doc = makeDoc();
+    const command: DocCommand = {
+      kind: "keyframe.remove",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "x",
+      atMs: 1000,
+    };
+    const removed = applyCommand(doc, command);
+    expect(removed.ok).toBe(true);
+    if (!removed.ok) return;
+    const inverse = invertCommand(doc, command);
+    if (inverse === null || !("kind" in inverse)) throw new Error("keyframe.remove 逆应为单条");
+    expect(inverse.kind).toBe("keyframe.add");
+    if (inverse.kind !== "keyframe.add") return;
+    expect(inverse.value).toBe(0.5);
+    const back = applyCommand(removed.doc, inverse);
+    expect(back.ok).toBe(true);
+    if (!back.ok) return;
+    expect(frameTimes(back.doc)).toEqual([0, 1000, 2000]);
+    expect(frameValue(back.doc, 1000)).toBe(0.5);
+  });
+
+  it("setValue 改值，逆回原值", () => {
+    const doc = makeDoc();
+    const command: DocCommand = {
+      kind: "keyframe.setValue",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "x",
+      atMs: 1000,
+      value: 0.9,
+    };
+    const changed = applyCommand(doc, command);
+    expect(changed.ok).toBe(true);
+    if (!changed.ok) return;
+    expect(frameValue(changed.doc, 1000)).toBe(0.9);
+    const inverse = invertCommand(doc, command);
+    if (inverse === null || !("kind" in inverse)) throw new Error("setValue 逆应为单条");
+    const back = applyCommand(changed.doc, inverse);
+    expect(back.ok).toBe(true);
+    if (!back.ok) return;
+    expect(frameValue(back.doc, 1000)).toBe(0.5);
   });
 });

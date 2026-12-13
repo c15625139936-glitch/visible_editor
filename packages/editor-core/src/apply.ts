@@ -9,7 +9,7 @@
  * 本层再写一遍只会形成两套口径。
  */
 import { Scene } from "@repo/schema";
-import type { Doc, Element } from "@repo/schema";
+import type { AnimatableProperty, Doc, Element } from "@repo/schema";
 import type {
   ApplyCommand,
   CommandKind,
@@ -18,7 +18,10 @@ import type {
   ElementPatchCommand,
   ElementReorderCommand,
   InvertCommand,
+  KeyframeAddCommand,
   KeyframeMoveCommand,
+  KeyframeRemoveCommand,
+  KeyframeSetValueCommand,
   SceneMoveCommand,
 } from "./commands";
 
@@ -28,7 +31,10 @@ const FORBIDDEN_ROOTS = new Set(["props", "localAnim", "id", "type"]);
 export const IMPLEMENTED_KINDS = [
   "element.patch",
   "element.reorder",
+  "keyframe.add",
   "keyframe.move",
+  "keyframe.remove",
+  "keyframe.setValue",
   "scene.move",
 ] as const satisfies readonly CommandKind[];
 
@@ -146,6 +152,88 @@ function applyElementPatch(doc: Doc, command: ElementPatchCommand): CommandResul
   return acceptScene(doc, { ...scene, elements });
 }
 
+type AnimationTrack = Scene["animations"][number];
+type Keyframe = AnimationTrack["keyframes"][number];
+
+function trackOf(
+  scene: Scene,
+  elementId: string,
+  property: AnimatableProperty,
+): { index: number; track: AnimationTrack } | null {
+  const index = scene.animations.findIndex(
+    (item) => item.targetId === elementId && item.property === property,
+  );
+  const track = index < 0 ? undefined : scene.animations[index];
+  if (track === undefined) return null;
+  return { index, track };
+}
+
+function replaceTrack(scene: Scene, index: number, track: AnimationTrack): Scene {
+  const animations = scene.animations.slice();
+  animations[index] = track;
+  return { ...scene, animations };
+}
+
+function frameAt(track: AnimationTrack, atMs: number): number {
+  return track.keyframes.findIndex((frame) => frame.t === atMs);
+}
+
+/**
+ * 新增关键帧。轨道不存在 → NOT_FOUND：命令表没有 animation.add，而 schema 要求
+ * 轨道至少 2 帧，单靠 add 也造不出新轨。新帧 easing 固定 linear（与 schema 默认一致）。
+ */
+function applyKeyframeAdd(doc: Doc, command: KeyframeAddCommand): CommandResult {
+  if (typeof command.value !== "number") return fail("VALIDATION", "关键帧 value 必须是数字");
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  if (!scene.elements.some((item) => item.id === command.elementId)) {
+    return fail("NOT_FOUND", `元素不存在：${command.elementId}`);
+  }
+  const found = trackOf(scene, command.elementId, command.property);
+  if (found === null) {
+    return fail("NOT_FOUND", `动画轨不存在且命令表无 animation.add：${command.elementId}/${command.property}`);
+  }
+  if (frameAt(found.track, command.atMs) >= 0) {
+    return fail("VALIDATION", `该时间已有关键帧：${command.atMs}ms`);
+  }
+  const keyframes = found.track.keyframes.slice();
+  const insertAt = keyframes.findIndex((frame) => frame.t > command.atMs);
+  const frame = { t: command.atMs, value: command.value, easing: "linear" } as unknown as Keyframe;
+  keyframes.splice(insertAt < 0 ? keyframes.length : insertAt, 0, frame);
+  return acceptScene(doc, replaceTrack(scene, found.index, { ...found.track, keyframes }));
+}
+
+/** 删除关键帧。剩 1 帧会被 schema 的 min(2) 拒，这里先显式拦，报错信息更具体。 */
+function applyKeyframeRemove(doc: Doc, command: KeyframeRemoveCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const found = trackOf(scene, command.elementId, command.property);
+  if (found === null) return fail("NOT_FOUND", `动画轨不存在：${command.elementId}/${command.property}`);
+  const frameIndex = frameAt(found.track, command.atMs);
+  if (frameIndex < 0) return fail("NOT_FOUND", `关键帧不存在：${command.atMs}ms`);
+  if (found.track.keyframes.length - 1 < 2) {
+    return fail("VALIDATION", "删到少于 2 条关键帧会被 schema 拒绝（轨道至少 2 帧）");
+  }
+  const keyframes = found.track.keyframes.slice();
+  keyframes.splice(frameIndex, 1);
+  return acceptScene(doc, replaceTrack(scene, found.index, { ...found.track, keyframes }));
+}
+
+/** 改关键帧取值。value 必须是数字，先于 schema 拦，错误信息带路径上下文。 */
+function applyKeyframeSetValue(doc: Doc, command: KeyframeSetValueCommand): CommandResult {
+  if (typeof command.value !== "number") return fail("VALIDATION", "关键帧 value 必须是数字");
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const found = trackOf(scene, command.elementId, command.property);
+  if (found === null) return fail("NOT_FOUND", `动画轨不存在：${command.elementId}/${command.property}`);
+  const frameIndex = frameAt(found.track, command.atMs);
+  const frame = frameIndex < 0 ? undefined : found.track.keyframes[frameIndex];
+  if (frame === undefined) return fail("NOT_FOUND", `关键帧不存在：${command.atMs}ms`);
+  const keyframes = found.track.keyframes.slice();
+  keyframes[frameIndex] = { ...frame, value: command.value };
+  return acceptScene(doc, replaceTrack(scene, found.index, { ...found.track, keyframes }));
+}
+
 function applyKeyframeMove(doc: Doc, command: KeyframeMoveCommand): CommandResult {
   if (command.fromMs === command.toMs) return fail("VALIDATION", "起点与目标相同");
   const scene = doc.scenes.find((item) => item.id === command.sceneId);
@@ -185,8 +273,14 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applyElementReorder(doc, command);
     case "scene.move":
       return applySceneMove(doc, command);
+    case "keyframe.add":
+      return applyKeyframeAdd(doc, command);
     case "keyframe.move":
       return applyKeyframeMove(doc, command);
+    case "keyframe.remove":
+      return applyKeyframeRemove(doc, command);
+    case "keyframe.setValue":
+      return applyKeyframeSetValue(doc, command);
     default: {
       const kind: DocCommand["kind"] = command.kind;
       return fail("VALIDATION", `命令尚未实现（T26-b / T27）：${kind}`);
@@ -213,6 +307,38 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
     const fromIndex = docBefore.scenes.findIndex((item) => item.id === command.sceneId);
     if (fromIndex < 0) return null;
     return { ...command, toIndex: fromIndex };
+  }
+  if (command.kind === "keyframe.add") {
+    return {
+      kind: "keyframe.remove",
+      sceneId: command.sceneId,
+      elementId: command.elementId,
+      property: command.property,
+      atMs: command.atMs,
+    };
+  }
+  if (command.kind === "keyframe.remove") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    const frame = scene?.animations
+      .find((track) => track.targetId === command.elementId && track.property === command.property)
+      ?.keyframes.find((item) => item.t === command.atMs);
+    if (frame === undefined) return null;
+    return {
+      kind: "keyframe.add",
+      sceneId: command.sceneId,
+      elementId: command.elementId,
+      property: command.property,
+      atMs: frame.t,
+      value: frame.value,
+    };
+  }
+  if (command.kind === "keyframe.setValue") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    const frame = scene?.animations
+      .find((track) => track.targetId === command.elementId && track.property === command.property)
+      ?.keyframes.find((item) => item.t === command.atMs);
+    if (frame === undefined) return null;
+    return { ...command, value: frame.value };
   }
   if (command.kind === "keyframe.move") {
     return { ...command, fromMs: command.toMs, toMs: command.fromMs };
