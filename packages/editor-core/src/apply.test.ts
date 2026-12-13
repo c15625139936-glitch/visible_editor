@@ -172,7 +172,7 @@ describe("未实现命令与撤销一致", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("VALIDATION");
-    expect(IMPLEMENTED_KINDS).toHaveLength(2);
+    expect(IMPLEMENTED_KINDS).toHaveLength(4);
   });
 
   it("element.patch 逆后再 apply，文档回到原状", () => {
@@ -214,5 +214,150 @@ describe("未实现命令与撤销一致", () => {
     expect(reverted.ok).toBe(true);
     if (!reverted.ok) return;
     expect(reverted.doc).toEqual(doc);
+  });
+});
+
+function makeDocThreeScenes(): Doc {
+  const raw = {
+    version: 1,
+    id: "doc-t26b1",
+    title: "T26-b1 fixture",
+    canvas: { width: 1920, height: 1080, background: "#FFFFFF" },
+    scenes: [
+      { id: "s1", name: "S1", duration: 1000, elements: [], audio: [], animations: [] },
+      { id: "s2", name: "S2", duration: 1000, elements: [], audio: [], animations: [] },
+      { id: "s3", name: "S3", duration: 1000, elements: [], audio: [], animations: [] },
+    ],
+  };
+  const result = safeParseDoc(raw);
+  if (!result.success) throw new Error("fixture 不合法：" + JSON.stringify(result.error.issues));
+  return result.data;
+}
+
+function makeDocStacked(): Doc {
+  const raw = {
+    version: 1,
+    id: "doc-t26b1-stack",
+    title: "T26-b1 层级 fixture",
+    canvas: { width: 1920, height: 1080, background: "#FFFFFF" },
+    scenes: [
+      {
+        id: "s1",
+        name: "S1",
+        duration: 1000,
+        elements: ["a", "b", "c"].map((id) => ({
+          id,
+          type: "shape",
+          shape: "rect",
+          transform: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 },
+          timing: { start: 0, duration: 1000 },
+        })),
+        audio: [],
+        animations: [],
+      },
+    ],
+  };
+  const result = safeParseDoc(raw);
+  if (!result.success) throw new Error("fixture 不合法：" + JSON.stringify(result.error.issues));
+  return result.data;
+}
+
+function sceneIds(doc: Doc): string[] {
+  return doc.scenes.map((item) => item.id);
+}
+
+function elementIds(doc: Doc): string[] {
+  const scene = doc.scenes[0];
+  if (scene === undefined) throw new Error("fixture 无场景");
+  return scene.elements.map((item) => item.id);
+}
+
+describe("applyCommand · scene.move（T26-b1）", () => {
+  it("s1 → 末位：顺序变成 s2,s3,s1，原 doc 不变", () => {
+    const doc = makeDocThreeScenes();
+    const result = applyCommand(doc, { kind: "scene.move", sceneId: "s1", toIndex: 2 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(sceneIds(result.doc)).toEqual(["s2", "s3", "s1"]);
+    expect(sceneIds(doc)).toEqual(["s1", "s2", "s3"]);
+  });
+
+  it("target 下标越界 → VALIDATION", () => {
+    const doc = makeDocThreeScenes();
+    const result = applyCommand(doc, { kind: "scene.move", sceneId: "s1", toIndex: 3 });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("VALIDATION");
+  });
+
+  it("场景不存在 → NOT_FOUND", () => {
+    const doc = makeDocThreeScenes();
+    const result = applyCommand(doc, { kind: "scene.move", sceneId: "nope", toIndex: 0 });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("NOT_FOUND");
+  });
+
+  it("原地移动 → VALIDATION（不静默吞）", () => {
+    const doc = makeDocThreeScenes();
+    const result = applyCommand(doc, { kind: "scene.move", sceneId: "s1", toIndex: 0 });
+    expect(result.ok).toBe(false);
+  });
+
+  it("逆命令回到原序", () => {
+    const doc = makeDocThreeScenes();
+    const command: DocCommand = { kind: "scene.move", sceneId: "s1", toIndex: 2 };
+    const moved = applyCommand(doc, command);
+    expect(moved.ok).toBe(true);
+    if (!moved.ok) return;
+    const inverse = invertCommand(doc, command);
+    expect(inverse).not.toBeNull();
+    if (inverse === null || !("kind" in inverse)) throw new Error("scene.move 逆应为单条");
+    const back = applyCommand(moved.doc, inverse);
+    expect(back.ok).toBe(true);
+    if (!back.ok) return;
+    expect(sceneIds(back.doc)).toEqual(["s1", "s2", "s3"]);
+  });
+});
+
+describe("applyCommand · element.reorder（T26-b1）", () => {
+  it("a → 末位：数组顺序变 b,c,a，且 zIndex 归一为 0,1,2", () => {
+    const doc = makeDocStacked();
+    const result = applyCommand(doc, { kind: "element.reorder", sceneId: "s1", elementId: "a", toIndex: 2 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(elementIds(result.doc)).toEqual(["b", "c", "a"]);
+    const zIndexes = result.doc.scenes[0]?.elements.map((item) => item.zIndex);
+    expect(zIndexes).toEqual([0, 1, 2]);
+  });
+
+  it("target 下标越界 → VALIDATION", () => {
+    const doc = makeDocStacked();
+    const result = applyCommand(doc, { kind: "element.reorder", sceneId: "s1", elementId: "a", toIndex: 3 });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("VALIDATION");
+  });
+
+  it("元素不存在 → NOT_FOUND", () => {
+    const doc = makeDocStacked();
+    const result = applyCommand(doc, { kind: "element.reorder", sceneId: "s1", elementId: "zz", toIndex: 0 });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("NOT_FOUND");
+  });
+
+  it("逆命令回到原序（zIndex 字面值归一为已知差异）", () => {
+    const doc = makeDocStacked();
+    const command: DocCommand = { kind: "element.reorder", sceneId: "s1", elementId: "a", toIndex: 2 };
+    const moved = applyCommand(doc, command);
+    expect(moved.ok).toBe(true);
+    if (!moved.ok) return;
+    const inverse = invertCommand(doc, command);
+    if (inverse === null || !("kind" in inverse)) throw new Error("element.reorder 逆应为单条");
+    const back = applyCommand(moved.doc, inverse);
+    expect(back.ok).toBe(true);
+    if (!back.ok) return;
+    expect(elementIds(back.doc)).toEqual(["a", "b", "c"]);
   });
 });

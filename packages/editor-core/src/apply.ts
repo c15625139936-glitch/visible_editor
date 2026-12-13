@@ -16,14 +16,21 @@ import type {
   CommandResult,
   DocCommand,
   ElementPatchCommand,
+  ElementReorderCommand,
   InvertCommand,
   KeyframeMoveCommand,
+  SceneMoveCommand,
 } from "./commands";
 
 /** 根段禁写：props 只由 T27 写；localAnim / id / type 不可经补丁改 */
 const FORBIDDEN_ROOTS = new Set(["props", "localAnim", "id", "type"]);
 
-export const IMPLEMENTED_KINDS = ["element.patch", "keyframe.move"] as const satisfies readonly CommandKind[];
+export const IMPLEMENTED_KINDS = [
+  "element.patch",
+  "element.reorder",
+  "keyframe.move",
+  "scene.move",
+] as const satisfies readonly CommandKind[];
 
 function splitPath(path: string): { head: string; tail: string | null } {
   const dot = path.indexOf(".");
@@ -67,6 +74,54 @@ function acceptScene(doc: Doc, scene: Scene): CommandResult {
   const check = Scene.safeParse(scene);
   if (!check.success) return fail("VALIDATION", check.error.issues[0]?.message ?? "场景校验失败");
   return { ok: true, doc: replaceScene(doc, scene) };
+}
+
+/**
+ * 移动场景顺序。`toIndex` 是移动后的最终下标（0 基）。
+ * 只重排 `scenes`，不动场景内部字段，因此不需要 `Scene.safeParse`。
+ */
+function applySceneMove(doc: Doc, command: SceneMoveCommand): CommandResult {
+  const fromIndex = doc.scenes.findIndex((item) => item.id === command.sceneId);
+  if (fromIndex < 0) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  if (command.toIndex < 0 || command.toIndex >= doc.scenes.length) {
+    return fail("VALIDATION", `目标下标越界：${command.toIndex}（共 ${doc.scenes.length} 条）`);
+  }
+  if (command.toIndex === fromIndex) return fail("VALIDATION", "目标下标与原地相同");
+
+  const scenes = doc.scenes.slice();
+  const moved = scenes.splice(fromIndex, 1)[0];
+  if (moved === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  scenes.splice(command.toIndex, 0, moved);
+  return { ok: true, doc: { ...doc, scenes } };
+}
+
+/**
+ * 重排元素层级。绘制顺序由 engine 按 `zIndex` 稳定升序决定（SceneRenderer 不再排序），
+ * 只挪数组顺序在画布上看不出变化，所以同时把 `zIndex` 归一为数组下标。
+ *
+ * 已知缺口：命令形状被 T03 冻结成 `{sceneId, elementId, toIndex}`，装不下原 zIndex 快照，
+ * 因此逆命令只保证**顺序**恢复，zIndex 字面值会归一化。要字面值级可逆须改 T03 契约，另立项。
+ */
+function applyElementReorder(doc: Doc, command: ElementReorderCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const fromIndex = scene.elements.findIndex((item) => item.id === command.elementId);
+  if (fromIndex < 0) return fail("NOT_FOUND", `元素不存在：${command.elementId}`);
+  const count = scene.elements.length;
+  if (command.toIndex < 0 || command.toIndex >= count) {
+    return fail("VALIDATION", `目标下标越界：${command.toIndex}（共 ${count} 个元素）`);
+  }
+  if (command.toIndex === fromIndex) return fail("VALIDATION", "目标下标与原地相同");
+
+  const elements = scene.elements.slice();
+  const moved = elements.splice(fromIndex, 1)[0];
+  if (moved === undefined) return fail("NOT_FOUND", `元素不存在：${command.elementId}`);
+  elements.splice(command.toIndex, 0, moved);
+
+  const renumbered = elements.map((element, index) =>
+    element.zIndex === index ? element : { ...element, zIndex: index },
+  );
+  return acceptScene(doc, { ...scene, elements: renumbered });
 }
 
 function applyElementPatch(doc: Doc, command: ElementPatchCommand): CommandResult {
@@ -126,6 +181,10 @@ export const applyCommand: ApplyCommand = (doc, command) => {
   switch (command.kind) {
     case "element.patch":
       return applyElementPatch(doc, command);
+    case "element.reorder":
+      return applyElementReorder(doc, command);
+    case "scene.move":
+      return applySceneMove(doc, command);
     case "keyframe.move":
       return applyKeyframeMove(doc, command);
     default: {
@@ -142,6 +201,18 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
     const element = scene?.elements.find((item) => item.id === command.elementId);
     if (element === undefined) return null;
     return { ...command, value: getAtPath(element, command.path) };
+  }
+  if (command.kind === "element.reorder") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    if (scene === undefined) return null;
+    const fromIndex = scene.elements.findIndex((item) => item.id === command.elementId);
+    if (fromIndex < 0) return null;
+    return { ...command, toIndex: fromIndex };
+  }
+  if (command.kind === "scene.move") {
+    const fromIndex = docBefore.scenes.findIndex((item) => item.id === command.sceneId);
+    if (fromIndex < 0) return null;
+    return { ...command, toIndex: fromIndex };
   }
   if (command.kind === "keyframe.move") {
     return { ...command, fromMs: command.toMs, toMs: command.fromMs };
