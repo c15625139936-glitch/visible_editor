@@ -7,6 +7,8 @@
  */
 import type { CSSProperties, ReactNode } from "react";
 import type { Doc } from "@repo/schema";
+import type { AutosaveState } from "@repo/data";
+import type { SaveTarget } from "./save-session.ts";
 import { EditorProvider, useEditor } from "./app-provider.tsx";
 import { INITIAL_DOC } from "./fixture.ts";
 import type { DocSource, DocSourceReason } from "./doc-source.ts";
@@ -38,6 +40,8 @@ export interface AppProps {
   readonly initialDoc?: Doc;
   readonly docSource?: DocSource;
   readonly docReason?: string;
+  /** T33-c 2a 保存会话；缺省表示只读（不启用 autosave） */
+  readonly saveTarget?: SaveTarget | undefined;
 }
 
 const NOTICE_STYLE: CSSProperties = {
@@ -137,10 +141,59 @@ export function DocSourceBadge(props: DocSourceBadgeProps): ReactNode {
   );
 }
 
+const SAVE_BADGE_STYLE: CSSProperties = {
+  position: "fixed",
+  right: 8,
+  bottom: 64,
+  display: "flex",
+  gap: 6,
+  alignItems: "center",
+  padding: "4px 8px",
+  borderRadius: 6,
+  fontSize: 12,
+  background: "#ffffff",
+  boxShadow: "0 1px 4px rgba(0, 0, 0, 0.12)",
+  zIndex: 10,
+};
+
+const SAVE_TEXT: Record<AutosaveState, string> = {
+  idle: "无未保存改动",
+  pending: "待保存…",
+  saving: "保存中…",
+  saved: "已保存",
+  conflict: "版本冲突，改动未提交",
+  offline: "离线，稍后重试",
+};
+
+const SAVE_TONE: Record<AutosaveState, string> = {
+  idle: "#8a8a8a",
+  pending: "#b26a00",
+  saving: "#b26a00",
+  saved: "#1a7f37",
+  conflict: "var(--color-danger, #b42318)",
+  offline: "#b26a00",
+};
+
+/** T33-c 2a 保存状态徽标：状态由 provider 里那一个会话下发，这里只负责显示 */
+export function SaveStatusBadge(): ReactNode {
+  const { saveStatus } = useEditor();
+  if (saveStatus === null) return null;
+  return (
+    <div data-role="save-status" data-state={saveStatus.state} style={SAVE_BADGE_STYLE}>
+      <span
+        data-role="save-status-text"
+        style={{ color: SAVE_TONE[saveStatus.state], fontWeight: 600 }}
+      >
+        {SAVE_TEXT[saveStatus.state]}
+      </span>
+    </div>
+  );
+}
+
 export function App(props: AppProps) {
   const initialDoc = props.initialDoc ?? INITIAL_DOC;
   return (
-    <EditorProvider initialDoc={initialDoc}>
+    <EditorProvider initialDoc={initialDoc} saveTarget={props.saveTarget}>
       <div data-role="editor-shell" style={SHELL_STYLE}>
         <CommandErrorNotice />
         <div style={TOP_STYLE}>
@@ -162,6 +215,7 @@ export function App(props: AppProps) {
           source={props.docSource ?? "fixture"}
           reason={(props.docReason ?? "none") as DocSourceReason}
         />
+        <SaveStatusBadge />
       </div>
     </EditorProvider>
   );

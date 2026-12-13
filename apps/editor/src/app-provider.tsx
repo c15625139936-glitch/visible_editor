@@ -23,6 +23,10 @@ import type { KeyframeSelection } from "@repo/editor-ui";
 import { setFieldValue } from "@repo/element-spec";
 import { applyCommand, createStore } from "@repo/editor-core";
 import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
+import { createAutosave } from "@repo/data";
+import type { Autosave, AutosaveStatus } from "@repo/data";
+import { defaultStorage } from "./save-session.ts";
+import type { SaveTarget } from "./save-session.ts";
 
 /** 一次字段改动：[点分路径, 新值]；路径口径与 Inspector 的 `field.key` 完全一致 */
 export type FieldChange = readonly [path: string, value: unknown];
@@ -49,6 +53,8 @@ export interface EditorContextValue {
   selectedKeyframe: KeyframeSelection | null;
   /** 选中 / 取消选中一条关键帧（单击时间轴圆点触发） */
   selectKeyframe: (target: KeyframeSelection | null) => void;
+  /** T33-c 2a 保存状态；未注入 saveTarget 时为 null（界面不展示保存徽标） */
+  saveStatus: AutosaveStatus | null;
   /** 面板单字段写回（落元素本体） */
   patchField: (elementId: string, path: string, value: unknown) => void;
   /** 批量写回：同一元素的多条路径合并成一次 doc 变更（拖动落地用） */
@@ -91,6 +97,7 @@ export function EditorProvider({
   initialDoc,
   children,
   initialSelectedId = null,
+  saveTarget,
 }: EditorProviderProps): ReactNode {
   /** 历史栈只在这里有一份：createStore 无副作用，StrictMode 下重建也不会串状态 */
   const storeRef = useRef<DocStore | null>(null);
@@ -133,6 +140,43 @@ export function EditorProvider({
         setDepth((prev) =>
           prev.undo === nextDepth.undo && prev.redo === nextDepth.redo ? prev : nextDepth,
         );
+      }),
+    [store],
+  );
+
+  /** T33-c 2a 保存会话：有 saveTarget 才建；所有写入 / 撤销 / 重做都经 store 订阅喂给它 */
+  const saveRef = useRef<Autosave | null>(null);
+  const [saveStatus, setSaveStatus] = useState<AutosaveStatus | null>(null);
+
+  useEffect(() => {
+    const target = saveTarget;
+    if (target === undefined) {
+      saveRef.current = null;
+      setSaveStatus(null);
+      return;
+    }
+    const auto = createAutosave({
+      api: target.api,
+      storage: target.storage ?? defaultStorage(),
+      now: () => Date.now(),
+    });
+    saveRef.current = auto;
+    const unsubscribe = auto.subscribe((next) => {
+      setSaveStatus(next);
+    });
+    setSaveStatus(auto.status());
+    void auto.hydrate(target.projectId);
+    return () => {
+      unsubscribe();
+      auto.flushToDraft();
+      if (saveRef.current === auto) saveRef.current = null;
+    };
+  }, [saveTarget]);
+
+  useEffect(
+    () =>
+      store.subscribe((next) => {
+        saveRef.current?.onChange(next);
       }),
     [store],
   );
@@ -257,6 +301,7 @@ export function EditorProvider({
       select,
       selectedKeyframe,
       selectKeyframe,
+      saveStatus,
       patchField,
       patchFields,
       undo,
@@ -278,6 +323,7 @@ export function EditorProvider({
       select,
       selectedKeyframe,
       selectKeyframe,
+      saveStatus,
       patchField,
       patchFields,
       undo,
@@ -317,4 +363,9 @@ export function useEditor(): EditorContextValue {
     throw new Error("useEditor 必须在 <EditorProvider> 内使用");
   }
   return value;
+}
+
+/** T33-c 2a 保存会话注入点：有才启用 autosave，无则 saveStatus 恒为 null */
+export interface EditorProviderProps {
+  readonly saveTarget?: SaveTarget | undefined;
 }
