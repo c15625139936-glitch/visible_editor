@@ -9,7 +9,9 @@ import type { CSSProperties, ReactNode } from "react";
 import type { Doc } from "@repo/schema";
 import { EditorProvider, useEditor } from "./app-provider.tsx";
 import { INITIAL_DOC } from "./fixture.ts";
-import type { DocSource } from "./doc-source.ts";
+import type { DocSource, DocSourceReason } from "./doc-source.ts";
+import { describeDocSource } from "./doc-source-notice.ts";
+import type { NoticeTone } from "./doc-source-notice.ts";
 import { TopBar } from "./TopBar.tsx";
 import { SceneList } from "./SceneList.tsx";
 import { CanvasArea } from "./CanvasArea.tsx";
@@ -82,6 +84,59 @@ export function CommandErrorNotice(): ReactNode {
   );
 }
 
+const SOURCE_BADGE_STYLE: CSSProperties = {
+  position: "fixed",
+  right: 8,
+  bottom: 8,
+  maxWidth: 320,
+  display: "grid",
+  gap: 2,
+  padding: "6px 8px",
+  borderRadius: 6,
+  fontSize: 12,
+  lineHeight: 1.5,
+  background: "#ffffff",
+  boxShadow: "0 1px 4px rgba(0, 0, 0, 0.12)",
+  zIndex: 10,
+  textAlign: "left",
+};
+
+const SOURCE_TONE_STYLE: Record<NoticeTone, CSSProperties> = {
+  info: { border: "1px solid #c9dcff" },
+  warn: { border: "1px solid #eed9a6" },
+  error: { border: "1px solid var(--color-danger, #b42318)" },
+};
+
+export interface DocSourceBadgeProps {
+  readonly source: DocSource;
+  readonly reason: DocSourceReason;
+}
+
+/**
+ * T44-b 文档来源提示：一句话说明当前文档从哪来，失败时给动作指引。
+ * 末行保留原始 code —— e2e/smoke.spec.ts 断言的就是这一行。
+ */
+export function DocSourceBadge(props: DocSourceBadgeProps): ReactNode {
+  const notice = describeDocSource(props.source, props.reason, navigator.onLine !== false);
+  return (
+    <div
+      data-role="doc-source"
+      data-source={props.source}
+      data-reason={props.reason}
+      data-tone={notice.tone}
+      style={{ ...SOURCE_BADGE_STYLE, ...SOURCE_TONE_STYLE[notice.tone] }}
+    >
+      <span data-role="doc-source-title" style={{ fontWeight: 600 }}>
+        {notice.title}
+      </span>
+      <span data-role="doc-source-detail">{notice.detail}</span>
+      <span data-role="doc-source-code" style={{ opacity: 0.55, fontVariantNumeric: "tabular-nums" }}>
+        {`doc-source=${props.source} reason=${props.reason}`}
+      </span>
+    </div>
+  );
+}
+
 export function App(props: AppProps) {
   const initialDoc = props.initialDoc ?? INITIAL_DOC;
   return (
@@ -103,23 +158,10 @@ export function App(props: AppProps) {
         <div style={BOTTOM_STYLE}>
           <TimelineBar />
         </div>
-        <div
-          data-role="doc-source"
-          style={{
-            position: "fixed",
-            right: 8,
-            bottom: 8,
-            fontSize: 12,
-            opacity: 0.75,
-            background: "#fff",
-            border: "1px solid #d8d8d8",
-            borderRadius: 4,
-            padding: "2px 6px",
-            zIndex: 10,
-          }}
-        >
-          {`doc-source=${props.docSource ?? "fixture"} reason=${props.docReason ?? "none"}`}
-        </div>
+        <DocSourceBadge
+          source={props.docSource ?? "fixture"}
+          reason={(props.docReason ?? "none") as DocSourceReason}
+        />
       </div>
     </EditorProvider>
   );
