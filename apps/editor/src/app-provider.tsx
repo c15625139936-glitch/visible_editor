@@ -56,6 +56,15 @@ export interface EditorContextValue {
   canRedo: boolean;
   /** 依次应用命令序列；任一条失败即整体放弃（不 commit），成功时合并成**一次**历史 */
   applyDocCommands: (commands: readonly DocCommand[], label: string) => boolean;
+  /** 最近一次命令失败的原因；任何一次成功提交都会清空 */
+  commandError: CommandErrorInfo | null;
+  dismissCommandError: () => void;
+}
+
+export interface CommandErrorInfo {
+  readonly label: string;
+  readonly message: string;
+  readonly kind: "VALIDATION" | "NOT_FOUND";
 }
 
 const EditorContext = createContext<EditorContextValue | null>(null);
@@ -78,6 +87,7 @@ export function EditorProvider({
 }: EditorProviderProps): ReactNode {
   /** 历史栈只在这里有一份：createStore 无副作用，StrictMode 下重建也不会串状态 */
   const storeRef = useRef<DocStore | null>(null);
+  const [commandError, setCommandError] = useState<CommandErrorInfo | null>(null);
   const store = storeRef.current ?? createStore(initialDoc);
   storeRef.current = store;
 
@@ -185,10 +195,17 @@ export function EditorProvider({
       const from = next;
       for (const command of commands) {
         const result = applyCommand(next, command);
-        if (!result.ok) return false;
+        if (!result.ok) {
+          setCommandError({ label, message: result.error.message, kind: result.error.kind });
+          return false;
+        }
         next = result.doc;
       }
-      if (next === from) return true;
+      if (next === from) {
+        setCommandError(null);
+        return true;
+      }
+      setCommandError(null);
       store.commit({ doc: next, label });
       return true;
     },
@@ -208,6 +225,10 @@ export function EditorProvider({
     return (): void => window.removeEventListener("keydown", onKeyDown);
   }, [store]);
 
+  const dismissCommandError = useCallback((): void => {
+    setCommandError(null);
+  }, []);
+
   const value = useMemo<EditorContextValue>(
     () => ({
       doc,
@@ -225,6 +246,8 @@ export function EditorProvider({
       canUndo: depth.undo > 0,
       canRedo: depth.redo > 0,
       applyDocCommands,
+      commandError,
+      dismissCommandError,
     }),
     [
       doc,
@@ -241,6 +264,8 @@ export function EditorProvider({
       depth.undo,
       depth.redo,
       applyDocCommands,
+      commandError,
+      dismissCommandError,
     ],
   );
 

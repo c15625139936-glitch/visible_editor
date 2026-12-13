@@ -5,9 +5,9 @@
  * `minmax(0,1fr)` 不是风格选择——写 `1fr` 时子元素 `min-width:auto` 会让中区
  * 撑破容器，1280 宽下横向溢出（A1 最常见的翻车点），中区与右栏都靠这条兜住。
  */
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { Doc } from "@repo/schema";
-import { EditorProvider } from "./app-provider.tsx";
+import { EditorProvider, useEditor } from "./app-provider.tsx";
 import { INITIAL_DOC } from "./fixture.ts";
 import type { DocSource } from "./doc-source.ts";
 import { TopBar } from "./TopBar.tsx";
@@ -38,11 +38,56 @@ export interface AppProps {
   readonly docReason?: string;
 }
 
+const NOTICE_STYLE: CSSProperties = {
+  position: "fixed",
+  left: "50%",
+  bottom: 176,
+  transform: "translateX(-50%)",
+  display: "flex",
+  gap: 8,
+  alignItems: "center",
+  maxWidth: 720,
+  padding: "8px 12px",
+  borderRadius: "var(--radius-sm)",
+  backgroundColor: "var(--color-danger, #b42318)",
+  color: "#ffffff",
+  fontSize: "var(--font-size-sm)",
+  zIndex: 20,
+};
+
+/** 命令失败的可见出口：命令层返回 VALIDATION / NOT_FOUND 时，用户至少能看到为什么没生效 */
+export function CommandErrorNotice(): ReactNode {
+  const { commandError, dismissCommandError } = useEditor();
+  if (commandError === null) return null;
+  return (
+    <div data-role="command-error" data-error-kind={commandError.kind} style={NOTICE_STYLE}>
+      <span data-role="command-error-message" style={{ flex: "1 1 auto", minWidth: 0 }}>
+        {`${commandError.label} 未生效：${commandError.message}`}
+      </span>
+      <button
+        type="button"
+        data-role="command-error-dismiss"
+        onClick={dismissCommandError}
+        style={{
+          border: "none",
+          background: "transparent",
+          color: "#ffffff",
+          cursor: "pointer",
+          fontSize: "var(--font-size-sm)",
+        }}
+      >
+        ×
+      </button>
+    </div>
+  );
+}
+
 export function App(props: AppProps) {
   const initialDoc = props.initialDoc ?? INITIAL_DOC;
   return (
     <EditorProvider initialDoc={initialDoc}>
       <div data-role="editor-shell" style={SHELL_STYLE}>
+        <CommandErrorNotice />
         <div style={TOP_STYLE}>
           <TopBar />
         </div>
