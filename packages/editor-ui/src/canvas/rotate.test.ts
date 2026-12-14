@@ -1,6 +1,6 @@
 /** T16-e 角度几何：全部在纯函数里判，不需要浏览器。 */
 import { describe, expect, it } from "vitest";
-import { angleFromCenter, normalizeDeg, snapAngle } from "./rotate.ts";
+import { angleFromCenter, normalizeDeg, rotationFromDrag, snapAngle } from "./rotate.ts";
 
 describe("T16-e 旋转角度几何", () => {
   it("方向基准：右 0°、下 90°、左 180°、上 -90°", () => {
@@ -37,5 +37,15 @@ describe("T16-e 旋转角度几何", () => {
     const raw = angleFromCenter({ x: 0, y: 0 }, { x: -10, y: 10 });
     expect(normalizeDeg(raw)).toBeCloseTo(135, 6);
     expect(snapAngle(normalizeDeg(raw), 15, true)).toBe(135);
+  });
+  it("rotationFromDrag 累加差值并归一", () => {
+    expect(rotationFromDrag(30, 0, 45)).toBeCloseTo(75, 6);
+    expect(rotationFromDrag(170, 0, 30)).toBe(-160);
+    expect(rotationFromDrag(0, 45, 45)).toBe(0);
+  });
+
+  it("转过 180 会翻到另一侧", () => {
+    expect(rotationFromDrag(0, 0, 181)).toBe(-179);
+    expect(rotationFromDrag(0, 0, 540)).toBe(180);
   });
 });
