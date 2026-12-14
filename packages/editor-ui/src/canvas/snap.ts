@@ -33,6 +33,9 @@ export interface SnapOptions {
   readonly enabled?: boolean | undefined;
 }
 
+/** 吸附阈值（相对单位）：画布短边的 0.8% */
+export const SNAP_THRESHOLD_REL = 0.008;
+
 const NO_SNAP: SnapMoveResult = { dx: 0, dy: 0, guides: { x: [], y: [] } };
 
 /** 三边：起、中、止 */

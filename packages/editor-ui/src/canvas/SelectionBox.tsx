@@ -14,7 +14,9 @@
  * 整块 `pointer-events: none`：命中仍由 ElementLayer 的元素容器负责，
  * 手柄真正可拖（缩放命令）留给 T24，那时再单独开各自的命中区。
  */
-import type { CSSProperties, ReactNode } from "react";
+import { useRef } from "react";
+import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import type { HandleAnchor } from "./resize";
 import type { PixelRect } from "@repo/renderer";
 
 /** 手柄在屏幕上的边长（屏幕 px）；除以倍率才是 SVG 里的 user unit */
@@ -32,7 +34,19 @@ const HANDLE_ANCHORS: readonly { fx: 0 | 0.5 | 1; fy: 0 | 0.5 | 1 }[] = [
   { fx: 0, fy: 0.5 },
 ];
 
+export interface ResizeDragPayload {
+  /** 哪个手柄在动（0 / 0.5 / 1 两个轴） */
+  readonly anchor: HandleAnchor;
+  /** 屏幕 px 位移；除以 scale 与画布尺寸的换算归宿主 */
+  readonly dxPx: number;
+  readonly dyPx: number;
+  readonly altKey: boolean;
+  readonly phase: "move" | "end";
+}
+
 export interface SelectionBoxProps {
+  /** 手柄拖动回调；不给就是纯展示（手柄仍不可点） */
+  onResizeDrag?: ((payload: ResizeDragPayload) => void) | undefined;
   /** 选中元素的像素矩形（来自 @repo/renderer 的 toPixelRect，本组件不再算几何） */
   rect: PixelRect;
   /** 显示倍率，只用于线宽与手柄尺寸的补偿 */
@@ -40,10 +54,58 @@ export interface SelectionBoxProps {
 }
 
 export function SelectionBox(props: SelectionBoxProps): ReactNode {
-  const { rect, scale } = props;
+  const { rect, scale, onResizeDrag } = props;
   const strokeWidth = 1 / scale;
   const handleSize = HANDLE_SCREEN_PX / scale;
   const handleHalf = handleSize / 2;
+
+  const dragRef = useRef<{ anchor: HandleAnchor; x: number; y: number } | null>(null);
+
+  function down(event: ReactPointerEvent<SVGRectElement>, anchor: HandleAnchor): void {
+    if (onResizeDrag === undefined) return;
+    // 手柄在选中框里，pointerdown 会冒到画布容器被当成「点空白取消选中」
+    event.stopPropagation();
+    event.preventDefault();
+    dragRef.current = { anchor, x: event.clientX, y: event.clientY };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function move(event: ReactPointerEvent<SVGRectElement>): void {
+    const drag = dragRef.current;
+    if (drag === null) return;
+    event.stopPropagation();
+    onResizeDrag?.({
+      anchor: drag.anchor,
+      dxPx: event.clientX - drag.x,
+      dyPx: event.clientY - drag.y,
+      altKey: event.altKey,
+      phase: "move",
+    });
+  }
+
+  function up(event: ReactPointerEvent<SVGRectElement>): void {
+    const drag = dragRef.current;
+    if (drag === null) return;
+    dragRef.current = null;
+    event.stopPropagation();
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    onResizeDrag?.({
+      anchor: drag.anchor,
+      dxPx: event.clientX - drag.x,
+      dyPx: event.clientY - drag.y,
+      altKey: event.altKey,
+      phase: "end",
+    });
+  }
+
+  /** 手柄光标：角上斜双箭头，边中点单轴 */
+  function cursorOf(anchor: HandleAnchor): "ns-resize" | "ew-resize" | "nwse-resize" | "nesw-resize" {
+    if (anchor.fx === 0.5) return "ns-resize";
+    if (anchor.fy === 0.5) return "ew-resize";
+    return anchor.fx === anchor.fy ? "nwse-resize" : "nesw-resize";
+  }
 
   // 盒子的布局尺寸 = 元素矩形；旋转与命中容器共用同一个 transform-origin 口径
   const boxStyle: CSSProperties = {
@@ -88,6 +150,16 @@ export function SelectionBox(props: SelectionBoxProps): ReactNode {
           <rect
             key={`${String(anchor.fx)}:${String(anchor.fy)}`}
             data-role="ui-selection-handle"
+            onPointerDown={(event) => {
+              down(event, anchor);
+            }}
+            onPointerMove={move}
+            onPointerUp={up}
+            onPointerCancel={up}
+            style={{
+              pointerEvents: onResizeDrag === undefined || rect.rotation !== 0 ? "none" : "auto",
+              cursor: cursorOf(anchor),
+            }}
             x={rect.width * anchor.fx - handleHalf}
             y={rect.height * anchor.fy - handleHalf}
             width={handleSize}
