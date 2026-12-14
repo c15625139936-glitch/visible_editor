@@ -42,6 +42,10 @@ export interface EditorContextValue {
   selectedSceneId: string;
   /** 切换场景，并清空元素选中态——元素只在其所属场景内存在（T31 判据） */
   selectScene: (sceneId: string) => void;
+  /** 播放头作品毫秒（暂停态拖动 ruler 得到）；0 为作品起点 */
+  playheadMs: number;
+  /** 拖动播放头：夹到 [0,总时长] 并按毫秒切到所在场景（画布与左栏同源） */
+  seekTo: (ms: number) => void;
   /** 作品级画布（尺寸与换算基准的唯一来源） */
   canvas: Canvas;
   selectedElementId: string | null;
@@ -123,6 +127,7 @@ export function EditorProvider({
     firstSceneIdOf(store.getDoc()),
   );
   /** 写入站点靠它定位场景；走 ref 是为了让 applyChanges 不随切场景重建 */
+  const [playheadMs, setPlayheadMs] = useState(0);
   const sceneIdRef = useRef<string>(selectedSceneId);
   sceneIdRef.current = selectedSceneId;
 
@@ -245,6 +250,28 @@ export function EditorProvider({
     setSelectedElementId(null);
   }, []);
 
+  /** 拖动播放头：先夹到作品区间，再按毫秒找场景；选中态走 selectScene 的同一条路 */
+  const seekTo = useCallback(
+    (ms: number): void => {
+      const current = store.getDoc();
+      const total = current.scenes.reduce((sum, item) => sum + item.duration, 0);
+      const clamped = Math.max(0, Math.min(Math.round(ms), total));
+      setPlayheadMs(clamped);
+      let acc = 0;
+      let target = current.scenes[0]?.id ?? "";
+      for (const item of current.scenes) {
+        if (clamped < acc + item.duration) {
+          target = item.id;
+          break;
+        }
+        acc += item.duration;
+        target = item.id;
+      }
+      if (target !== "") selectScene(target);
+    },
+    [selectScene],
+  );
+
   /** 唯一的写入站点：把多条改动折进一次 commit，未触及分支保持引用不变 */
   const applyChanges = useCallback(
     (elementId: string, changes: readonly FieldChange[], label: string): void => {
@@ -349,6 +376,8 @@ export function EditorProvider({
       doc,
       scene,
       selectedSceneId,
+      playheadMs,
+      seekTo,
       selectScene,
       canvas: doc.canvas,
       selectedElementId,

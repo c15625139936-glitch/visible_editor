@@ -50,6 +50,8 @@ export interface TimelineProps {
   readonly viewportPx?: number | undefined;
   /** 播放头的作品绝对毫秒；null/省略不画。位置由宿主给，本组件不改它 */
   readonly playheadMs?: number | null | undefined;
+  /** 拖动 ruler 时回传作品毫秒；不传则 ruler 只读（播放页复用不受影响） */
+  readonly onSeekMs?: ((ms: number) => void) | undefined;
   /** 点 L1 场景条块时回调场景 id；不给回调则条块不可点 */
   readonly onSelectScene?: ((sceneId: string) => void) | undefined;
   /** 条块拖拽松手时抛出意图；不给回调则块不可拖（T29 只出意图，落库归 T26） */
@@ -616,7 +618,21 @@ export function Timeline(props: TimelineProps): ReactNode {
             height: rowTop(tracks.rows.length),
           }}
         >
-          <div data-role="timeline-ruler" style={RULER_STYLE}>
+          <div
+            data-role="timeline-ruler"
+            style={{ ...RULER_STYLE, pointerEvents: "auto" }}
+            onPointerDown={(event) => {
+              if (props.onSeekMs === undefined) return;
+              event.currentTarget.setPointerCapture(event.pointerId);
+              const rect = event.currentTarget.getBoundingClientRect();
+              props.onSeekMs(pxToMs(Math.max(0, event.clientX - rect.left), pxPerMs));
+            }}
+            onPointerMove={(event) => {
+              if (props.onSeekMs === undefined || event.buttons !== 1) return;
+              const rect = event.currentTarget.getBoundingClientRect();
+              props.onSeekMs(pxToMs(Math.max(0, event.clientX - rect.left), pxPerMs));
+            }}
+          >
             {ticks.map((atMs) => (
               <span
                 key={atMs}
