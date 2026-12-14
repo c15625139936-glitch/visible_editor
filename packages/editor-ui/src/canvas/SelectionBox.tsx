@@ -157,7 +157,7 @@ export function SelectionBox(props: SelectionBoxProps): ReactNode {
             onPointerUp={up}
             onPointerCancel={up}
             style={{
-              pointerEvents: onResizeDrag === undefined || rect.rotation !== 0 ? "none" : "auto",
+              pointerEvents: onResizeDrag === undefined ? "none" : "auto",
               cursor: cursorOf(anchor),
             }}
             x={rect.width * anchor.fx - handleHalf}

@@ -25,7 +25,7 @@ import type { PointerEvent as ReactPointerEvent, CSSProperties, ReactNode } from
 import type { Canvas, Scene } from "@repo/schema";
 import { SceneRenderer, toPixelRect, type PixelRect, type RenderSnapshot } from "@repo/renderer";
 import { SelectionBox, type ResizeDragPayload } from "./SelectionBox";
-import { resizeRect, snapResizeEdges, type HandleAnchor, type ResizeRect } from "./resize";
+import { resizeRotatedRect, resizeRect, snapResizeEdges, type HandleAnchor, type ResizeRect } from "./resize";
 import { SNAP_THRESHOLD_REL } from "./snap";
 import type { CanvasMetrics, RelativeDelta } from "./hit-test";
 import {
@@ -117,14 +117,23 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
 
     const dx = payload.dxPx / scale;
     const dy = payload.dyPx / scale;
-    const candidate = resizeRect(start.rect, start.anchor, dx, dy, { minSize: canvas.width * 0.02 });
+    const minSize = canvas.width * 0.02;
+    const rotation = element.transform.rotation;
+    // 旋转元素走绕中心、保对角的换算；轴对齐吸附对旋转框不成立，这一刀先关掉
+    const candidate =
+      rotation === 0
+        ? resizeRect(start.rect, start.anchor, dx, dy, { minSize })
+        : resizeRotatedRect(start.rect, start.anchor, dx, dy, rotation, { minSize });
     const others = scene.elements
       .filter((item) => item.id !== selectedId)
       .map((item) => toCanvasPx(item.transform));
-    const snapped = snapResizeEdges(candidate, start.anchor, others, SNAP_THRESHOLD_REL * canvas.width, {
-      enabled: payload.altKey !== true,
-      bounds: { x: [0, canvas.width], y: [0, canvas.height] },
-    });
+    const snapped =
+      rotation === 0
+        ? snapResizeEdges(candidate, start.anchor, others, SNAP_THRESHOLD_REL * canvas.width, {
+            enabled: payload.altKey !== true,
+            bounds: { x: [0, canvas.width], y: [0, canvas.height] },
+          })
+        : { rect: candidate, guides: { x: [], y: [] } };
     setPreview({
       id: selectedId,
       rect: {

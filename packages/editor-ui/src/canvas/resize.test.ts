@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { resizeRect, snapResizeEdges } from "./resize";
+import { resizeRotatedRect,
+  resizeRect, snapResizeEdges } from "./resize";
 
 const R = { x: 0.1, y: 0.1, width: 0.1, height: 0.1 };
 const MIN = { minSize: 0.02 };
@@ -75,5 +76,50 @@ describe("snapResizeEdges（被拖边吸附）", () => {
     });
     expect(out.rect.width).toBeCloseTo(11, 6);
     expect(out.guides.x).toEqual([1280]);
+  });
+
+  it("旋转 0° 与轴对齐版本等价", () => {
+    const rect = { x: 10, y: 20, width: 100, height: 50 };
+    const anchors = [
+      { fx: 0, fy: 0 },
+      { fx: 1, fy: 0.5 },
+      { fx: 0.5, fy: 1 },
+    ] as const;
+    for (const anchor of anchors) {
+      expect(resizeRotatedRect(rect, anchor, 12, -9, 0)).toEqual(resizeRect(rect, anchor, 12, -9));
+    }
+  });
+
+  it("旋转 90° 时世界横拖只改高度（局部 y 轴朝世界 -x）", () => {
+    const out = resizeRotatedRect({ x: 0, y: 0, width: 100, height: 50 }, { fx: 0.5, fy: 0 }, -40, 0, 90);
+    expect(out.width).toBeCloseTo(100, 6);
+    expect(out.height).toBeCloseTo(10, 6);
+  });
+
+  it("上边中点拖拽时，下边中点在世界上不动（90°）", () => {
+    const rect = { x: 0, y: 0, width: 100, height: 50 };
+    const out = resizeRotatedRect(rect, { fx: 0.5, fy: 0 }, -40, 0, 90);
+    const c0 = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    const before = { x: c0.x - 25, y: c0.y };
+    const c1 = { x: out.x + out.width / 2, y: out.y + out.height / 2 };
+    const after = { x: c1.x - 5, y: c1.y };
+    expect(after.x).toBeCloseTo(before.x, 6);
+    expect(after.y).toBeCloseTo(before.y, 6);
+  });
+
+  it("右下角拖拽时，左上角在世界上不动（90°）", () => {
+    const rect = { x: 0, y: 0, width: 100, height: 50 };
+    const out = resizeRotatedRect(rect, { fx: 1, fy: 1 }, 0, 40, 90);
+    expect(out.width).toBeCloseTo(140, 6);
+    expect(out.height).toBeCloseTo(50, 6);
+    const c1 = { x: out.x + out.width / 2, y: out.y + out.height / 2 };
+    expect((c1.x + 25) - 75).toBeCloseTo(0, 6);
+    expect((c1.y - 70) - -25).toBeCloseTo(0, 6);
+  });
+
+  it("最小边长在旋转空间里同样生效", () => {
+    const out = resizeRotatedRect({ x: 0, y: 0, width: 100, height: 50 }, { fx: 1, fy: 1 }, -400, -400, 45);
+    expect(out.width).toBeGreaterThan(0);
+    expect(out.height).toBeGreaterThan(0);
   });
 });

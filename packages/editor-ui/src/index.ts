@@ -119,5 +119,5 @@ export { keyframeSetEasingCommand, readKeyframeEasing } from "./timeline/intent-
 export type { KeyframeSetEasingTarget } from "./timeline/intent-commands.ts";
 export { snapMove } from "./canvas/snap.ts";
 export type { SnapGuides, SnapMoveResult, SnapOptions, SnapRect } from "./canvas/snap.ts";
-export { resizeRect, snapResizeEdges } from "./canvas/resize.ts";
+export { resizeRotatedRect, resizeRect, snapResizeEdges } from "./canvas/resize.ts";
 export type { HandleAnchor, ResizeGuides, ResizeOptions, ResizeRect, ResizeResult, ResizeSnapOptions } from "./canvas/resize.ts";
