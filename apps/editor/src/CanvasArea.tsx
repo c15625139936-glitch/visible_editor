@@ -142,6 +142,16 @@ export function CanvasArea(): ReactNode {
     ]);
   };
 
+  const handleResizeEnd = (id: string, rect: { x: number; y: number; width: number; height: number }): void => {
+    // 一次写入：四条字段同一个 patchFields → 撤销栈里是一条
+    patchFields(id, [
+      ["transform.x", rect.x],
+      ["transform.y", rect.y],
+      ["transform.width", rect.width],
+      ["transform.height", rect.height],
+    ]);
+  };
+
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     // 下一次交互开始先把上一次的吸附线擦掉，避免留在画布上像 bug
     setGuides(EMPTY_GUIDES);
@@ -173,6 +183,7 @@ export function CanvasArea(): ReactNode {
           selectedId={selectedElementId}
           onSelect={select}
           onTransformChange={handleTransformChange}
+          onResizeEnd={handleResizeEnd}
         />
 
         {guides.x.map((line) => (

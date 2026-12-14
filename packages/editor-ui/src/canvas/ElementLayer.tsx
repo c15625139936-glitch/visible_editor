@@ -20,11 +20,13 @@
  * 不拦就会静默改数据并落盘（CHG-023）。
  * 拦的只是起拖：命中、选中、光标、外观一律照旧，锁拦「改」不拦「选」。
  */
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, CSSProperties, ReactNode } from "react";
 import type { Canvas, Scene } from "@repo/schema";
 import { SceneRenderer, toPixelRect, type PixelRect, type RenderSnapshot } from "@repo/renderer";
-import { SelectionBox } from "./SelectionBox";
+import { SelectionBox, type ResizeDragPayload } from "./SelectionBox";
+import { resizeRect, snapResizeEdges, type HandleAnchor, type ResizeRect } from "./resize";
+import { SNAP_THRESHOLD_REL } from "./snap";
 import type { CanvasMetrics, RelativeDelta } from "./hit-test";
 import {
   pointerDownOnElement,
@@ -48,6 +50,8 @@ export interface ElementLayerProps {
   onSelect?: ((id: string) => void) | undefined;
   /** 拖动增量（相对值）；不给回调就不启动拖动，锁定的元素给也不启 */
   onTransformChange?: ((id: string, delta: RelativeDelta) => void) | undefined;
+  /** 缩放手柄松手：一次写入四条 transform 字段（落盘归宿主） */
+  onResizeEnd?: ((id: string, rect: ResizeRect) => void) | undefined;
   /** 素材地址解析，原样透传给 `<SceneRenderer>` */
   resolveAsset?: ((url: string) => string) | undefined;
 }
@@ -78,9 +82,71 @@ function hitStyle(rect: PixelRect): CSSProperties {
 export function ElementLayer(props: ElementLayerProps): ReactNode {
   const { scene, snapshot, canvas, scale, selectedId, onSelect, onTransformChange, resolveAsset } =
     props;
+  const { onResizeEnd } = props;
 
   const metrics: CanvasMetrics = { canvasW: canvas.width, canvasH: canvas.height, scale };
   const dragRef = useRef<DragState | null>(null);
+
+  // 缩放拖拽只活在控件层：走全程也不写文档，松手才交一条相对矩形给宿主
+  //
+  // 单位一律是**画布 px**：toPixelRect 的契约是 left=x·W、top=y·H、width·W、height·W，
+  // 纵向位置与纵向尺寸基准不同（W≠H 时 1 单位 y ≠ 1 单位 h）。换到 px 后指针的
+  // dx/dy 对「位置」和「尺寸」是同一把尺子，边框才会真的跟着指针走。
+  const [preview, setPreview] = useState<{ id: string; rect: PixelRect } | null>(null);
+  const resizeStartRef = useRef<{ id: string; anchor: HandleAnchor; rect: ResizeRect } | null>(null);
+
+  function toCanvasPx(transform: { x: number; y: number; width: number; height: number }): ResizeRect {
+    return {
+      x: transform.x * canvas.width,
+      y: transform.y * canvas.height,
+      width: transform.width * canvas.width,
+      height: transform.height * canvas.width,
+    };
+  }
+
+  function applyResize(payload: ResizeDragPayload): void {
+    if (selectedId === null || selectedId === undefined) return;
+    const element = scene.elements.find((item) => item.id === selectedId);
+    if (element === undefined || element.locked) return;
+
+    let start = resizeStartRef.current;
+    if (start === null || start.id !== selectedId) {
+      start = { id: selectedId, anchor: payload.anchor, rect: toCanvasPx(element.transform) };
+      resizeStartRef.current = start;
+    }
+
+    const dx = payload.dxPx / scale;
+    const dy = payload.dyPx / scale;
+    const candidate = resizeRect(start.rect, start.anchor, dx, dy, { minSize: canvas.width * 0.02 });
+    const others = scene.elements
+      .filter((item) => item.id !== selectedId)
+      .map((item) => toCanvasPx(item.transform));
+    const snapped = snapResizeEdges(candidate, start.anchor, others, SNAP_THRESHOLD_REL * canvas.width, {
+      enabled: payload.altKey !== true,
+      bounds: { x: [0, canvas.width], y: [0, canvas.height] },
+    });
+    setPreview({
+      id: selectedId,
+      rect: {
+        left: snapped.rect.x,
+        top: snapped.rect.y,
+        width: snapped.rect.width,
+        height: snapped.rect.height,
+        rotation: element.transform.rotation,
+      },
+    });
+
+    if (payload.phase === "end") {
+      resizeStartRef.current = null;
+      setPreview(null);
+      onResizeEnd?.(selectedId, {
+        x: snapped.rect.x / canvas.width,
+        y: snapped.rect.y / canvas.height,
+        width: snapped.rect.width / canvas.width,
+        height: snapped.rect.height / canvas.width,
+      });
+    }
+  }
 
   // 顺序 = snapshot.elements 的顺序（engine 已按 zIndex 稳定排过），这里只过滤可见、不再排序
   const placed: PlacedElement[] = snapshot.elements
@@ -95,6 +161,13 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
     selectedId === null || selectedId === undefined
       ? undefined
       : placed.find((item) => item.id === selectedId);
+
+  const selectedRect =
+    selected === undefined
+      ? undefined
+      : preview !== null && preview.id === selected.id
+        ? preview.rect
+        : selected.rect;
 
   /** 每次渲染重建都无害：它只持有这一帧的度量与回调，按下当时取值才不会被陈旧闭包坑 */
   const host: PointerHost = { metrics, onSelect, onTransformChange };
@@ -143,7 +216,13 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
           onPointerCancel={handlePointerUp}
         />
       ))}
-      {selected === undefined ? null : <SelectionBox rect={selected.rect} scale={scale} />}
+      {selected === undefined ? null : (
+        <SelectionBox
+          rect={selectedRect === undefined ? selected.rect : selectedRect}
+          scale={scale}
+          onResizeDrag={onResizeEnd === undefined ? undefined : applyResize}
+        />
+      )}
     </div>
   );
 }
