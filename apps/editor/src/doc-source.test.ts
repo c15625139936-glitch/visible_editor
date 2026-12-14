@@ -9,6 +9,22 @@ function readerOf(doc: Doc, version = 3): DocReader {
 }
 
 describe("loadEditorDoc", () => {
+  it("getDoc 挂住不返回时按 readTimeoutMs 降级 get-doc-failed，不卡首屏", async () => {
+    const loadReader = vi.fn(async () => ({
+      getDoc: () => new Promise<never>(() => undefined),
+    }));
+    const started = Date.now();
+    const loaded = await loadEditorDoc({
+      search: "",
+      env: { url: "http://127.0.0.1:54321", key: "k" },
+      loadReader,
+      readTimeoutMs: 30,
+    });
+    expect(loaded.source).toBe("fixture");
+    expect(loaded.reason).toBe("get-doc-failed");
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
   it("无 doc 参数、无 env → fixture / no-env，且不触发 loader", async () => {
     const loadReader = vi.fn();
     const loaded = await loadEditorDoc({ search: "", env: {}, loadReader });

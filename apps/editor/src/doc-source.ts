@@ -25,10 +25,34 @@ export interface DocReader {
   >;
 }
 
+/** getDoc 的读取上限：网络不通时不该让首屏空白等到重试跑完（离线实测约 7 秒） */
+const DEFAULT_READ_TIMEOUT_MS = 2000;
+
+/** 给读取加一个上限；超时按失败处理，由调用方走既有的 fixture 降级 */
+function readWithTimeout<T>(promise: Promise<T>, ms: number, tag: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${tag} 超过 ${String(ms)}ms`));
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 export interface LoadEditorDocDeps {
   readonly search: string;
   readonly env: { readonly url?: string | undefined; readonly key?: string | undefined };
   readonly loadReader?: (url: string, key: string) => Promise<DocReader>;
+  /** 读取超时，默认 2 秒；单测可注入小值 */
+  readonly readTimeoutMs?: number | undefined;
 }
 
 export interface LoadedDoc {
@@ -76,8 +100,9 @@ export async function loadEditorDoc(deps: LoadEditorDocDeps): Promise<LoadedDoc>
     return fallback("loader-failed");
   }
 
+  const timeoutMs = deps.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
   try {
-    const result = await reader.getDoc(projectId);
+    const result = await readWithTimeout(reader.getDoc(projectId), timeoutMs, "get-doc");
     if (!result.ok) return fallback("get-doc-failed");
     return { doc: result.data.doc, source: "data", reason: "none", projectId };
   } catch {
