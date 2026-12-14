@@ -48,9 +48,18 @@ export interface EditorContextValue {
   seekTo: (ms: number) => void;
   /** 作品级画布（尺寸与换算基准的唯一来源） */
   canvas: Canvas;
+  /** 主选中 = 多选集合的末位；右栏、Inspector、画布命中框跟它（T15-a） */
   selectedElementId: string | null;
+  /** 多选集合：顺序 = 点选顺序，空数组表示未选中（T15-a） */
+  selectedElementIds: readonly string[];
   /** 从当前场景按 id 查出的那一个元素本体（不是副本） */
   selectedElement: Element | null;
+  /** 集合里仍存在于当前场景的元素，按集合顺序（T15-a） */
+  selectedElements: readonly Element[];
+  /** 替换式追加/移除（Shift 点选）：已在集合内则移除，否则追加到末位 */
+  selectToggle: (id: string) => void;
+  /** 整体替换集合（框选 / 全选）：空数组等于取消选中 */
+  selectMany: (ids: readonly string[]) => void;
   /** 只改选中态；null 表示点空白取消选中 */
   select: (id: string | null) => void;
   /** L4-c 选中的关键帧；null 表示未选（右栏不显示关键帧区） */
@@ -121,7 +130,10 @@ export function EditorProvider({
 
   const [doc, setDoc] = useState<Doc>(() => store.getDoc());
   const [depth, setDepth] = useState<HistoryDepth>(() => store.getDepth());
-  const [selectedElementId, setSelectedElementId] = useState<string | null>(initialSelectedId);
+  /** 多选集合：顺序 = 点选顺序，末位是主选中；替换式 select 仍只写一条 */
+  const [selectedElementIds, setSelectedElementIds] = useState<readonly string[]>(
+    initialSelectedId === null ? [] : [initialSelectedId],
+  );
   const [selectedKeyframe, setSelectedKeyframe] = useState<KeyframeSelection | null>(null);
   const [selectedSceneId, setSelectedSceneId] = useState<string>(() =>
     firstSceneIdOf(store.getDoc()),
@@ -132,8 +144,13 @@ export function EditorProvider({
   sceneIdRef.current = selectedSceneId;
 
   const scene = sceneOf(doc, selectedSceneId);
+  /** 主选中 = 集合末位（最近点的那一个）：右栏与 Inspector 都跟它 */
+  const selectedElementId = selectedElementIds[selectedElementIds.length - 1] ?? null;
   const selectedElement =
     selectedElementId === null ? null : (findElement(scene, selectedElementId) ?? null);
+  const selectedElements = selectedElementIds
+    .map((id) => findElement(scene, id))
+    .filter((element): element is Element => element !== undefined);
 
   // 换源（`?doc=` 或远端加载完成）时重置历史，否则栈里挂的还是旧文档的快照
   useEffect(() => {
@@ -145,6 +162,14 @@ export function EditorProvider({
     if (doc.scenes.some((item) => item.id === selectedSceneId)) return;
     setSelectedSceneId(firstSceneIdOf(doc));
   }, [doc, selectedSceneId]);
+
+  // 集合里残留的失效 id（元素被删 / 换文档 / 换场景）要清掉，否则多选命令会找到不存在的目标
+  useEffect(() => {
+    if (selectedElementIds.length === 0) return;
+    const alive = selectedElementIds.filter((id) => findElement(scene, id) !== undefined);
+    if (alive.length === selectedElementIds.length) return;
+    setSelectedElementIds(alive);
+  }, [scene, selectedElementIds]);
 
   // store 是文档与历史深度的唯一通知源；卸载时退订
   useEffect(
@@ -242,12 +267,22 @@ export function EditorProvider({
   }, []);
 
   const select = useCallback((id: string | null): void => {
-    setSelectedElementId(id);
+    setSelectedElementIds(id === null ? [] : [id]);
+  }, []);
+
+  const selectToggle = useCallback((id: string): void => {
+    setSelectedElementIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  }, []);
+
+  const selectMany = useCallback((ids: readonly string[]): void => {
+    setSelectedElementIds(ids.slice());
   }, []);
 
   const selectScene = useCallback((sceneId: string): void => {
     setSelectedSceneId(sceneId);
-    setSelectedElementId(null);
+    setSelectedElementIds([]);
   }, []);
 
   /** 拖动播放头：先夹到作品区间，再按毫秒找场景；选中态走 selectScene 的同一条路 */
@@ -381,8 +416,12 @@ export function EditorProvider({
       selectScene,
       canvas: doc.canvas,
       selectedElementId,
+      selectedElementIds,
       selectedElement,
+      selectedElements,
       select,
+      selectToggle,
+      selectMany,
       selectedKeyframe,
       selectKeyframe,
       saveStatus,
@@ -408,8 +447,12 @@ export function EditorProvider({
       selectedSceneId,
       selectScene,
       selectedElementId,
+      selectedElementIds,
       selectedElement,
+      selectedElements,
       select,
+      selectToggle,
+      selectMany,
       selectedKeyframe,
       selectKeyframe,
       saveStatus,
