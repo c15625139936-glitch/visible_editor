@@ -4,18 +4,17 @@
  * 结构是 `<Viewport>` 包 `<ElementLayer>`（SelectionBox 由 ElementLayer 内部套，
  * 不在这里再画一遍）。绘制全委托给 editor-ui/renderer，本文件不出现第二套绘制。
  *
- * 缩放只传一次（但不再是常量）：T30-fix-1 后 `scale` 由本区容器实测算出（contain 适配），
- * 同一个值既给 `<Viewport>` 做 transform、又给 `<ElementLayer>` 做 hit-test 与线宽补偿；
- * `<SceneRenderer>` 在 ElementLayer 里**不再收 scale**（CHG-023）——传两遍缩放会乘两次。
- *
- * 拖动跟手依赖这个 scale 是对的：`ElementLayer` 用 `screenDeltaToRelative(dx,dy,canvas·scale)`
- * 把屏幕位移换成相对位移，scale 从 1 变成约 0.47 后，指针挪多少元素就走多少；
- * 传错倍率会退化成"拖一点跑很多"。
+ * 缩放只传一次：`scale` 由本区容器实测算出（contain 适配），同一个值既给
+ * `<Viewport>` 做 transform、又给 `<ElementLayer>` 做 hit-test 与线宽补偿；
+ * `<SceneRenderer>` 在 ElementLayer 里**不再收 scale**（CHG-023）。
  *
  * 拖动落地（裁定三）：`onTransformChange` 是逐帧增量回调，这里只往 ref 累加、
- * **不逐帧写 doc**；在包裹层的 `onPointerUp`（合成事件从 ElementLayer 冒泡上来）
- * 作为"拖完"信号，此时把累加的位移换算成新的 transform.x / transform.y，
- * 经 `patchFields` 一次写入（唯一 setDoc 站点）。
+ * **不逐帧写 doc**；在包裹层的 `onPointerUp` 作为"拖完"信号，此时把累加的位移
+ * 换算成新的 transform.x / transform.y，经 `patchFields` 一次写入（唯一 setDoc 站点）。
+ *
+ * 多选（T15-b）：`Shift` 点选走 `selectToggle`（在**捕获阶段**拦下，ElementLayer
+ * 的起拖不会发生）；空白处拖拽画框选矩形，松手按交叠判定 `selectMany`。
+ * 框选与多选轮廓都画在本层，`SelectionBox` 仍只负责主选中——两条路径不互相接管。
  */
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
@@ -32,6 +31,7 @@ import {
   type ViewportTransform,
 } from "@repo/editor-ui";
 import { useEditor } from "./app-provider.tsx";
+import { idsWithinMarquee, marqueeRect, type MarqueeRect } from "./marquee.ts";
 
 /** 编辑画布取的场景内毫秒：fixture 元素铺满整段场景，0 即可见全部 */
 const EDIT_LOCAL_T = 0;
@@ -39,6 +39,12 @@ const EDIT_LOCAL_T = 0;
 /** 吸附阈值（相对单位）：画布短边的 0.8% */
 const SNAP_THRESHOLD_REL = 0.008;
 const EMPTY_GUIDES: { readonly x: readonly number[]; readonly y: readonly number[] } = { x: [], y: [] };
+
+/** 小于这个尺寸的框选视为误触（画布 px），不做选择也不改集合 */
+const MARQUEE_MIN_PX = 2;
+
+/** 多选轮廓与框选的描边色，与吸附线同色系 */
+const MARQUEE_STROKE = "#2F6FEB";
 
 const FRAME_STYLE: CSSProperties = {
   position: "relative",
@@ -56,32 +62,37 @@ interface DragAccum {
 }
 
 export function CanvasArea(): ReactNode {
-  const { scene, canvas, selectedElementId, select, patchFields } = useEditor();
+  const { scene, canvas, selectedElementId, selectedElementIds, select, selectToggle, selectMany, patchFields } =
+    useEditor();
 
   const snapshot = useMemo(() => resolveScene(scene, EDIT_LOCAL_T), [scene]);
   const [guides, setGuides] = useState<{ readonly x: readonly number[]; readonly y: readonly number[] }>(EMPTY_GUIDES);
   const dragRef = useRef<DragAccum | null>(null);
 
-  // T30-fix-1：scale 只有一个来源——本区容器的实测宽高。绝不散到子组件、也不再写常量。
+  // 框选：ref 是几何真值（pointerup 读到的是最新一帧），state 只负责画
+  const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
+  const marqueeRef = useRef<MarqueeRect | null>(null);
+  const marqueeAnchorRef = useRef<{ x: number; y: number } | null>(null);
+  const marqueeAdditiveRef = useRef(false);
+  /** 捕获阶段已处理过 Shift 点选：冒泡处理器要跳过本次 pointerdown */
+  const shiftHandledRef = useRef(false);
+
+  // T30-fix-1：scale 只有一个来源——本区容器的实测宽高。
   const containerRef = useRef<HTMLDivElement | null>(null);
-  // 纯视图态（不属于文档）：先给下限占位，挂载后 useLayoutEffect 立刻用实测值覆盖。
   const [view, setView] = useState<ViewportTransform>({
     scale: MIN_SCALE,
     offset: { x: 0, y: 0 },
   });
 
-  // 画布按中区可用盒 contain 适配；容器尺寸变化时重算（派发书附录点名的唯一新增 hook 组合）。
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (el === null) return;
     const measure = (): void => {
       const box = el.getBoundingClientRect();
-      // fitScale 不防非正尺寸：boxW=0 时 innerW = 0 - 2*FIT_PADDING 为负，两轴比值皆负，
-      // Math.min 取到负值，clampScale 落到 MIN_SCALE；随后 offset=(0 - canvas·MIN_SCALE)/2 为负，
-      // 画布飞出可见区。整个过程不抛错，所以只能由调用方跳过这次 measure，保留上一次有效 scale。
+      // fitScale 不防非正尺寸：boxW=0 时两轴比值皆负，clampScale 落到 MIN_SCALE，
+      // 画布会飞出可见区且不抛错——只能由调用方跳过这次 measure。
       if (!box.width || !box.height) return;
       const next = fitScale(canvas.width, canvas.height, box.width, box.height);
-      // offset 由"画布居中"推出：缩放后的画布在容器里四周留白相等，不再写死 {0,0}
       setView({
         scale: next,
         offset: {
@@ -91,7 +102,6 @@ export function CanvasArea(): ReactNode {
       });
     };
     measure();
-    // jsdom 无 ResizeObserver 实现（本文件要跑冒烟用例），缺它时只做一次首屏测量即可
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(el);
@@ -100,6 +110,36 @@ export function CanvasArea(): ReactNode {
     };
   }, [canvas.width, canvas.height]);
 
+  /** 屏幕坐标 → 画布 px（框选只在画布坐标系里算，不掺屏幕像素） */
+  function toCanvasPoint(event: ReactPointerEvent<HTMLDivElement>): { x: number; y: number } | null {
+    const el = containerRef.current;
+    if (el === null) return null;
+    const box = el.getBoundingClientRect();
+    return {
+      x: (event.clientX - box.left - view.offset.x) / view.scale,
+      y: (event.clientY - box.top - view.offset.y) / view.scale,
+    };
+  }
+
+  /** 元素的画布 px 外框；基准与 toPixelRect 契约一致（宽高按画布宽、纵向位置按画布高） */
+  function elementBox(element: {
+    id: string;
+    transform: { x: number; y: number; width: number; height: number };
+  }): { id: string; x: number; y: number; width: number; height: number } {
+    return {
+      id: element.id,
+      x: element.transform.x * canvas.width,
+      y: element.transform.y * canvas.height,
+      width: element.transform.width * canvas.width,
+      height: element.transform.height * canvas.width,
+    };
+  }
+
+  function updateMarquee(next: MarqueeRect): void {
+    marqueeRef.current = next;
+    setMarquee(next);
+  }
+
   const handleTransformChange = (id: string, delta: RelativeDelta): void => {
     const acc = dragRef.current;
     if (acc !== null && acc.id === id) {
@@ -107,9 +147,8 @@ export function CanvasArea(): ReactNode {
       acc.dy += delta.dy;
     } else {
       dragRef.current = { id, dx: delta.dx, dy: delta.dy };
-    setGuides(EMPTY_GUIDES);
+      setGuides(EMPTY_GUIDES);
     }
-    // 关键：这里不碰 doc，避免一次拖动变成逐帧写（撤销栈会变成几十条退不回去）
   };
 
   const flushDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
@@ -128,14 +167,12 @@ export function CanvasArea(): ReactNode {
     const others = scene.elements
       .filter((element) => element.id !== acc.id)
       .map((element) => element.transform);
-    // 吸附只在落点算一次：拖动过程中逐帧算会把方向感吃掉
     const snapped = snapMove({ x: rawX, y: rawY, width, height }, others, SNAP_THRESHOLD_REL, {
       enabled: event.altKey !== true,
     });
     const x = clamp01(rawX + snapped.dx);
     const y = clamp01(rawY + snapped.dy);
     setGuides({ x: snapped.guides.x, y: snapped.guides.y });
-    // 一次写入：x、y 合并进同一 patchFields 调用 → 同一个 setDoc
     patchFields(acc.id, [
       ["transform.x", x],
       ["transform.y", y],
@@ -143,7 +180,6 @@ export function CanvasArea(): ReactNode {
   };
 
   const handleResizeEnd = (id: string, rect: { x: number; y: number; width: number; height: number }): void => {
-    // 一次写入：四条字段同一个 patchFields → 撤销栈里是一条
     patchFields(id, [
       ["transform.x", rect.x],
       ["transform.y", rect.y],
@@ -152,12 +188,64 @@ export function CanvasArea(): ReactNode {
     ]);
   };
 
-  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    // 下一次交互开始先把上一次的吸附线擦掉，避免留在画布上像 bug
-    setGuides(EMPTY_GUIDES);
-    // 点空白取消选中：命中元素时 ElementLayer 已把 onSelect 冒泡上来，这里据 DOM 判定
+  /** 捕获阶段：Shift 点元素 = 只切集合。拦在 ElementLayer 之前，起拖不会发生。 */
+  const handlePointerDownCapture = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    shiftHandledRef.current = false;
+    if (!event.shiftKey) return;
     const hit = (event.target as HTMLElement).closest('[data-role="ui-element-hit"]');
-    if (hit === null) select(null);
+    const hitId = hit === null ? null : hit.getAttribute("data-element-id");
+    if (hitId === null) return;
+    event.stopPropagation();
+    event.preventDefault();
+    shiftHandledRef.current = true;
+    selectToggle(hitId);
+  };
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    setGuides(EMPTY_GUIDES);
+    if (shiftHandledRef.current) {
+      shiftHandledRef.current = false;
+      return;
+    }
+    const hit = (event.target as HTMLElement).closest('[data-role="ui-element-hit"]');
+    if (hit !== null) return;
+    // 点空白：非 Shift 先清空选中（既有语义），随后开始画框
+    if (!event.shiftKey) select(null);
+    const point = toCanvasPoint(event);
+    if (point === null) return;
+    marqueeAnchorRef.current = point;
+    marqueeAdditiveRef.current = event.shiftKey;
+    updateMarquee(marqueeRect(point, point));
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const anchor = marqueeAnchorRef.current;
+    if (anchor === null) return;
+    const point = toCanvasPoint(event);
+    if (point === null) return;
+    updateMarquee(marqueeRect(anchor, point));
+  };
+
+  const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const anchor = marqueeAnchorRef.current;
+    const region = marqueeRef.current;
+    marqueeAnchorRef.current = null;
+    const additive = marqueeAdditiveRef.current;
+    marqueeAdditiveRef.current = false;
+
+    if (anchor !== null) {
+      marqueeRef.current = null;
+      setMarquee(null);
+      if (region !== null && region.width > MARQUEE_MIN_PX && region.height > MARQUEE_MIN_PX) {
+        const hits = idsWithinMarquee(region, scene.elements.map(elementBox));
+        if (hits.length > 0) {
+          const base = additive ? selectedElementIds : [];
+          selectMany(Array.from(new Set([...base, ...hits])));
+        }
+      }
+    }
+
+    flushDrag(event);
   };
 
   return (
@@ -165,8 +253,10 @@ export function CanvasArea(): ReactNode {
       ref={containerRef}
       data-role="editor-canvasarea"
       style={FRAME_STYLE}
+      onPointerDownCapture={handlePointerDownCapture}
       onPointerDown={handlePointerDown}
-      onPointerUp={flushDrag}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
     >
       <Viewport
         canvasW={canvas.width}
@@ -175,49 +265,91 @@ export function CanvasArea(): ReactNode {
         offset={view.offset}
       >
         <div style={{ position: "relative", width: canvas.width, height: canvas.height }}>
-        <ElementLayer
-          scene={scene}
-          snapshot={snapshot}
-          canvas={canvas}
-          scale={view.scale}
-          selectedId={selectedElementId}
-          onSelect={select}
-          onTransformChange={handleTransformChange}
-          onResizeEnd={handleResizeEnd}
-        />
+          <ElementLayer
+            scene={scene}
+            snapshot={snapshot}
+            canvas={canvas}
+            scale={view.scale}
+            selectedId={selectedElementId}
+            onSelect={select}
+            onTransformChange={handleTransformChange}
+            onResizeEnd={handleResizeEnd}
+          />
 
-        {guides.x.map((line) => (
-          <div
-            key={`gx:${String(line)}`}
-            data-role="editor-snap-guide"
-            data-axis="x"
-            style={{
-              position: "absolute",
-              left: `${String(line * canvas.width)}px`,
-              top: 0,
-              width: 1,
-              height: "100%",
-              background: "#2F6FEB",
-              pointerEvents: "none",
-            }}
-          />
-        ))}
-        {guides.y.map((line) => (
-          <div
-            key={`gy:${String(line)}`}
-            data-role="editor-snap-guide"
-            data-axis="y"
-            style={{
-              position: "absolute",
-              top: `${String(line * canvas.height)}px`,
-              left: 0,
-              width: "100%",
-              height: 1,
-              background: "#2F6FEB",
-              pointerEvents: "none",
-            }}
-          />
-        ))}
+          {selectedElementIds.map((id) => {
+            if (id === selectedElementId) return null;
+            const element = scene.elements.find((item) => item.id === id);
+            if (element === undefined) return null;
+            const rect = elementBox(element);
+            const rotation = element.transform.rotation;
+            return (
+              <div
+                key={`multi:${id}`}
+                data-role="ui-multi-outline"
+                data-element-id={id}
+                style={{
+                  position: "absolute",
+                  left: rect.x,
+                  top: rect.y,
+                  width: rect.width,
+                  height: rect.height,
+                  border: `1px dashed ${MARQUEE_STROKE}`,
+                  transform: rotation === 0 ? undefined : `rotate(${String(rotation)}deg)`,
+                  transformOrigin: "center",
+                  pointerEvents: "none",
+                }}
+              />
+            );
+          })}
+
+          {marquee === null ? null : (
+            <div
+              data-role="ui-select-marquee"
+              style={{
+                position: "absolute",
+                left: marquee.x,
+                top: marquee.y,
+                width: marquee.width,
+                height: marquee.height,
+                border: `1px dashed ${MARQUEE_STROKE}`,
+                background: "rgba(47, 111, 235, 0.08)",
+                pointerEvents: "none",
+              }}
+            />
+          )}
+
+          {guides.x.map((line) => (
+            <div
+              key={`gx:${String(line)}`}
+              data-role="editor-snap-guide"
+              data-axis="x"
+              style={{
+                position: "absolute",
+                left: `${String(line * canvas.width)}px`,
+                top: 0,
+                width: 1,
+                height: "100%",
+                background: MARQUEE_STROKE,
+                pointerEvents: "none",
+              }}
+            />
+          ))}
+          {guides.y.map((line) => (
+            <div
+              key={`gy:${String(line)}`}
+              data-role="editor-snap-guide"
+              data-axis="y"
+              style={{
+                position: "absolute",
+                top: `${String(line * canvas.height)}px`,
+                left: 0,
+                width: "100%",
+                height: 1,
+                background: MARQUEE_STROKE,
+                pointerEvents: "none",
+              }}
+            />
+          ))}
         </div>
       </Viewport>
     </div>

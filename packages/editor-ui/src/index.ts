@@ -121,3 +121,4 @@ export { snapMove } from "./canvas/snap.ts";
 export type { SnapGuides, SnapMoveResult, SnapOptions, SnapRect } from "./canvas/snap.ts";
 export { resizeRotatedRect, resizeRect, snapResizeEdges } from "./canvas/resize.ts";
 export type { HandleAnchor, ResizeGuides, ResizeOptions, ResizeRect, ResizeResult, ResizeSnapOptions } from "./canvas/resize.ts";
+export { angleFromCenter, normalizeDeg, snapAngle } from "./canvas/rotate.ts";
