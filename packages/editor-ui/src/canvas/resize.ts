@@ -177,3 +177,49 @@ export function snapResizeEdges(
     },
   };
 }
+
+/**
+ * 旋转元素的缩放（T16-d）：把指针位移换到元素局部轴，再把「对角 / 对边中点」钉在世界上。
+ *
+ * `rect` 是元素**未旋转时**的画布 px 矩形（left/top 为盒子左上角），`rotationDeg` 为
+ * `transform.rotation`（角度，CSS `rotate()` 正角在屏幕上顺时针）。旋转元素不能套用
+ * `resizeRect`：那一版按轴对齐算，旋转后「变宽」在世界里是斜着的，且中心会漂。
+ */
+export function resizeRotatedRect(
+  rect: ResizeRect,
+  anchor: HandleAnchor,
+  dx: number,
+  dy: number,
+  rotationDeg: number,
+  options?: ResizeOptions,
+): ResizeRect {
+  const min = minSizeOf(options);
+  const rad = (rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  // 局部轴在世界里的方向：u 为盒子 x 轴，v 为盒子 y 轴
+  const ux = cos;
+  const uy = sin;
+  const vx = -sin;
+  const vy = cos;
+  // 世界位移投影到局部轴：只有沿该轴的分量改对应的边长
+  const localX = dx * ux + dy * uy;
+  const localY = dx * vx + dy * vy;
+  const sx = anchor.fx === 0 ? -1 : anchor.fx === 1 ? 1 : 0;
+  const sy = anchor.fy === 0 ? -1 : anchor.fy === 1 ? 1 : 0;
+
+  let width = rect.width + sx * localX;
+  let height = rect.height + sy * localY;
+  if (width < min) width = min;
+  if (height < min) height = min;
+
+  const cx = rect.x + rect.width / 2;
+  const cy = rect.y + rect.height / 2;
+  // 被钉住的参考点（拖动点的对角；边手柄取对边中点）：缩放前后世界坐标不变
+  const refX = cx - ((sx * rect.width) / 2) * ux - ((sy * rect.height) / 2) * vx;
+  const refY = cy - ((sx * rect.width) / 2) * uy - ((sy * rect.height) / 2) * vy;
+  const nextCx = refX + ((sx * width) / 2) * ux + ((sy * height) / 2) * vx;
+  const nextCy = refY + ((sx * width) / 2) * uy + ((sy * height) / 2) * vy;
+
+  return { x: nextCx - width / 2, y: nextCy - height / 2, width, height };
+}
