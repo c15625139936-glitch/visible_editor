@@ -23,6 +23,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { resolveScene } from "@repo/engine";
 import {
   ElementLayer,
+  snapMove,
   Viewport,
   clamp01,
   fitScale,
@@ -34,6 +35,10 @@ import { useEditor } from "./app-provider.tsx";
 
 /** 编辑画布取的场景内毫秒：fixture 元素铺满整段场景，0 即可见全部 */
 const EDIT_LOCAL_T = 0;
+
+/** 吸附阈值（相对单位）：画布短边的 0.8% */
+const SNAP_THRESHOLD_REL = 0.008;
+const EMPTY_GUIDES: { readonly x: readonly number[]; readonly y: readonly number[] } = { x: [], y: [] };
 
 const FRAME_STYLE: CSSProperties = {
   position: "relative",
@@ -54,6 +59,7 @@ export function CanvasArea(): ReactNode {
   const { scene, canvas, selectedElementId, select, patchFields } = useEditor();
 
   const snapshot = useMemo(() => resolveScene(scene, EDIT_LOCAL_T), [scene]);
+  const [guides, setGuides] = useState<{ readonly x: readonly number[]; readonly y: readonly number[] }>(EMPTY_GUIDES);
   const dragRef = useRef<DragAccum | null>(null);
 
   // T30-fix-1：scale 只有一个来源——本区容器的实测宽高。绝不散到子组件、也不再写常量。
@@ -101,18 +107,34 @@ export function CanvasArea(): ReactNode {
       acc.dy += delta.dy;
     } else {
       dragRef.current = { id, dx: delta.dx, dy: delta.dy };
+    setGuides(EMPTY_GUIDES);
     }
     // 关键：这里不碰 doc，避免一次拖动变成逐帧写（撤销栈会变成几十条退不回去）
   };
 
-  const flushDrag = (): void => {
+  const flushDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const acc = dragRef.current;
     if (acc === null) return;
     dragRef.current = null;
     const target = scene.elements.find((element) => element.id === acc.id);
-    if (target === undefined) return;
-    const x = clamp01(target.transform.x + acc.dx);
-    const y = clamp01(target.transform.y + acc.dy);
+    if (target === undefined) {
+      setGuides(EMPTY_GUIDES);
+      return;
+    }
+    const width = target.transform.width;
+    const height = target.transform.height;
+    const rawX = clamp01(target.transform.x + acc.dx);
+    const rawY = clamp01(target.transform.y + acc.dy);
+    const others = scene.elements
+      .filter((element) => element.id !== acc.id)
+      .map((element) => element.transform);
+    // 吸附只在落点算一次：拖动过程中逐帧算会把方向感吃掉
+    const snapped = snapMove({ x: rawX, y: rawY, width, height }, others, SNAP_THRESHOLD_REL, {
+      enabled: event.altKey !== true,
+    });
+    const x = clamp01(rawX + snapped.dx);
+    const y = clamp01(rawY + snapped.dy);
+    setGuides({ x: snapped.guides.x, y: snapped.guides.y });
     // 一次写入：x、y 合并进同一 patchFields 调用 → 同一个 setDoc
     patchFields(acc.id, [
       ["transform.x", x],
@@ -121,6 +143,8 @@ export function CanvasArea(): ReactNode {
   };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    // 下一次交互开始先把上一次的吸附线擦掉，避免留在画布上像 bug
+    setGuides(EMPTY_GUIDES);
     // 点空白取消选中：命中元素时 ElementLayer 已把 onSelect 冒泡上来，这里据 DOM 判定
     const hit = (event.target as HTMLElement).closest('[data-role="ui-element-hit"]');
     if (hit === null) select(null);
@@ -140,6 +164,7 @@ export function CanvasArea(): ReactNode {
         scale={view.scale}
         offset={view.offset}
       >
+        <div style={{ position: "relative", width: canvas.width, height: canvas.height }}>
         <ElementLayer
           scene={scene}
           snapshot={snapshot}
@@ -149,6 +174,40 @@ export function CanvasArea(): ReactNode {
           onSelect={select}
           onTransformChange={handleTransformChange}
         />
+
+        {guides.x.map((line) => (
+          <div
+            key={`gx:${String(line)}`}
+            data-role="editor-snap-guide"
+            data-axis="x"
+            style={{
+              position: "absolute",
+              left: `${String(line * canvas.width)}px`,
+              top: 0,
+              width: 1,
+              height: "100%",
+              background: "#2F6FEB",
+              pointerEvents: "none",
+            }}
+          />
+        ))}
+        {guides.y.map((line) => (
+          <div
+            key={`gy:${String(line)}`}
+            data-role="editor-snap-guide"
+            data-axis="y"
+            style={{
+              position: "absolute",
+              top: `${String(line * canvas.height)}px`,
+              left: 0,
+              width: "100%",
+              height: 1,
+              background: "#2F6FEB",
+              pointerEvents: "none",
+            }}
+          />
+        ))}
+        </div>
       </Viewport>
     </div>
   );
