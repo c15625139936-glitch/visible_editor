@@ -9,25 +9,33 @@ import type { SaveTarget } from "./save-session.ts";
 const rawEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
 const ENV_URL = rawEnv["VITE_SUPABASE_URL"];
 const ENV_KEY = rawEnv["VITE_SUPABASE_ANON_KEY"];
+const ENV_TOKEN = rawEnv["VITE_SUPABASE_ACCESS_TOKEN"];
 
 /** 真实 data 层只在需要时才加载：`@repo/data` 传递依赖 supabase-js，静态引入会顶高首包（D3） */
-async function buildApi(url: string, key: string): Promise<DataApi> {
+async function buildApi(url: string, key: string, token?: string): Promise<DataApi> {
   const [data, supabase] = await Promise.all([
     import("@repo/data"),
     import("@supabase/supabase-js"),
   ]);
-  return data.createDataApi({ client: supabase.createClient(url, key), now: () => Date.now() });
+  const client = supabase.createClient(
+    url,
+    key,
+    token === undefined || token === ""
+      ? {}
+      : { global: { headers: { Authorization: `Bearer ${token}` } }, auth: { persistSession: false } },
+  );
+  return data.createDataApi({ client, now: () => Date.now() });
 }
 
 void loadEditorDoc({
   search: window.location.search,
   env: { url: ENV_URL, key: ENV_KEY },
-  loadReader: (url, key): Promise<DocReader> => buildApi(url, key),
+  loadReader: (url, key): Promise<DocReader> => buildApi(url, key, ENV_TOKEN),
 }).then(async (loaded) => {
   let saveTarget: SaveTarget | undefined;
   const hasEnv = ENV_URL !== undefined && ENV_URL !== "" && ENV_KEY !== undefined && ENV_KEY !== "";
   if (loaded.source === "data" && hasEnv) {
-    const api = await buildApi(ENV_URL as string, ENV_KEY as string);
+    const api = await buildApi(ENV_URL as string, ENV_KEY as string, ENV_TOKEN);
     saveTarget = {
       api: {
         getDoc: (pid) => api.getDoc(pid),

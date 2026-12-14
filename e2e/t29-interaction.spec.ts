@@ -107,7 +107,7 @@ test.describe("T29 条块交互", () => {
     expect(split.tail).toEqual({ startMs: 1200, durationMs: 200 });
   });
 
-  test("L1 场景块不可拖，不产生意图", async ({ page }) => {
+  test("L1 场景块拖动只产出 scene 意图（重排用），不产出元素意图", async ({ page }) => {
     const box = await boxOf(page, SCENE_SELECTOR, 0);
     const originX = box.x + box.width / 2;
     const originY = box.y + box.height / 2;
@@ -115,6 +115,8 @@ test.describe("T29 条块交互", () => {
     await page.mouse.down();
     await page.mouse.move(originX + 40, originY);
     await page.mouse.up();
-    expect((await readProbe(page)).moves).toHaveLength(0);
+    const moves = (await readProbe(page)).moves;
+    expect(moves).toHaveLength(1);
+    expect(moves[0]!).toMatchObject({ kind: "scene", mode: "move", blockId: "scene:s0", durationMs: 5000 });
   });
 });
