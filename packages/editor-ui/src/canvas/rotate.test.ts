@@ -1,6 +1,6 @@
 /** T16-e 角度几何：全部在纯函数里判，不需要浏览器。 */
 import { describe, expect, it } from "vitest";
-import { angleFromCenter, normalizeDeg, rotationFromDrag, snapAngle } from "./rotate.ts";
+import { angleFromCenter, normalizeDeg, rotationFromDrag, snapAngle, snapOrthogonal } from "./rotate.ts";
 
 describe("T16-e 旋转角度几何", () => {
   it("方向基准：右 0°、下 90°、左 180°、上 -90°", () => {
@@ -47,5 +47,17 @@ describe("T16-e 旋转角度几何", () => {
   it("转过 180 会翻到另一侧", () => {
     expect(rotationFromDrag(0, 0, 181)).toBe(-179);
     expect(rotationFromDrag(0, 0, 540)).toBe(180);
+  });
+  it("snapOrthogonal 在容差内钉到 0/90/180/270", () => {
+    expect(snapOrthogonal(2, 3)).toBe(0);
+    expect(snapOrthogonal(88, 3)).toBe(90);
+    expect(snapOrthogonal(-179, 3)).toBe(180);
+    expect(snapOrthogonal(269, 3)).toBe(-90);
+  });
+
+  it("snapOrthogonal 超出容差就原样回传", () => {
+    expect(snapOrthogonal(85, 3)).toBe(85);
+    expect(snapOrthogonal(45, 3)).toBe(45);
+    expect(snapOrthogonal(0, 0)).toBe(0);
   });
 });
