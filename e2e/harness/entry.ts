@@ -7,7 +7,7 @@
  */
 import { parseDoc, type Doc } from "@repo/schema";
 import { locateFrame, resolveScene } from "@repo/engine";
-import { renderToCanvas, type FrameTarget } from "@repo/renderer";
+import { renderFrameAt, renderToCanvas, type FrameTarget } from "@repo/renderer";
 
 const HARNESS_DOC: Doc = parseDoc({
   version: 1,
@@ -25,9 +25,61 @@ const resolveFrame = (t: number): FrameTarget | null => {
   return { scene, snapshot: resolveScene(scene, frame.localT) };
 };
 
+interface FrameHarnessFrameOptions {
+  /** 任意文档的 JSON（走 parseDoc 校验，非法直接抛） */
+  readonly doc: unknown;
+  /** 目标全局毫秒，整数 */
+  readonly t: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly dpr?: number;
+}
+
+interface FrameHarnessFrameResult {
+  readonly dataUrl: string;
+  readonly width: number;
+  readonly height: number;
+  readonly t: number;
+  readonly visible: number;
+}
+
+/**
+ * 单帧 PNG 出口（T39-b2）。与 `run` 的区别：文档与 t 都由调用方给，
+ * 走的是 `renderFrameAt` —— 与导出同一棵 `<SceneRenderer>` 树、同一套光栅化，
+ * 因此播放页截图与这里的 PNG 是可比的。
+ */
+async function renderFrame(options: FrameHarnessFrameOptions): Promise<FrameHarnessFrameResult> {
+  const doc = parseDoc(options.doc);
+  const canvas = doc.canvas;
+  const width = options.width ?? canvas.width;
+  const height = options.height ?? canvas.height;
+  const dpr = options.dpr ?? 1;
+  let visible = 0;
+  const resolveFrame = (t: number): FrameTarget | null => {
+    const frame = locateFrame(doc, t);
+    if (frame === null) return null;
+    const scene = doc.scenes[frame.sceneIndex];
+    if (scene === undefined) return null;
+    const snapshot = resolveScene(scene, frame.localT);
+    visible = snapshot.elements.filter((item) => item.visible).length;
+    return { scene, snapshot };
+  };
+
+  const bitmap = await renderFrameAt(options.t, { canvas, resolveFrame, width, height, dpr });
+  const surface = document.createElement("canvas");
+  surface.width = bitmap.width;
+  surface.height = bitmap.height;
+  const ctx = surface.getContext("2d");
+  if (ctx === null) throw new Error("harness 取不到 2D 上下文");
+  ctx.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  return { dataUrl: surface.toDataURL("image/png"), width: surface.width, height: surface.height, t: options.t, visible };
+}
+
 const api = {
   status: "ready" as const,
   liveObjectUrls: 0,
+  renderFrame,
   async run(options: FrameHarnessRunOptions): Promise<FrameHarnessResult> {
     let created = 0;
     let revoked = 0;

@@ -30,6 +30,7 @@ export type { ElementRendererFn, RegisteredElementRenderer } from "./renderers";
 export { planFrames, totalDuration } from "./frames";
 export type { FramePlanOptions } from "./frames";
 export { renderToCanvas } from "./renderToCanvas";
+export { renderFrameAt } from "./renderToCanvas";
 export { createDomVideo, createVideoAdapterHost, isPooledVideoSurface } from "./video-adapter";
 export type {
   PlannedVideoLayer,
@@ -55,6 +56,7 @@ export type {
   PaintFrame,
   PaintInput,
   PaintVideoInput,
+  RenderFrameAtOptions,
   RenderToCanvasOptions,
   ResolveFrame,
 } from "./renderToCanvas";

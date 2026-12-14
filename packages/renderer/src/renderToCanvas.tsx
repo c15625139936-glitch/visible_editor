@@ -550,3 +550,52 @@ async function paintDomSnapshot(input: PaintInput): Promise<ImageBitmap> {
     host.remove();
   }
 }
+
+/**
+ * 单帧渲染入参（T39-b2）：文档由宿主绑进 `resolveFrame`，这里只要目标尺寸与画布。
+ * `canvas` 的宽高会被 `width` / `height` 覆盖，`background` 等其余字段原样使用。
+ */
+export interface RenderFrameAtOptions {
+  /** 画布档（导出档与文档档的像素尺寸不同，元素相对坐标不变） */
+  readonly canvas: Canvas;
+  readonly width: number;
+  readonly height: number;
+  readonly dpr: number;
+  readonly resolveFrame: ResolveFrame;
+  readonly resolveAsset?: ((url: string) => string) | undefined;
+  /** 视频层连线；不传即本帧没有视频帧（视频层走显式降级） */
+  readonly video?: PaintVideoInput | undefined;
+}
+
+/**
+ * 只画一帧（T39-b2）：与 `renderToCanvas` **共用同一条光栅化路径**
+ * （`buildFrameMarkup` + `paintFrame`），只是跳过 `planFrames`，直接对给定 t 求值。
+ *
+ * 存在的理由：播放页走 `SceneRenderer` 直挂、导出走 SVG 快照，两条通路必须能被
+ * 摆到同一 t 上逐像素比对（P5 判据）；没有这个入口就只能拿 `renderToCanvas` 的
+ * fps 序列去"碰"目标 t，等于用取整误差去比像素。
+ *
+ * 位图所有权移交调用方，用完请自行 close()。
+ */
+export async function renderFrameAt(
+  t: number,
+  options: RenderFrameAtOptions,
+): Promise<ImageBitmap> {
+  if (!Number.isInteger(t) || t < 0) {
+    throw new Error(`renderFrameAt：t 必须是 ≥0 的整数毫秒，收到 ${String(t)}`);
+  }
+  const { canvas, width, height, dpr, resolveFrame } = options;
+  const exportCanvas: Canvas = { ...canvas, width, height };
+  const target = resolveFrame(t);
+  const markup =
+    target === null
+      ? buildEmptyFrameMarkup(exportCanvas)
+      : buildFrameMarkup(target, exportCanvas, options.resolveAsset ?? ((url) => url));
+  return paintFrame({
+    markup,
+    width,
+    height,
+    dpr,
+    ...(options.video === undefined ? {} : { video: options.video }),
+  });
+}

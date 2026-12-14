@@ -13,16 +13,20 @@
   "devDependencies": {
     "@playwright/test": "catalog:",
     "@types/node": "^26.6.11",
+    "@types/pixelmatch": "^7.1.0",
+    "@types/pngjs": "^6.0.5",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
+    "pixelmatch": "^8.0.0",
+    "pngjs": "^7.0.0",
     "typescript": "catalog:",
     "vite": "catalog:"
   },
   "dependencies": {
-    "@repo/schema": "workspace:*",
+    "@repo/editor-ui": "workspace:*",
     "@repo/engine": "workspace:*",
     "@repo/renderer": "workspace:*",
-    "@repo/editor-ui": "workspace:*",
+    "@repo/schema": "workspace:*",
     "react": "catalog:",
     "react-dom": "catalog:"
   }

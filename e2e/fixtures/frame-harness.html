@@ -41,7 +41,8 @@
         liveObjectUrls: 0,
       };
       window.__installHarness = function installHarness(api) {
-        window.__frameHarness = { status: "ready", run: api.run, liveObjectUrls: 0 };
+        // 整体合并：入口新增方法（如 T39-b2 的 renderFrame）才不会在 shim 处被静默丢掉
+        window.__frameHarness = Object.assign({ status: "ready", liveObjectUrls: 0 }, api);
         document.getElementById("report").textContent = "ready";
       };
     </script>
