@@ -1,7 +1,7 @@
 /**
  * editor-core 命令表（T03 / CHG-031）：**只冻结形状，不写执行**。
  *
- * 18 条文档命令（作品 1 / 场景 7 / 元素 6 / 关键帧 4）的类型、`COMMAND_KINDS`
+ * 19 条文档命令（作品 1 / 场景 7 / 元素 6 / 关键帧 5）的类型、`COMMAND_KINDS`
  * 表、`CommandResult` 与 `ApplyCommand` / `InvertCommand` 类型别名。
  * `applyCommand` / `invertCommand` 的实现归 T26（时间轴）与 T27（关键帧）。
  *
@@ -25,14 +25,15 @@ export type Transform = {
   readonly h: number;
 };
 
-/** 18 个命令 kind，一律 `<域>.<动作>`（§4，逐字）。 */
+/** 19 个命令 kind，一律 `<域>.<动作>`（§4，逐字）。 */
 export type CommandKind =
   | "canvas.set"
   | "scene.add" | "scene.remove" | "scene.move" | "scene.split"
   | "scene.trim" | "scene.rename" | "scene.duplicate"
   | "element.add" | "element.remove" | "element.reorder"
   | "element.transform" | "element.patch" | "element.flags"
-  | "keyframe.add" | "keyframe.remove" | "keyframe.move" | "keyframe.setValue";
+  | "keyframe.add" | "keyframe.remove" | "keyframe.move" | "keyframe.setValue"
+  | "keyframe.setEasing";
 
 /** 运行时的 kind 清单；`satisfies` 保证每一项都是合法 `CommandKind`。 */
 export const COMMAND_KINDS = [
@@ -42,11 +43,12 @@ export const COMMAND_KINDS = [
   "element.add", "element.remove", "element.reorder",
   "element.transform", "element.patch", "element.flags",
   "keyframe.add", "keyframe.remove", "keyframe.move", "keyframe.setValue",
+  "keyframe.setEasing",
 ] as const satisfies readonly CommandKind[];
 
 // 编译期双向锁死 `COMMAND_KINDS` 与 `CommandKind` 完全一致：
 // 数组漏列 / 多列任一 kind，这里都取值为 false，`_Assert` 约束即报错——
-// 让"18"有编译期保障，而不是靠数 grep（§5）。
+// 让"19"有编译期保障，而不是靠数 grep（§5）。
 type _KindsInArray = (typeof COMMAND_KINDS)[number];
 type _Assert<T extends true> = T;
 export type _COMMAND_KINDS_ARE_EXHAUSTIVE = _Assert<
@@ -249,7 +251,8 @@ export type DocCommand =
   | KeyframeAddCommand
   | KeyframeRemoveCommand
   | KeyframeMoveCommand
-  | KeyframeSetValueCommand;
+  | KeyframeSetValueCommand
+  | KeyframeSetEasingCommand;
 
 /** 应用失败的分类（D8）。 */
 export type CommandFailure = {
@@ -274,3 +277,28 @@ export type InvertCommand = (
   docBefore: Doc,
   command: DocCommand,
 ) => DocCommand | readonly DocCommand[] | null;
+
+/* ------------------------------------------------------------------ *
+ * 关键帧（5）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 缓动名。schema 只导出 `Easing` 枚举值、未导出类型别名，本包用 type-only
+ * 依赖（不 import schema 运行值）故在此写一次；engine 的 `EasingName` 与本表同源，
+ * 两侧都由 schema 枚举用例钉住。
+ */
+export type EasingName = "linear" | "easeIn" | "easeOut" | "easeInOut" | "spring";
+
+/**
+ * 改关键帧缓动（第 19 条，T11-b）。只替换 `easing`，`t` 与 `value` 不动；
+ * `atMs` 与其他关键帧命令一致，为**相对元素起点的轨内时刻**。
+ * 逆：`{ ...command, easing: 原 easing }`。
+ */
+export type KeyframeSetEasingCommand = {
+  readonly kind: "keyframe.setEasing";
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly property: AnimatableProperty;
+  readonly atMs: number;
+  readonly easing: EasingName;
+};

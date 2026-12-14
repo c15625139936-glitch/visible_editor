@@ -172,7 +172,7 @@ describe("未实现命令与撤销一致", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("VALIDATION");
-    expect(IMPLEMENTED_KINDS).toHaveLength(11);
+    expect(IMPLEMENTED_KINDS).toHaveLength(12);
   });
 
   it("element.patch 逆后再 apply，文档回到原状", () => {

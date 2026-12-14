@@ -10,7 +10,13 @@
  * 返回 null，同样整块收起。
  */
 import type { CSSProperties, ReactNode } from "react";
-import { Inspector, keyframeSetValueCommand, readKeyframeValue } from "@repo/editor-ui";
+import {
+  Inspector,
+  keyframeSetEasingCommand,
+  keyframeSetValueCommand,
+  readKeyframeEasing,
+  readKeyframeValue,
+} from "@repo/editor-ui";
 import { useEditor } from "./app-provider.tsx";
 
 const PANEL_STYLE: CSSProperties = {
@@ -64,6 +70,16 @@ const INPUT_STYLE: CSSProperties = {
   backgroundColor: "var(--color-bg-input, #ffffff)",
 };
 
+type EasingName = (typeof EASING_OPTIONS)[number]["value"];
+
+const EASING_OPTIONS = [
+  { value: "linear", label: "线性 linear" },
+  { value: "easeIn", label: "缓入 easeIn" },
+  { value: "easeOut", label: "缓出 easeOut" },
+  { value: "easeInOut", label: "缓入缓出" },
+  { value: "spring", label: "回弹 spring" },
+] as const;
+
 export function InspectorPanel(): ReactNode {
   const {
     doc,
@@ -80,6 +96,7 @@ export function InspectorPanel(): ReactNode {
       ? selectedKeyframe
       : null;
   const keyframeValue = keyframe === null ? null : readKeyframeValue(doc, keyframe);
+  const keyframeEasing = keyframe === null ? null : readKeyframeEasing(doc, keyframe);
 
   const keyframeEditor =
     keyframe === null || keyframeValue === null ? null : (
@@ -115,6 +132,32 @@ export function InspectorPanel(): ReactNode {
               if (event.key === "Enter") event.currentTarget.blur();
             }}
           />
+        </div>
+        <div style={FIELD_STYLE}>
+          <label htmlFor="keyframe-easing">缓动</label>
+          <select
+            id="keyframe-easing"
+            data-role="keyframe-easing"
+            key={`ease:${keyframe.elementId}:${keyframe.property}:${String(keyframe.atMs)}`}
+            defaultValue={keyframeEasing ?? "linear"}
+            style={INPUT_STYLE}
+            onChange={(event) => {
+              const next = event.target.value as EasingName;
+              const mapped = keyframeSetEasingCommand(doc, { ...keyframe, easing: next });
+              if (!mapped.ok) {
+                reportCommandError("改缓动", mapped.reason);
+                return;
+              }
+              if (mapped.commands.length === 0) return;
+              applyDocCommands(mapped.commands, "改缓动");
+            }}
+          >
+            {EASING_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
         </div>
       </section>
     );

@@ -115,3 +115,5 @@ export type {
   KeyframeSetValueTarget,
 } from "./timeline/intent-commands.ts";
 export type { KeyframeAddTarget, KeyframeRemoveTarget } from "./timeline/intent-commands.ts";
+export { keyframeSetEasingCommand, readKeyframeEasing } from "./timeline/intent-commands.ts";
+export type { KeyframeSetEasingTarget } from "./timeline/intent-commands.ts";

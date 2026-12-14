@@ -2,7 +2,7 @@
  * 命令执行层（T26-a）：先校验再改，失败返回 ok:false，绝不抛（D8）。
  *
  * 本刀只落地时间轴真正需要的两条：element.patch（含 timing.start/duration）
- * 与 keyframe.move。其余 16 条返回 VALIDATION「未实现」，由 T26-b / T27 补齐。
+ * 与 keyframe.move。其余 7 条返回 VALIDATION「未实现」，由 T26-b / T27 补齐。
  *
  * 值域与跨字段约束一律交给 schema 兜底（Scene.safeParse）：元素时间区间不得
  * 超出场景时长、关键帧必须严格递增，这两条已在 schema 的 superRefine 里，
@@ -27,6 +27,7 @@ import type {
   SceneRemoveCommand,
   SceneSplitCommand,
   SceneTrimCommand,
+  KeyframeSetEasingCommand,
 } from "./commands";
 
 /** 根段禁写：props 只由 T27 写；localAnim / id / type 不可经补丁改 */
@@ -39,6 +40,7 @@ export const IMPLEMENTED_KINDS = [
   "keyframe.move",
   "keyframe.remove",
   "keyframe.setValue",
+  "keyframe.setEasing",
   "scene.add",
   "scene.move",
   "scene.remove",
@@ -409,6 +411,8 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applyKeyframeRemove(doc, command);
     case "keyframe.setValue":
       return applyKeyframeSetValue(doc, command);
+    case "keyframe.setEasing":
+      return applyKeyframeSetEasing(doc, command);
     default: {
       const kind: DocCommand["kind"] = command.kind;
       return fail("VALIDATION", `命令尚未实现（T26-b / T27）：${kind}`);
@@ -497,6 +501,14 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
       value: frame.value,
     };
   }
+  if (command.kind === "keyframe.setEasing") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    const frame = scene?.animations
+      .find((track) => track.targetId === command.elementId && track.property === command.property)
+      ?.keyframes.find((item) => item.t === command.atMs);
+    if (frame === undefined) return null;
+    return { ...command, easing: frame.easing };
+  }
   if (command.kind === "keyframe.setValue") {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
     const frame = scene?.animations
@@ -510,3 +522,23 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
   }
   return null;
 };
+
+/**
+ * 改关键帧缓动（T11-b）。只换 easing；`atMs` 是轨内时刻，与 add / remove / setValue 同口径。
+ * 同一缓动返回成功但文档原样（不让"点回原值"写出一条历史）。
+ */
+function applyKeyframeSetEasing(doc: Doc, command: KeyframeSetEasingCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const found = trackOf(scene, command.elementId, command.property);
+  if (found === null) {
+    return fail("NOT_FOUND", `动画轨不存在：${command.elementId}/${command.property}`);
+  }
+  const frameIndex = frameAt(found.track, command.atMs);
+  const frame = frameIndex < 0 ? undefined : found.track.keyframes[frameIndex];
+  if (frame === undefined) return fail("NOT_FOUND", `关键帧不存在：${command.atMs}ms`);
+  if (frame.easing === command.easing) return { ok: true, doc };
+  const keyframes = found.track.keyframes.slice();
+  keyframes[frameIndex] = { ...frame, easing: command.easing };
+  return acceptScene(doc, replaceTrack(scene, found.index, { ...found.track, keyframes }));
+}

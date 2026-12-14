@@ -8,7 +8,13 @@
  * 所以这里返回 ok:false 并带上原因，由调用方保持块不动。
  */
 import type { AnimatableProperty, Doc } from "@repo/schema";
-import type { DocCommand, ElementPatchCommand, KeyframeMoveCommand } from "@repo/editor-core";
+import type {
+  DocCommand,
+  EasingName,
+  ElementPatchCommand,
+  KeyframeMoveCommand,
+  KeyframeSetEasingCommand,
+} from "@repo/editor-core";
 import { sceneStarts } from "./layout";
 import type { BlockMoveIntent } from "./interaction";
 
@@ -358,4 +364,51 @@ export function keyframeSetValueCommand(
       },
     ],
   };
+}
+
+/** 改缓动目标：在选中形状上补一个缓动名 */
+export interface KeyframeSetEasingTarget extends KeyframeSelection {
+  readonly easing: EasingName;
+}
+
+/** 面板读缓动：命中就拿当前 easing，否则 null（选中态失效时整块收起） */
+export function readKeyframeEasing(doc: Doc, target: KeyframeSelection): EasingName | null {
+  const hit = keyframeFrameOf(doc, target);
+  if ("reason" in hit) return null;
+  const scene = doc.scenes.find((item) => item.id === target.sceneId);
+  const track = scene?.animations.find(
+    (item) => item.targetId === target.elementId && item.property === target.property,
+  );
+  return track?.keyframes.find((item) => item.t === hit.frameT)?.easing ?? null;
+}
+
+/**
+ * T11-b 改缓动：命中才发命令；与当前缓和动相同视为无操作（不写历史）。
+ * `atMs` 一律由 `keyframeFrameOf` 折成轨内时刻——场景起点与元素起点各减一次，
+ * 别再自己算一遍（47 §5-5 的连减两级就在这里出过两次事故）。
+ */
+export function keyframeSetEasingCommand(
+  doc: Doc,
+  target: KeyframeSetEasingTarget,
+): IntentCommandResult {
+  const hit = keyframeFrameOf(doc, target);
+  if ("reason" in hit) return { ok: false, reason: hit.reason };
+  const scene = doc.scenes.find((item) => item.id === target.sceneId);
+  const track = scene?.animations.find(
+    (item) => item.targetId === target.elementId && item.property === target.property,
+  );
+  const frame = track?.keyframes.find((item) => item.t === hit.frameT);
+  if (frame === undefined) {
+    return { ok: false, reason: `关键帧不存在：${target.property}@${String(hit.frameT)}ms` };
+  }
+  if (frame.easing === target.easing) return { ok: true, commands: [] };
+  const command: KeyframeSetEasingCommand = {
+    kind: "keyframe.setEasing",
+    sceneId: target.sceneId,
+    elementId: target.elementId,
+    property: target.property,
+    atMs: hit.frameT,
+    easing: target.easing,
+  };
+  return { ok: true, commands: [command] };
 }
