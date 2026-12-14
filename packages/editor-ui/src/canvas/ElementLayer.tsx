@@ -24,9 +24,10 @@ import { useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, CSSProperties, ReactNode } from "react";
 import type { Canvas, Scene } from "@repo/schema";
 import { SceneRenderer, toPixelRect, type PixelRect, type RenderSnapshot } from "@repo/renderer";
-import { SelectionBox, type ResizeDragPayload } from "./SelectionBox";
+import { SelectionBox, type ResizeDragPayload, type RotateDragPayload } from "./SelectionBox";
 import { resizeRotatedRect, resizeRect, snapResizeEdges, type HandleAnchor, type ResizeRect } from "./resize";
 import { SNAP_THRESHOLD_REL } from "./snap";
+import { snapAngle } from "./rotate";
 import type { CanvasMetrics, RelativeDelta } from "./hit-test";
 import {
   pointerDownOnElement,
@@ -35,6 +36,9 @@ import {
   type DragState,
   type PointerHost,
 } from "./drag-state";
+
+/** 旋转手柄的步进：按住 Shift 才吸附 */
+const ROTATE_SNAP_STEP = 15;
 
 export interface ElementLayerProps {
   scene: Scene;
@@ -50,6 +54,8 @@ export interface ElementLayerProps {
   onSelect?: ((id: string) => void) | undefined;
   /** 拖动增量（相对值）；不给回调就不启动拖动，锁定的元素给也不启 */
   onTransformChange?: ((id: string, delta: RelativeDelta) => void) | undefined;
+  /** 旋转手柄松手：一次写入 transform.rotation（落盘归宿主） */
+  onRotateEnd?: ((id: string, rotationDeg: number) => void) | undefined;
   /** 缩放手柄松手：一次写入四条 transform 字段（落盘归宿主） */
   onResizeEnd?: ((id: string, rect: ResizeRect) => void) | undefined;
   /** 素材地址解析，原样透传给 `<SceneRenderer>` */
@@ -82,7 +88,7 @@ function hitStyle(rect: PixelRect): CSSProperties {
 export function ElementLayer(props: ElementLayerProps): ReactNode {
   const { scene, snapshot, canvas, scale, selectedId, onSelect, onTransformChange, resolveAsset } =
     props;
-  const { onResizeEnd } = props;
+  const { onResizeEnd, onRotateEnd } = props;
 
   const metrics: CanvasMetrics = { canvasW: canvas.width, canvasH: canvas.height, scale };
   const dragRef = useRef<DragState | null>(null);
@@ -94,6 +100,23 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
   // dx/dy 对「位置」和「尺寸」是同一把尺子，边框才会真的跟着指针走。
   const [preview, setPreview] = useState<{ id: string; rect: PixelRect } | null>(null);
   const resizeStartRef = useRef<{ id: string; anchor: HandleAnchor; rect: ResizeRect } | null>(null);
+
+  // 旋转只在选中框上预览：元素本体不动，松手才落一条 rotation（T16-e2）
+  const [previewRotation, setPreviewRotation] = useState<{ id: string; deg: number } | null>(null);
+
+  function applyRotate(payload: RotateDragPayload): void {
+    if (selectedId === null || selectedId === undefined) return;
+    const element = scene.elements.find((item) => item.id === selectedId);
+    if (element === undefined || element.locked) return;
+    // Shift = 按步进吸附；不按就是自由角度
+    const deg = snapAngle(payload.rotation, ROTATE_SNAP_STEP, payload.shiftKey === true);
+    if (payload.phase === "end") {
+      setPreviewRotation(null);
+      onRotateEnd?.(selectedId, deg);
+      return;
+    }
+    setPreviewRotation({ id: selectedId, deg });
+  }
 
   function toCanvasPx(transform: { x: number; y: number; width: number; height: number }): ResizeRect {
     return {
@@ -227,9 +250,14 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
       ))}
       {selected === undefined ? null : (
         <SelectionBox
-          rect={selectedRect === undefined ? selected.rect : selectedRect}
+          rect={
+            previewRotation !== null && previewRotation.id === selected.id
+              ? { ...(selectedRect === undefined ? selected.rect : selectedRect), rotation: previewRotation.deg }
+              : (selectedRect === undefined ? selected.rect : selectedRect)
+          }
           scale={scale}
           onResizeDrag={onResizeEnd === undefined ? undefined : applyResize}
+          onRotateDrag={onRotateEnd === undefined ? undefined : applyRotate}
         />
       )}
     </div>

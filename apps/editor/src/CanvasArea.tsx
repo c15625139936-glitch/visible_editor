@@ -179,6 +179,11 @@ export function CanvasArea(): ReactNode {
     ]);
   };
 
+  /** 旋转手柄松手：一次写入 transform.rotation（吸附已在 ElementLayer 里做） */
+  const handleRotateEnd = (id: string, rotation: number): void => {
+    patchFields(id, [["transform.rotation", rotation]]);
+  };
+
   const handleResizeEnd = (id: string, rect: { x: number; y: number; width: number; height: number }): void => {
     patchFields(id, [
       ["transform.x", rect.x],
@@ -274,6 +279,7 @@ export function CanvasArea(): ReactNode {
             onSelect={select}
             onTransformChange={handleTransformChange}
             onResizeEnd={handleResizeEnd}
+            onRotateEnd={handleRotateEnd}
           />
 
           {selectedElementIds.map((id) => {

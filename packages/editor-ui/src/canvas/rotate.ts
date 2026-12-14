@@ -26,3 +26,12 @@ export function snapAngle(deg: number, step: number, enabled: boolean): number {
   if (!enabled || step <= 0) return deg;
   return Math.round(deg / step) * step;
 }
+
+/** 由「起始角度 → 当前角度」的差值累加到原旋转上，再归一（手柄走这条链） */
+export function rotationFromDrag(
+  startRotation: number,
+  startAngle: number,
+  currentAngle: number,
+): number {
+  return normalizeDeg(startRotation + (currentAngle - startAngle));
+}
