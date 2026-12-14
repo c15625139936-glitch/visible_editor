@@ -440,7 +440,7 @@ describe("目录边界", () => {
   it("canvas 目录不出现元素样式：绘制属于 renderer", () => {
     const sources = sourcesIn(canvasDir);
     // 先确认扫到了东西，空目录会让这条门禁永远绿
-    expect(sources.length).toBe(6);
+    expect(sources.length).toBe(7);
     const banned: readonly { label: string; pattern: RegExp }[] = [
       { label: "色值字面量", pattern: /#[0-9a-fA-F]{3,8}/ },
       { label: "color 声明", pattern: /\bcolor\s*:/ },
