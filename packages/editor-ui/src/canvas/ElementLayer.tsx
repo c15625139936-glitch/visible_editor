@@ -87,9 +87,22 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
   const metrics: CanvasMetrics = { canvasW: canvas.width, canvasH: canvas.height, scale };
   const dragRef = useRef<DragState | null>(null);
 
-  // 缩放拖拽只活在控件层：走完全程也不写文档，松手才交一条 rect 给宿主
-  const [preview, setPreview] = useState<{ id: string; rect: ResizeRect } | null>(null);
+  // 缩放拖拽只活在控件层：走全程也不写文档，松手才交一条相对矩形给宿主
+  //
+  // 单位一律是**画布 px**：toPixelRect 的契约是 left=x·W、top=y·H、width·W、height·W，
+  // 纵向位置与纵向尺寸基准不同（W≠H 时 1 单位 y ≠ 1 单位 h）。换到 px 后指针的
+  // dx/dy 对「位置」和「尺寸」是同一把尺子，边框才会真的跟着指针走。
+  const [preview, setPreview] = useState<{ id: string; rect: PixelRect } | null>(null);
   const resizeStartRef = useRef<{ id: string; anchor: HandleAnchor; rect: ResizeRect } | null>(null);
+
+  function toCanvasPx(transform: { x: number; y: number; width: number; height: number }): ResizeRect {
+    return {
+      x: transform.x * canvas.width,
+      y: transform.y * canvas.height,
+      width: transform.width * canvas.width,
+      height: transform.height * canvas.width,
+    };
+  }
 
   function applyResize(payload: ResizeDragPayload): void {
     if (selectedId === null || selectedId === undefined) return;
@@ -98,32 +111,40 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
 
     let start = resizeStartRef.current;
     if (start === null || start.id !== selectedId) {
-      start = {
-        id: selectedId,
-        anchor: payload.anchor,
-        rect: {
-          x: element.transform.x,
-          y: element.transform.y,
-          width: element.transform.width,
-          height: element.transform.height,
-        },
-      };
+      start = { id: selectedId, anchor: payload.anchor, rect: toCanvasPx(element.transform) };
       resizeStartRef.current = start;
     }
 
-    const dx = payload.dxPx / scale / canvas.width;
-    const dy = payload.dyPx / scale / canvas.height;
-    const candidate = resizeRect(start.rect, start.anchor, dx, dy);
-    const others = scene.elements.filter((item) => item.id !== selectedId).map((item) => item.transform);
-    const snapped = snapResizeEdges(candidate, start.anchor, others, SNAP_THRESHOLD_REL, {
+    const dx = payload.dxPx / scale;
+    const dy = payload.dyPx / scale;
+    const candidate = resizeRect(start.rect, start.anchor, dx, dy, { minSize: canvas.width * 0.02 });
+    const others = scene.elements
+      .filter((item) => item.id !== selectedId)
+      .map((item) => toCanvasPx(item.transform));
+    const snapped = snapResizeEdges(candidate, start.anchor, others, SNAP_THRESHOLD_REL * canvas.width, {
       enabled: payload.altKey !== true,
+      bounds: { x: [0, canvas.width], y: [0, canvas.height] },
     });
-    setPreview({ id: selectedId, rect: snapped.rect });
+    setPreview({
+      id: selectedId,
+      rect: {
+        left: snapped.rect.x,
+        top: snapped.rect.y,
+        width: snapped.rect.width,
+        height: snapped.rect.height,
+        rotation: element.transform.rotation,
+      },
+    });
 
     if (payload.phase === "end") {
       resizeStartRef.current = null;
       setPreview(null);
-      onResizeEnd?.(selectedId, snapped.rect);
+      onResizeEnd?.(selectedId, {
+        x: snapped.rect.x / canvas.width,
+        y: snapped.rect.y / canvas.height,
+        width: snapped.rect.width / canvas.width,
+        height: snapped.rect.height / canvas.width,
+      });
     }
   }
 
@@ -141,24 +162,11 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
       ? undefined
       : placed.find((item) => item.id === selectedId);
 
-  const selectedElement =
-    selected === undefined ? undefined : scene.elements.find((item) => item.id === selected.id);
-
-  // 拖动中只换选中框的矩形：元素本体等松手才变，文档只写一次
   const selectedRect =
     selected === undefined
       ? undefined
-      : preview !== null && preview.id === selected.id && selectedElement !== undefined
-        ? toPixelRect(
-            {
-              ...selectedElement.transform,
-              x: preview.rect.x,
-              y: preview.rect.y,
-              width: preview.rect.width,
-              height: preview.rect.height,
-            },
-            canvas,
-          )
+      : preview !== null && preview.id === selected.id
+        ? preview.rect
         : selected.rect;
 
   /** 每次渲染重建都无害：它只持有这一帧的度量与回调，按下当时取值才不会被陈旧闭包坑 */

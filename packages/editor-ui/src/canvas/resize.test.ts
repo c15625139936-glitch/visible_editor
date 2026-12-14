@@ -67,4 +67,13 @@ describe("snapResizeEdges（被拖边吸附）", () => {
     });
     expect(snapResizeEdges(rect, { fx: 0, fy: 0.5 }, [other], 0)).toEqual({ rect, guides: { x: [], y: [] } });
   });
+
+  it("像素空间：bounds 传 [0,W]/[0,H] 时按像素吸画布边", () => {
+    const rect = { x: 1269, y: 100, width: 5, height: 5 };
+    const out = snapResizeEdges(rect, { fx: 1, fy: 0.5 }, [], 10, {
+      bounds: { x: [0, 1280], y: [0, 720] },
+    });
+    expect(out.rect.width).toBeCloseTo(11, 6);
+    expect(out.guides.x).toEqual([1280]);
+  });
 });
