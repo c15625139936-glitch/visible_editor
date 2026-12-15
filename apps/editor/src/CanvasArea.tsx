@@ -30,6 +30,7 @@ import {
   type RelativeDelta,
   type ViewportTransform,
 } from "@repo/editor-ui";
+import type { DocCommand } from "@repo/editor-core";
 import { useEditor } from "./app-provider.tsx";
 import { idsWithinMarquee, marqueeRect, type MarqueeRect } from "./marquee.ts";
 
@@ -62,8 +63,17 @@ interface DragAccum {
 }
 
 export function CanvasArea(): ReactNode {
-  const { scene, canvas, selectedElementId, selectedElementIds, select, selectToggle, selectMany, patchFields } =
-    useEditor();
+  const {
+    scene,
+    canvas,
+    selectedElementId,
+    selectedElementIds,
+    select,
+    selectToggle,
+    selectMany,
+    patchFields,
+    applyDocCommands,
+  } = useEditor();
 
   const snapshot = useMemo(() => resolveScene(scene, EDIT_LOCAL_T), [scene]);
   const [guides, setGuides] = useState<{ readonly x: readonly number[]; readonly y: readonly number[] }>(EMPTY_GUIDES);
@@ -185,12 +195,14 @@ export function CanvasArea(): ReactNode {
   };
 
   const handleResizeEnd = (id: string, rect: { x: number; y: number; width: number; height: number }): void => {
-    patchFields(id, [
-      ["transform.x", rect.x],
-      ["transform.y", rect.y],
-      ["transform.width", rect.width],
-      ["transform.height", rect.height],
-    ]);
+    // 一条 element.transform 换四值（T16-j）：意图是「整块几何」，不是四次字段修改
+    const command: DocCommand = {
+      kind: "element.transform",
+      sceneId: scene.id,
+      elementId: id,
+      transform: { x: rect.x, y: rect.y, w: rect.width, h: rect.height },
+    };
+    applyDocCommands([command], "resize");
   };
 
   /** 捕获阶段：Shift 点元素 = 只切集合。拦在 ElementLayer 之前，起拖不会发生。 */
