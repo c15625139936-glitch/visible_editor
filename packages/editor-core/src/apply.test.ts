@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { safeParseDoc } from "@repo/schema";
 import type { Doc, TextElement } from "@repo/schema";
 import { applyCommand, IMPLEMENTED_KINDS, invertCommand } from "./apply";
-import type { DocCommand } from "./commands";
+import type { DocCommand, ElementTransformCommand } from "./commands";
 
 function makeDoc(): Doc {
   const raw = {
@@ -172,7 +172,7 @@ describe("未实现命令与撤销一致", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("VALIDATION");
-    expect(IMPLEMENTED_KINDS).toHaveLength(12);
+    expect(IMPLEMENTED_KINDS).toHaveLength(13);
   });
 
   it("element.patch 逆后再 apply，文档回到原状", () => {
@@ -812,5 +812,64 @@ describe("applyCommand · scene.add / scene.remove（T26-b3 附属）", () => {
     if (!step.ok) return;
     expect(step.doc.scenes).toHaveLength(1);
     expect(step.doc.scenes[0]?.id).toBe("s1");
+  });
+});
+
+describe("element.transform 补齐（T16-i）", () => {
+  const command: ElementTransformCommand = {
+    kind: "element.transform",
+    sceneId: "s1",
+    elementId: "t1",
+    transform: { x: 0.2, y: 0.3, w: 0.4, h: 0.25 },
+  };
+
+  it("四值落库，未触动画轨引用不变", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, command);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.doc).not.toBe(doc);
+    expect(element0(result.doc).transform).toMatchObject({ x: 0.2, y: 0.3, width: 0.4, height: 0.25 });
+    expect(result.doc.scenes[0]?.animations).toBe(doc.scenes[0]?.animations);
+  });
+
+  it("元素 / 场景不存在返回 NOT_FOUND", () => {
+    const doc = makeDoc();
+    const noElement = applyCommand(doc, { ...command, elementId: "nope" });
+    expect(noElement.ok).toBe(false);
+    if (noElement.ok) return;
+    expect(noElement.error.kind).toBe("NOT_FOUND");
+    const noScene = applyCommand(doc, { ...command, sceneId: "nope" });
+    expect(noScene.ok).toBe(false);
+    if (noScene.ok) return;
+    expect(noScene.error.kind).toBe("NOT_FOUND");
+  });
+
+  it("越界与零宽高返回 VALIDATION", () => {
+    const doc = makeDoc();
+    const outOfRange = applyCommand(doc, { ...command, transform: { x: 1.2, y: 0, w: 0.1, h: 0.1 } });
+    expect(outOfRange.ok).toBe(false);
+    if (outOfRange.ok) return;
+    expect(outOfRange.error.kind).toBe("VALIDATION");
+    const zeroWidth = applyCommand(doc, { ...command, transform: { x: 0.1, y: 0.1, w: 0, h: 0.1 } });
+    expect(zeroWidth.ok).toBe(false);
+    if (zeroWidth.ok) return;
+    expect(zeroWidth.error.kind).toBe("VALIDATION");
+  });
+
+  it("逆命令回到原 transform", () => {
+    const doc = makeDoc();
+    const applied = applyCommand(doc, command);
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+    const inverse = invertCommand(doc, command);
+    expect(inverse).not.toBeNull();
+    if (inverse === null) return;
+    const single = Array.isArray(inverse) ? inverse[0] : inverse;
+    if (single === undefined) return;
+    const reverted = applyCommand(applied.doc, single);
+    expect(reverted.ok).toBe(true);
+    if (!reverted.ok) return;
+    expect(reverted.doc).toEqual(doc);
   });
 });
