@@ -172,7 +172,7 @@ describe("未实现命令与撤销一致", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("VALIDATION");
-    expect(IMPLEMENTED_KINDS).toHaveLength(16);
+    expect(IMPLEMENTED_KINDS).toHaveLength(17);
   });
 
   it("element.patch 逆后再 apply，文档回到原状", () => {
@@ -881,7 +881,6 @@ describe("T16-l kind 巡检", () => {
 
     expect(missing).toEqual([
       "scene.duplicate",
-      "element.add",
       "element.remove",
     ]);
     // 两半必须正好拼成全集：漏列 / 多列都会在这里红
@@ -1045,5 +1044,63 @@ describe("T26-b6 element.flags 改元素标记", () => {
     const empty = applyCommand(makeDoc(), { kind: "element.flags", sceneId: "s1", elementId: "t1" });
     expect(empty.ok).toBe(false);
     if (!empty.ok) expect(empty.error.message).toContain("标记");
+  });
+});
+
+describe("T26-b7 element.add 插入元素", () => {
+  const extra = (doc: Doc) => ({ ...element0(doc), id: "t9" });
+
+  it("不传 index 即追加到末尾，zIndex 跟着下标", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, { kind: "element.add", sceneId: "s1", element: extra(doc) });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const elements = scene0(result.doc).elements;
+    expect(elements).toHaveLength(2);
+    expect(elements[1]?.id).toBe("t9");
+    expect(elements[1]?.zIndex).toBe(1);
+  });
+
+  it("插到 0：新元素 zIndex 归零，原元素顺移并改 zIndex", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, { kind: "element.add", sceneId: "s1", index: 0, element: { ...extra(doc), zIndex: 5 } });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const elements = scene0(result.doc).elements;
+    expect(elements[0]?.id).toBe("t9");
+    expect(elements[0]?.zIndex).toBe(0);
+    expect(elements[1]?.id).toBe("t1");
+    expect(elements[1]?.zIndex).toBe(1);
+  });
+
+  it("元素 id 已存在 → VALIDATION", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, { kind: "element.add", sceneId: "s1", element: { ...extra(doc), id: "t1" } });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("VALIDATION");
+    expect(result.error.message).toContain("已存在");
+  });
+
+  it("下标越界（-1 与 3，共 1 个元素）→ VALIDATION", () => {
+    const doc = makeDoc();
+    const low = applyCommand(doc, { kind: "element.add", sceneId: "s1", index: -1, element: extra(doc) });
+    const high = applyCommand(doc, { kind: "element.add", sceneId: "s1", index: 3, element: extra(doc) });
+    expect(low.ok).toBe(false);
+    expect(high.ok).toBe(false);
+    if (!high.ok) expect(high.error.message).toContain("越界");
+  });
+
+  it("场景不存在 → NOT_FOUND", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, { kind: "element.add", sceneId: "nope", element: extra(doc) });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.kind).toBe("NOT_FOUND");
+  });
+
+  it("逆命令是 element.remove 且指向新元素（撤销闭环等下一刀）", () => {
+    const doc = makeDoc();
+    const command = { kind: "element.add", sceneId: "s1", element: extra(doc) } as const;
+    expect(invertCommand(doc, command)).toEqual({ kind: "element.remove", sceneId: "s1", elementId: "t9" });
   });
 });

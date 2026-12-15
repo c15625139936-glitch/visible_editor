@@ -16,6 +16,7 @@ import type {
   CommandKind,
   CommandResult,
   DocCommand,
+  ElementAddCommand,
   ElementFlagsCommand,
   ElementPatchCommand,
   ElementReorderCommand,
@@ -39,6 +40,7 @@ const FORBIDDEN_ROOTS = new Set(["props", "localAnim", "id", "type"]);
 
 export const IMPLEMENTED_KINDS = [
   "canvas.set",
+  "element.add",
   "element.flags",
   "element.patch",
   "element.reorder",
@@ -143,6 +145,28 @@ function applySceneMove(doc: Doc, command: SceneMoveCommand): CommandResult {
  * 已知缺口：命令形状被 T03 冻结成 `{sceneId, elementId, toIndex}`，装不下原 zIndex 快照，
  * 因此逆命令只保证**顺序**恢复，zIndex 字面值会归一化。要字面值级可逆须改 T03 契约，另立项。
  */
+/**
+ * 插入元素（T26-b7）。`index?` 省略即追加到末尾。数组顺序是真相，
+ * 插入后 `zIndex` 按数组下标重排（与 element.reorder 同一口径）。
+ * 命令要求调用方给「完整元素」（含 schema 默认项），与 scene.add 同构。
+ */
+function applyElementAdd(doc: Doc, command: ElementAddCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const count = scene.elements.length;
+  const index = command.index ?? count;
+  if (!Number.isInteger(index) || index < 0 || index > count) {
+    return fail("VALIDATION", `插入位置越界：${index}（0–${count}）`);
+  }
+  if (scene.elements.some((item) => item.id === command.element.id)) {
+    return fail("VALIDATION", `元素 id 已存在：${command.element.id}`);
+  }
+  const elements = scene.elements.slice();
+  elements.splice(index, 0, command.element);
+  const renumbered = elements.map((item, i) => (item.zIndex === i ? item : { ...item, zIndex: i }));
+  return acceptScene(doc, { ...scene, elements: renumbered });
+}
+
 function applyElementReorder(doc: Doc, command: ElementReorderCommand): CommandResult {
   const scene = doc.scenes.find((item) => item.id === command.sceneId);
   if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
@@ -478,6 +502,8 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applyElementReorder(doc, command);
     case "element.transform":
       return applyElementTransform(doc, command);
+    case "element.add":
+      return applyElementAdd(doc, command);
     case "element.flags":
       return applyElementFlags(doc, command);
     case "scene.move":
@@ -531,6 +557,9 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
       elementId: command.elementId,
       transform: { x, y, w: width, h: height },
     };
+  }
+  if (command.kind === "element.add") {
+    return { kind: "element.remove", sceneId: command.sceneId, elementId: command.element.id };
   }
   if (command.kind === "element.flags") {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
