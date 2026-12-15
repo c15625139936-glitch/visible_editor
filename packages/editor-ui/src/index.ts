@@ -132,3 +132,4 @@ export {
   type TemplateDefinition,
   type TemplateId,
 } from "./templates/templates";
+export { TemplateGallery, type TemplateGalleryProps } from "./templates/template-gallery";

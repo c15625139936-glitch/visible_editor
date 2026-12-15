@@ -64,7 +64,12 @@ const ALIGN_BUTTON_STYLE: CSSProperties = {
   font: "inherit",
 };
 
-export function TopBar(): ReactNode {
+export interface TopBarProps {
+  /** 顶栏「新建」：打开模板面板由宿主负责，顶栏不认识模板数据（T43-b） */
+  readonly onNew?: (() => void) | undefined;
+}
+
+export function TopBar(props: TopBarProps): ReactNode {
   const { doc, scene, canvas, selectedElements, applyDocCommands } = useEditor();
   const [copied, setCopied] = useState(false);
 
@@ -116,6 +121,16 @@ export function TopBar(): ReactNode {
 
   return (
     <header data-role="editor-topbar" style={BAR_STYLE}>
+      {props.onNew === undefined ? null : (
+        <button
+          type="button"
+          data-role="new-doc"
+          style={{ ...MUTED_STYLE, cursor: "pointer" }}
+          onClick={props.onNew}
+        >
+          新建
+        </button>
+      )}
       <span data-role="editor-topbar-title" style={TITLE_STYLE}>
         {doc.title}
       </span>
