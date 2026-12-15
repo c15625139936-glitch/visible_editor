@@ -36,6 +36,13 @@ export function describeDocSource(
       detail: "改动目前只在本次会话生效，保存链路属 T33-c 第二步。",
     };
   }
+  if (source === "template") {
+    return {
+      tone: "info",
+      title: "这份作品是从模板新建的",
+      detail: "还没绑定云端项目，保存链路当前不可用；可先导出，或继续在本机编辑。",
+    };
+  }
   switch (reason) {
     case "bad-url-param":
       return {
