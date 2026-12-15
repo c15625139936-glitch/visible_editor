@@ -13,6 +13,7 @@ import { safeParseDoc } from "@repo/schema";
 import type { Doc, Element, TextElement } from "@repo/schema";
 import { EditorProvider, useEditor } from "./app-provider.tsx";
 import { InspectorPanel } from "./InspectorPanel.tsx";
+import { CommandErrorNotice } from "./App.tsx";
 import { App } from "./App.tsx";
 import { INITIAL_DOC } from "./fixture.ts";
 
@@ -297,5 +298,88 @@ describe("T16-j resize 收成一条 element.transform", () => {
     });
     expect(latest.doc).toBe(before);
     expect(findElement(latest.doc, "t1").transform).toEqual(beforeTransform);
+  });
+});
+
+describe("T16-k command-error 可观测性", () => {
+  function mountNotice(): void {
+    root = createRoot(container);
+    act(() => {
+      root?.render(
+        <EditorProvider initialDoc={INITIAL_DOC} initialSelectedId="t1">
+          <CommandErrorNotice />
+          <Probe />
+        </EditorProvider>,
+      );
+    });
+  }
+
+  it("整批失败定位到第 2 条与元素 id，且一条都不落库", () => {
+    mountNotice();
+    const before = latest.doc;
+    act(() => {
+      latest.applyDocCommands(
+        [
+          {
+            kind: "element.transform",
+            sceneId: "scene-1",
+            elementId: "t1",
+            transform: { x: 0.2, y: 0.2, w: 0.4, h: 0.2 },
+          },
+          {
+            kind: "element.transform",
+            sceneId: "scene-1",
+            elementId: "nope",
+            transform: { x: 0.1, y: 0.1, w: 0.1, h: 0.1 },
+          },
+        ],
+        "resize",
+      );
+    });
+
+    expect(latest.doc, "第二条失败时整批都不应落库").toBe(before);
+    expect(latest.commandError).toMatchObject({
+      label: "resize",
+      commandKind: "element.transform",
+      elementId: "nope",
+      commandIndex: 1,
+      commandCount: 2,
+    });
+
+    const notice = document.querySelector('[data-role="command-error"]');
+    expect(notice).not.toBeNull();
+    expect(notice?.getAttribute("data-error-command")).toBe("element.transform");
+    expect(notice?.getAttribute("data-error-element-id")).toBe("nope");
+    expect(notice?.getAttribute("data-error-index")).toBe("1");
+    expect(notice?.getAttribute("data-error-count")).toBe("2");
+    const text = document.querySelector('[data-role="command-error-message"]')?.textContent ?? "";
+    expect(text).toContain("第 2/2 条");
+  });
+
+  it("下一批全成功时把上一次错误清掉", () => {
+    mountNotice();
+    act(() => {
+      latest.applyDocCommands(
+        [{ kind: "canvas.set", width: 800, height: 600 }],
+        "canvas",
+      );
+    });
+    expect(latest.commandError).not.toBeNull();
+
+    act(() => {
+      latest.applyDocCommands(
+        [
+          {
+            kind: "element.transform",
+            sceneId: "scene-1",
+            elementId: "t1",
+            transform: { x: 0.2, y: 0.2, w: 0.4, h: 0.2 },
+          },
+        ],
+        "resize",
+      );
+    });
+    expect(latest.commandError).toBeNull();
+    expect(document.querySelector('[data-role="command-error"]')).toBeNull();
   });
 });
