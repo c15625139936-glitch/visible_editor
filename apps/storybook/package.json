@@ -9,15 +9,18 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@repo/editor-ui": "workspace:*",
+    "@repo/element-spec": "workspace:*",
+    "@repo/ui": "workspace:*",
     "react": "catalog:",
-    "react-dom": "catalog:",
-    "@repo/ui": "workspace:*"
+    "react-dom": "catalog:"
   },
   "devDependencies": {
-    "storybook": "catalog:",
+    "@storybook/addon-a11y": "catalog:",
     "@storybook/react-vite": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
+    "storybook": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:"
   }
