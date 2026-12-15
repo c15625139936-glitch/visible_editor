@@ -5,6 +5,7 @@
  * 三条都按当前产品实际可测范围断言，降级项写在每个 test 的标题与注释里。
  */
 import { expect, test } from "@playwright/test";
+import { PLAYER_URL } from "./env.ts";
 
 const THREE_SCENES_DOC = {
   version: 1,
@@ -21,7 +22,7 @@ const THREE_SCENES_DOC = {
 const DOC_PARAM = Buffer.from(JSON.stringify(THREE_SCENES_DOC), "utf8").toString("base64url");
 
 function playerUrl(extra = ""): string {
-  return `http://localhost:5174/?doc=${DOC_PARAM}${extra}`;
+  return `${PLAYER_URL}/?doc=${DOC_PARAM}${extra}`;
 }
 
 test.describe("播放页主流程（T39-b1）", () => {

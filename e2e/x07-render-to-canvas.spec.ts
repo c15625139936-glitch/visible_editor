@@ -12,7 +12,7 @@
  */
 import { expect, test } from "@playwright/test";
 
-const HARNESS_URL = "http://localhost:5175/fixtures/frame-harness.html";
+import { FRAME_HARNESS_URL as HARNESS_URL } from "./env.ts";
 
 interface HarnessResult {
   frameCount: number;
