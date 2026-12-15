@@ -89,10 +89,17 @@ export function TopBar(): ReactNode {
       { width: canvas.width, height: canvas.height },
     );
     if (plans.length === 0) return;
+    // locked 元素参与几何（仍作 union 基准），但不接收位移：拖拽/缩放/旋转都在交互层
+    // 拦住了，对齐这条路不能成为绕过 `locked` 的例外（T16-c4）
+    const movable = plans.filter((plan) => {
+      const target = selectedElements.find((element) => element.id === plan.id);
+      return target !== undefined && !target.locked;
+    });
+    if (movable.length === 0) return;
     // N 个元素各发一条 element.transform，塞进一次 applyDocCommands：
     // 一次 commit = 一次 undo，且不新增命令 kind（不改契约）
     applyDocCommands(
-      plans.map(
+      movable.map(
         (plan): DocCommand => ({
           kind: "element.transform",
           sceneId: scene.id,
