@@ -401,7 +401,7 @@ describe("applyCommand · keyframe.add / remove / setValue（T27）", () => {
     expect(result.error.kind).toBe("VALIDATION");
   });
 
-  it("add 到不存在的动画轨 → NOT_FOUND（命令表无 animation.add）", () => {
+  it("add 到不存在的动画轨 → NOT_FOUND（提示先 animation.add）", () => {
     const doc = makeDoc();
     const result = applyCommand(doc, {
       kind: "keyframe.add",

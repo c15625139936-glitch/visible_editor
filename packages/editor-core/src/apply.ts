@@ -179,8 +179,8 @@ function applyElementAdd(doc: Doc, command: ElementAddCommand): CommandResult {
  * 删除元素（T26-b8）。必须级联删掉指向它的动画轨：Scene 的 superRefine 要求
  * track.targetId 指向存在的元素，不级联文档当场非法。
  * 数组顺序是真相，删后 zIndex 按下标重排（与 element.add / element.reorder 同口径）。
- * 逆命令带回元素快照与下标，但带不回动画轨（命令表无 animation.add）——已知限制，
- * 真实撤销由 doc 快照对（T14-a D1）兜住。
+ * 逆命令是数组（处置 B，T26-c1）：`element.add` 打头放回元素，随后被级联删掉的每条轨
+ * 各跟一条 `animation.add{ keyframes: 原轨 }`，撤销后动画不丢。
  */
 function applyElementRemove(doc: Doc, command: ElementRemoveCommand): CommandResult {
   const scene = doc.scenes.find((item) => item.id === command.sceneId);
@@ -307,10 +307,6 @@ function frameAt(track: AnimationTrack, atMs: number): number {
 }
 
 /**
- * 新增关键帧。轨道不存在 → NOT_FOUND：命令表没有 animation.add，而 schema 要求
- * 轨道至少 2 帧，单靠 add 也造不出新轨。新帧 easing 固定 linear（与 schema 默认一致）。
- */
-/**
  * 建轨（T26-c1）。schema 要求 `keyframes.min(2)`，这里先拦一次给出中文原因——
  * 否则 `acceptScene` 只会吐出 zod 的第一条 issue，指针落在数组长度而非命令字段上。
  */
@@ -346,6 +342,10 @@ function applyAnimationRemove(doc: Doc, command: AnimationRemoveCommand): Comman
   return acceptScene(doc, { ...scene, animations });
 }
 
+/**
+ * 新增关键帧。轨道不存在 → NOT_FOUND，因为建轨是 `animation.add` 的活（T26-c1 已落地）：
+ * schema 要求轨道至少 2 帧，单靠 add 一条也造不出新轨。新帧 easing 固定 linear（schema 默认）。
+ */
 function applyKeyframeAdd(doc: Doc, command: KeyframeAddCommand): CommandResult {
   if (typeof command.value !== "number") return fail("VALIDATION", "关键帧 value 必须是数字");
   const scene = doc.scenes.find((item) => item.id === command.sceneId);
