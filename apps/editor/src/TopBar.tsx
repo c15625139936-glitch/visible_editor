@@ -9,6 +9,8 @@ import { useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { useEditor } from "./app-provider.tsx";
 import { encodeDocToUrlParam } from "./share-link.ts";
+import type { DocCommand } from "@repo/editor-core";
+import { planAlign, type AlignAction } from "./align-actions.ts";
 
 const BAR_STYLE: CSSProperties = {
   display: "flex",
@@ -36,8 +38,34 @@ const SPACER_STYLE: CSSProperties = { marginLeft: "auto" };
 /** 播放页地址：一期两个端口分开跑（editor 5173 / player 5174），部署时改环境变量 */
 const PLAYER_BASE = "http://localhost:5174";
 
+/** 对齐 / 分布按钮：min = 最少选中数（对齐 2、分布 3） */
+const ALIGN_ACTIONS: readonly { action: AlignAction; label: string; min: number }[] = [
+  { action: "left", label: "左", min: 2 },
+  { action: "hcenter", label: "水平中", min: 2 },
+  { action: "right", label: "右", min: 2 },
+  { action: "top", label: "上", min: 2 },
+  { action: "vcenter", label: "垂直中", min: 2 },
+  { action: "bottom", label: "下", min: 2 },
+  { action: "distribute-x", label: "横分布", min: 3 },
+  { action: "distribute-y", label: "竖分布", min: 3 },
+];
+
+const ALIGN_GROUP_STYLE: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: "4px",
+};
+
+const ALIGN_BUTTON_STYLE: CSSProperties = {
+  padding: "2px 6px",
+  border: "var(--border-width) solid var(--color-border)",
+  borderRadius: "4px",
+  backgroundColor: "transparent",
+  font: "inherit",
+};
+
 export function TopBar(): ReactNode {
-  const { doc, scene } = useEditor();
+  const { doc, scene, canvas, selectedElements, applyDocCommands } = useEditor();
   const [copied, setCopied] = useState(false);
 
   const handleShare = (): void => {
@@ -54,6 +82,28 @@ export function TopBar(): ReactNode {
       },
     );
   };
+  const handleAlign = (action: AlignAction): void => {
+    const plans = planAlign(
+      selectedElements.map((element) => ({ id: element.id, transform: element.transform })),
+      action,
+      { width: canvas.width, height: canvas.height },
+    );
+    if (plans.length === 0) return;
+    // N 个元素各发一条 element.transform，塞进一次 applyDocCommands：
+    // 一次 commit = 一次 undo，且不新增命令 kind（不改契约）
+    applyDocCommands(
+      plans.map(
+        (plan): DocCommand => ({
+          kind: "element.transform",
+          sceneId: scene.id,
+          elementId: plan.id,
+          transform: { x: plan.x, y: plan.y, w: plan.width, h: plan.height },
+        }),
+      ),
+      "align " + action,
+    );
+  };
+
   return (
     <header data-role="editor-topbar" style={BAR_STYLE}>
       <span data-role="editor-topbar-title" style={TITLE_STYLE}>
@@ -70,6 +120,25 @@ export function TopBar(): ReactNode {
       >
         {copied ? "已复制" : "复制分享链接"}
       </button>
+      <span data-role="editor-align-group" style={ALIGN_GROUP_STYLE}>
+        {ALIGN_ACTIONS.map((item) => (
+          <button
+            key={item.action}
+            type="button"
+            data-role={"ui-align-" + item.action}
+            disabled={selectedElements.length < item.min}
+            style={{
+              ...ALIGN_BUTTON_STYLE,
+              ...MUTED_STYLE,
+              cursor: selectedElements.length < item.min ? "default" : "pointer",
+              opacity: selectedElements.length < item.min ? 0.4 : 1,
+            }}
+            onClick={() => { handleAlign(item.action); }}
+          >
+            {item.label}
+          </button>
+        ))}
+      </span>
       <span data-role="editor-topbar-save" style={{ ...MUTED_STYLE, ...SPACER_STYLE }}>
         保存状态：未接入
       </span>
