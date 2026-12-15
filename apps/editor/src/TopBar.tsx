@@ -10,7 +10,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { useEditor } from "./app-provider.tsx";
 import { encodeDocToUrlParam } from "./share-link.ts";
 import type { DocCommand } from "@repo/editor-core";
-import { planAlign, type AlignAction } from "./align-actions.ts";
+import { filterUnchanged, planAlign, type AlignAction } from "./align-actions.ts";
 
 const BAR_STYLE: CSSProperties = {
   display: "flex",
@@ -96,10 +96,13 @@ export function TopBar(): ReactNode {
       return target !== undefined && !target.locked;
     });
     if (movable.length === 0) return;
+    // 计划与现值一致的也要剔掉（T26-c2）：重复点同一个钮不该在撤销栈里留空步
+    const changed = filterUnchanged(movable, selectedElements);
+    if (changed.length === 0) return;
     // N 个元素各发一条 element.transform，塞进一次 applyDocCommands：
     // 一次 commit = 一次 undo，且不新增命令 kind（不改契约）
     applyDocCommands(
-      movable.map(
+      changed.map(
         (plan): DocCommand => ({
           kind: "element.transform",
           sceneId: scene.id,

@@ -1,6 +1,6 @@
 /** T16-f 对齐 / 分布计划：全在纯函数里判，不起浏览器。 */
 import { describe, expect, it } from "vitest";
-import { planAlign, type AlignTarget } from "./align-actions.ts";
+import { filterUnchanged, planAlign, type AlignTarget } from "./align-actions.ts";
 
 const CANVAS = { width: 1280, height: 720 };
 const TARGETS: readonly AlignTarget[] = [
@@ -58,5 +58,48 @@ describe("T16-f 对齐 / 分布计划", () => {
     expect(two).toHaveLength(2);
     expect(two[0]!.x).toBeCloseTo(0.1, 6);
     expect(two[1]!.x).toBeCloseTo(0.5, 6);
+  });
+});
+
+describe("T26-c2 空计划过滤（filterUnchanged）", () => {
+  it("计划与现值一致 → 全剔掉（重复点同一个钮是零命令）", () => {
+    const aligned: readonly AlignTarget[] = [
+      { id: "a", transform: { x: 0.1, y: 0.1, width: 0.2, height: 0.1 } },
+      { id: "b", transform: { x: 0.1, y: 0.35, width: 0.2, height: 0.1 } },
+      { id: "c", transform: { x: 0.1, y: 0.6, width: 0.2, height: 0.1 } },
+    ];
+    const plans = planAlign(aligned, "left", CANVAS);
+    expect(filterUnchanged(plans, aligned)).toHaveLength(0);
+  });
+
+  it("只有两个元素真的动 → 只留它们两条", () => {
+    const plans = planAlign(TARGETS, "left", CANVAS);
+    expect(filterUnchanged(plans, TARGETS).map((p) => p.id)).toEqual(["b", "c"]);
+  });
+
+  it("浮点尾数在容差内算没动（分布累加会留 1e-17）", () => {
+    const targets: readonly AlignTarget[] = [
+      { id: "a", transform: { x: 0.06, y: 0.2, width: 0.2, height: 0.1 } },
+      { id: "b", transform: { x: 0.3, y: 0.2, width: 0.2, height: 0.1 } },
+      { id: "c", transform: { x: 0.45, y: 0.2, width: 0.2, height: 0.1 } },
+      { id: "d", transform: { x: 0.8, y: 0.2, width: 0.2, height: 0.1 } },
+    ];
+    const plans = planAlign(targets, "distribute-x", CANVAS);
+    const almost = targets.map((target) => ({
+      id: target.id,
+      transform: {
+        ...target.transform,
+        x: (plans.find((p) => p.id === target.id)?.x ?? target.transform.x) + 1e-9,
+      },
+    }));
+    expect(filterUnchanged(plans, almost)).toHaveLength(0);
+  });
+
+  it("反例：差 1e-3 就是真位移，不能被容差吃掉", () => {
+    const targets: readonly AlignTarget[] = [
+      { id: "a", transform: { x: 0.1, y: 0.1, width: 0.2, height: 0.1 } },
+    ];
+    const plans = planAlign(targets, "left", CANVAS).map((p) => ({ ...p, x: p.x + 1e-3 }));
+    expect(filterUnchanged(plans, targets)).toHaveLength(1);
   });
 });
