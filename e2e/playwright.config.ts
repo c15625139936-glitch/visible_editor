@@ -15,6 +15,13 @@ export default defineConfig({
   retries: process.env["CI"] ? 1 : 0,
   workers: 1,
   reporter: [["list"]],
+  /**
+   * 视觉基线（T35-b）。同一台机、同一 Chromium 上重跑应逐像素相同；留 1% 吸收字体
+   * 抗锯齿抖动。基线绑定本机渲染环境（字体 / DPI），换机需 --update-snapshots 重录。
+   */
+  expect: {
+    toHaveScreenshot: { maxDiffPixelRatio: 0.001, animations: "disabled" },
+  },
   use: {
     baseURL: EDITOR_URL,
     trace: "retain-on-failure",
