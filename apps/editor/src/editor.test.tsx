@@ -259,3 +259,43 @@ describe("场景联动（T31）", () => {
     expect(safeParseDoc(after).success, "跨场景写入后文档不再合法").toBe(true);
   });
 });
+
+describe("T16-j resize 收成一条 element.transform", () => {
+  it("一条 transform 命令写四值，一次撤销全部回退", () => {
+    mount("t1");
+    const before = latest.doc;
+    const beforeTransform = findElement(before, "t1").transform;
+
+    act(() => {
+      latest.applyDocCommands(
+        [
+          {
+            kind: "element.transform",
+            sceneId: "scene-1",
+            elementId: "t1",
+            transform: { x: 0.2, y: 0.25, w: 0.5, h: 0.3 },
+          },
+        ],
+        "resize",
+      );
+    });
+
+    const after = findElement(latest.doc, "t1");
+    expect(after.transform).toMatchObject({ x: 0.2, y: 0.25, width: 0.5, height: 0.3 });
+    expect(latest.canUndo).toBe(true);
+
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "z",
+          metaKey: true,
+          shiftKey: false,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(latest.doc).toBe(before);
+    expect(findElement(latest.doc, "t1").transform).toEqual(beforeTransform);
+  });
+});
