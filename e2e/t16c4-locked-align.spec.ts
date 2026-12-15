@@ -65,10 +65,13 @@ async function selectThree(page: Page, lockedId: string | null): Promise<void> {
   await expect(page.locator('[data-role="ui-multi-outline"]')).toHaveCount(2);
 }
 
-async function measure(page: Page): Promise<Record<string, ScreenRect>> {
-  const out: Record<string, ScreenRect> = {};
-  for (const id of IDS) out[id] = await screenRect(page.locator(hit(id)));
-  return out;
+// 返回定长 record，不用 Record<string, …>：`noUncheckedIndexedAccess` 下索引签名
+// 一律推成 `T | undefined`，`after.a.left` 会报 TS18048
+async function measure(page: Page): Promise<Record<(typeof IDS)[number], ScreenRect>> {
+  const a = await screenRect(page.locator(hit("a")));
+  const b = await screenRect(page.locator(hit("b")));
+  const c = await screenRect(page.locator(hit("c")));
+  return { a, b, c };
 }
 
 test("锁定的 b 不参与位移：left 对齐只挪 a、c", async ({ page }) => {
