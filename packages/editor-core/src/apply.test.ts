@@ -167,14 +167,6 @@ describe("applyCommand · keyframe.move（T26-a）", () => {
 });
 
 describe("未实现命令与撤销一致", () => {
-  it("范围外的 kind 返回 VALIDATION 而不是抛", () => {
-    const result = applyCommand(makeDoc(), { kind: "scene.duplicate", sceneId: "s1", newSceneId: "s1-copy" });
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.error.kind).toBe("VALIDATION");
-    expect(IMPLEMENTED_KINDS).toHaveLength(18);
-  });
-
   it("element.patch 逆后再 apply，文档回到原状", () => {
     const doc = makeDoc();
     const command = patch("timing.duration", 2000);
@@ -875,14 +867,14 @@ describe("element.transform 补齐（T16-i）", () => {
 });
 
 describe("T16-l kind 巡检", () => {
-  it("有 kind 没实现 = 显式清单（补实现或加 kind 都必须改这里）", () => {
+  it("全部 kind 都已实现：差集为空、两份清单等长", () => {
     const implemented = IMPLEMENTED_KINDS as readonly string[];
     const missing = COMMAND_KINDS.filter((kind) => !implemented.includes(kind));
 
-    expect(missing).toEqual([
-      "scene.duplicate",
-    ]);
-    // 两半必须正好拼成全集：漏列 / 多列都会在这里红
+    // 19 条全部落地后 default 分支不可达，样本池耗尽——这条用例的终局
+    expect(missing).toEqual([]);
+    expect(IMPLEMENTED_KINDS).toHaveLength(19);
+    expect(COMMAND_KINDS).toHaveLength(19);
     expect(missing.length + IMPLEMENTED_KINDS.length).toBe(COMMAND_KINDS.length);
   });
 });
@@ -1158,5 +1150,80 @@ describe("T26-b8 element.remove 删除元素", () => {
     expect(noElement.ok).toBe(false);
     expect(noScene.ok).toBe(false);
     if (!noElement.ok) expect(noElement.error.message).toContain("元素不存在");
+  });
+});
+
+describe("T26-b9 scene.duplicate 复制场景", () => {
+  it("副本紧跟原场景之后：内容一致、元素换成新 id", () => {
+    const doc = makeDoc();
+    const before = scene0(doc);
+    const result = applyCommand(doc, { kind: "scene.duplicate", sceneId: "s1", newSceneId: "s1-copy" });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.doc.scenes).toHaveLength(2);
+    const copy = result.doc.scenes[1];
+    expect(copy?.id).toBe("s1-copy");
+    expect(copy?.name).toBe(before.name);
+    expect(copy?.duration).toBe(before.duration);
+    expect(copy?.elements).toHaveLength(1);
+    expect(copy?.elements[0]?.id).toBe("s1-copy-0");
+    expect(copy?.elements[0]?.transform).toEqual(before.elements[0]?.transform);
+  });
+
+  it("动画轨 targetId 重映射到新元素 id（不重映射会被 superRefine 拒）", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, { kind: "scene.duplicate", sceneId: "s1", newSceneId: "s1-copy" });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const copy = result.doc.scenes[1];
+    expect(copy?.animations).toHaveLength(1);
+    expect(copy?.animations[0]?.targetId).toBe("s1-copy-0");
+  });
+
+  it("原场景不被改动（引用相等）", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, { kind: "scene.duplicate", sceneId: "s1", newSceneId: "s1-copy" });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.doc.scenes[0]).toBe(doc.scenes[0]);
+  });
+
+  it("newSceneId 已存在 → VALIDATION", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, { kind: "scene.duplicate", sceneId: "s1", newSceneId: "s1" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain("已存在");
+  });
+
+  it("64 字符 newSceneId 截断基座后元素 id 仍 ≤64", () => {
+    const doc = makeDoc();
+    const long = "L".repeat(64);
+    const result = applyCommand(doc, { kind: "scene.duplicate", sceneId: "s1", newSceneId: long });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.doc.scenes[1]?.id).toBe(long);
+    expect((result.doc.scenes[1]?.elements[0]?.id ?? "").length).toBeLessThanOrEqual(64);
+  });
+
+  it("源场景不存在 → NOT_FOUND", () => {
+    const result = applyCommand(makeDoc(), { kind: "scene.duplicate", sceneId: "nope", newSceneId: "x" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.kind).toBe("NOT_FOUND");
+  });
+
+  it("逆命令是 scene.remove，跑通后场景数回到 1 且原场景引用不变", () => {
+    const doc = makeDoc();
+    const command = { kind: "scene.duplicate", sceneId: "s1", newSceneId: "s1-copy" } as const;
+    const result = applyCommand(doc, command);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const inverse = invertCommand(doc, command);
+    expect(inverse).toEqual({ kind: "scene.remove", sceneId: "s1-copy" });
+    if (inverse === null || !("kind" in inverse)) return;
+    const undone = applyCommand(result.doc, inverse);
+    expect(undone.ok).toBe(true);
+    if (!undone.ok) return;
+    expect(undone.doc.scenes).toHaveLength(1);
+    expect(undone.doc.scenes[0]).toBe(doc.scenes[0]);
   });
 });
