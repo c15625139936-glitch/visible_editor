@@ -28,6 +28,7 @@ import type {
   KeyframeRemoveCommand,
   KeyframeSetValueCommand,
   SceneAddCommand,
+  SceneDuplicateCommand,
   SceneMoveCommand,
   SceneRemoveCommand,
   SceneRenameCommand,
@@ -53,6 +54,7 @@ export const IMPLEMENTED_KINDS = [
   "keyframe.setValue",
   "keyframe.setEasing",
   "scene.add",
+  "scene.duplicate",
   "scene.move",
   "scene.remove",
   "scene.rename",
@@ -430,6 +432,38 @@ function applySceneTrim(doc: Doc, command: SceneTrimCommand): CommandResult {
   return acceptScene(doc, { ...scene, duration: next, elements });
 }
 
+/**
+ * 复制场景（T26-b9）。元素必须换新 id：副本的动画轨 targetId 若仍指向旧元素，
+ * Scene 的 superRefine 会报「动画轨指向不存在的元素」。
+ * id 规则是确定性拼接 `${基座}-${i}`（基座取 newSceneId 前 56 字符，
+ * 保证 56 + 1 + 3 位下标 ≤ Id 上限 64）；元素 id 只需场景内唯一，后缀天然不重复。
+ * 副本紧跟原场景之后；名字不自动加后缀（改名走 scene.rename）。
+ */
+function applySceneDuplicate(doc: Doc, command: SceneDuplicateCommand): CommandResult {
+  const index = doc.scenes.findIndex((item) => item.id === command.sceneId);
+  const scene = doc.scenes[index];
+  if (index < 0 || scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  if (doc.scenes.some((item) => item.id === command.newSceneId)) {
+    return fail("VALIDATION", `场景 id 已存在：${command.newSceneId}`);
+  }
+  const base = command.newSceneId.slice(0, 56);
+  const ids = new Map<string, string>();
+  const elements = scene.elements.map((item, i) => {
+    const id = `${base}-${i}`;
+    ids.set(item.id, id);
+    return { ...item, id };
+  });
+  const animations = scene.animations.map((track) => ({
+    ...track,
+    targetId: ids.get(track.targetId) ?? track.targetId,
+  }));
+  const check = Scene.safeParse({ ...scene, id: command.newSceneId, elements, animations });
+  if (!check.success) return fail("VALIDATION", check.error.issues[0]?.message ?? "副本场景校验失败");
+  const scenes = doc.scenes.slice();
+  scenes.splice(index + 1, 0, check.data);
+  return { ok: true, doc: { ...doc, scenes } };
+}
+
 function applySceneAdd(doc: Doc, command: SceneAddCommand): CommandResult {
   if (!Number.isInteger(command.index) || command.index < 0 || command.index > doc.scenes.length) {
     return fail("VALIDATION", `插入位置越界：${command.index}（0–${doc.scenes.length}）`);
@@ -537,6 +571,8 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applySceneTrim(doc, command);
     case "scene.add":
       return applySceneAdd(doc, command);
+    case "scene.duplicate":
+      return applySceneDuplicate(doc, command);
     case "scene.remove":
       return applySceneRemove(doc, command);
     case "scene.split":
@@ -552,8 +588,10 @@ export const applyCommand: ApplyCommand = (doc, command) => {
     case "keyframe.setEasing":
       return applyKeyframeSetEasing(doc, command);
     default: {
-      const kind: DocCommand["kind"] = command.kind;
-      return fail("VALIDATION", `命令尚未实现（T26-b / T27）：${kind}`);
+      // 19 条 kind 全部落地：本分支已不可达，留作编译期兜底——
+      // 将来新增 kind 忘加 case 时，这一行会直接报 TS 错（command 不是 never）
+      const unreachable: never = command;
+      return fail("VALIDATION", `命令尚未实现（T26-b / T27）：${String(unreachable)}`);
     }
   }
 };
@@ -631,6 +669,9 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
       });
     }
     return inverse;
+  }
+  if (command.kind === "scene.duplicate") {
+    return { kind: "scene.remove", sceneId: command.newSceneId };
   }
   if (command.kind === "scene.add") {
     return { kind: "scene.remove", sceneId: command.scene.id };
