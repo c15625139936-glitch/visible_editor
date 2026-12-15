@@ -1,6 +1,10 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
+// harness 端口默认仍是 5175；多 worktree 并行时用 E2E_HARNESS_PORT 换端口，
+// 否则两边的 preview --strictPort 会直接抢端口报错（见 env.ts 的 E2E_EXTERNAL）
+const HARNESS_PORT = Number(process.env["E2E_HARNESS_PORT"] ?? 5175);
+
 export default defineConfig({
   root: ".",
   build: {
@@ -14,6 +18,6 @@ export default defineConfig({
       },
     },
   },
-  server: { port: 5175, strictPort: true },
-  preview: { port: 5175, strictPort: true },
+  server: { port: HARNESS_PORT, strictPort: true },
+  preview: { port: HARNESS_PORT, strictPort: true },
 });
