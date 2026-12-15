@@ -14,7 +14,7 @@ const SCENE_MS = 4000;
 const SCENE_COUNT = 3;
 const TOTAL_MS = SCENE_MS * SCENE_COUNT;
 const FPS = 30;
-const PLAYER_URL = "http://localhost:5174";
+import { PLAYER_URL } from "./env.ts";
 
 interface ProbeStream {
   width: number;

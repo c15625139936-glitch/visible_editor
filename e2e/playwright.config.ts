@@ -1,8 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const EDITOR_URL = "http://localhost:5173";
-const HARNESS_URL = "http://localhost:5175/fixtures/frame-harness.html";
-const PLAYER_URL = "http://localhost:5174";
+import { EDITOR_URL, EXTERNAL_SERVERS, FRAME_HARNESS_URL, PLAYER_URL } from "./env.ts";
 
 /**
  * T17 时只配 editor 一条 webServer；T39 追加 frame-harness 5175
@@ -23,7 +21,9 @@ export default defineConfig({
     video: "off",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
-  webServer: [
+  // 覆盖 URL 时不再自己拉服务：webServer 只会起默认端口，拉起来的 5173 与覆盖后的
+  // URL 对不上，健康检查永远等不到（见 env.ts 的 E2E_EXTERNAL）
+  webServer: EXTERNAL_SERVERS ? [] : [
     {
       command: "pnpm --filter @repo/editor dev",
       url: EDITOR_URL,
@@ -33,7 +33,7 @@ export default defineConfig({
     {
       command:
         "pnpm --filter @repo/e2e build:harness && pnpm --filter @repo/e2e preview:harness",
-      url: HARNESS_URL,
+      url: FRAME_HARNESS_URL,
       reuseExistingServer: !process.env["CI"],
       timeout: 120_000,
     },

@@ -12,8 +12,7 @@ import { expect, test } from "@playwright/test";
 import { PNG } from "pngjs";
 import pixelmatch from "pixelmatch";
 
-const HARNESS_URL = "http://localhost:5175/fixtures/frame-harness.html";
-const PLAYER_URL = "http://localhost:5174";
+import { FRAME_HARNESS_URL as HARNESS_URL, PLAYER_URL } from "./env.ts";
 const WIDTH = 640;
 const HEIGHT = 360;
 const TARGET_T = 0;

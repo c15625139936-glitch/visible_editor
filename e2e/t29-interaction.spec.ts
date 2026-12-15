@@ -11,7 +11,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-const INTERACTION_URL = "http://localhost:5175/fixtures/interaction-harness.html";
+import { INTERACTION_HARNESS_URL as INTERACTION_URL } from "./env.ts";
 const PX_PER_MS = 0.08;
 const ELEMENT_SELECTOR = '[data-role="timeline-block"][data-kind="element"]';
 const SCENE_SELECTOR = '[data-role="timeline-block"][data-kind="scene"]';

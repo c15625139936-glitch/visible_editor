@@ -15,7 +15,7 @@
  */
 import { expect, test } from "@playwright/test";
 
-const TIMELINE_URL = "http://localhost:5175/fixtures/timeline-harness.html";
+import { TIMELINE_HARNESS_URL as TIMELINE_URL } from "./env.ts";
 const SCENE_COUNT = 500;
 const FRAME_TARGET = 60;
 const AVERAGE_INTERVAL_MS = 20;
