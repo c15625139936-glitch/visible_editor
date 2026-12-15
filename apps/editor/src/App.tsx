@@ -16,6 +16,7 @@ import type { DocSource, DocSourceReason } from "./doc-source.ts";
 import { describeDocSource } from "./doc-source-notice.ts";
 import type { NoticeTone } from "./doc-source-notice.ts";
 import { TemplateGallery, newDocFromTemplate } from "@repo/editor-ui";
+import { planTemplateInsert } from "./template-insert.ts";
 import type { TemplateId } from "@repo/editor-ui";
 import { TopBar } from "./TopBar.tsx";
 import { SceneList } from "./SceneList.tsx";
@@ -257,6 +258,30 @@ export function SaveStatusBadge(): ReactNode {
   );
 }
 
+interface TemplateGalleryHostProps {
+  readonly onClose: () => void;
+  readonly onPick: (id: TemplateId) => void;
+}
+
+/**
+ * 画廊的宿主壳：`useEditor` 只能在 Provider 内调，而插入模板要 `applyDocCommands`
+ * （N 条 scene.add 一次 commit = 一次 undo）。
+ */
+function TemplateGalleryHost(props: TemplateGalleryHostProps): ReactNode {
+  const { doc, applyDocCommands } = useEditor();
+  const { onClose, onPick } = props;
+  const handleInsert = useCallback(
+    (id: TemplateId): void => {
+      const plans = planTemplateInsert(doc, id);
+      if (plans.length === 0) return;
+      if (!applyDocCommands(plans, `insert template ${id}`)) return;
+      onClose();
+    },
+    [applyDocCommands, doc, onClose],
+  );
+  return <TemplateGallery onPick={onPick} onInsert={handleInsert} onClose={onClose} />;
+}
+
 export function App(props: AppProps): ReactNode {
   // 新建作品（T43-b）：activeDoc 是「当前作品」的唯一来源。换模板 = 换 activeDoc，
   // provider 既有的 `store.getDoc() !== initialDoc → store.reset` 会清空双栈，
@@ -305,7 +330,7 @@ export function App(props: AppProps): ReactNode {
         <DocSourceBadge source={source} reason={reason} />
         <SaveStatusBadge />
         {galleryOpen ? (
-          <TemplateGallery
+          <TemplateGalleryHost
             onPick={pickTemplate}
             onClose={() => {
               setGalleryOpen(false);

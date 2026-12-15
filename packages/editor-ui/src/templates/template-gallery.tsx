@@ -53,18 +53,39 @@ const CARD_STYLE: CSSProperties = {
   border: "1px solid var(--color-border)",
   borderRadius: 8,
   background: "transparent",
+};
+
+const USE_BUTTON_STYLE: CSSProperties = {
+  display: "grid",
+  gap: 6,
+  justifyItems: "start",
+  padding: 0,
+  border: "none",
+  background: "transparent",
   textAlign: "left",
   font: "inherit",
   cursor: "pointer",
 };
 
+const INSERT_BUTTON_STYLE: CSSProperties = {
+  border: "1px solid var(--color-border)",
+  borderRadius: 4,
+  background: "transparent",
+  padding: "2px 8px",
+  font: "inherit",
+  fontSize: 12,
+  cursor: "pointer",
+};
+
 export interface TemplateGalleryProps {
   readonly onPick: (id: TemplateId) => void;
+  /** 追加到当前作品的场景（T43-d）；缺省则不提供「插入」按钮 */
+  readonly onInsert?: ((id: TemplateId) => void) | undefined;
   readonly onClose?: (() => void) | undefined;
 }
 
 export function TemplateGallery(props: TemplateGalleryProps): ReactNode {
-  const { onPick, onClose } = props;
+  const { onPick, onInsert, onClose } = props;
   return (
     <div data-role="template-gallery" style={OVERLAY_STYLE}>
       <div style={PANEL_STYLE}>
@@ -83,7 +104,7 @@ export function TemplateGallery(props: TemplateGalleryProps): ReactNode {
         </div>
         <div style={GRID_STYLE}>
           {TEMPLATES.map((template) => (
-            <TemplateCard key={template.id} template={template} onPick={onPick} />
+            <TemplateCard key={template.id} template={template} onPick={onPick} onInsert={onInsert} />
           ))}
         </div>
       </div>
@@ -94,10 +115,11 @@ export function TemplateGallery(props: TemplateGalleryProps): ReactNode {
 interface TemplateCardProps {
   readonly template: TemplateDefinition;
   readonly onPick: (id: TemplateId) => void;
+  readonly onInsert?: ((id: TemplateId) => void) | undefined;
 }
 
 function TemplateCard(props: TemplateCardProps): ReactNode {
-  const { template, onPick } = props;
+  const { template, onPick, onInsert } = props;
   // 预览固定取首场景 t=0：模板首场景的元素 timing 都从 0 起（templates.test 巡检）
   const scene = template.doc.scenes[0];
   const snapshot = useMemo(() => (scene === undefined ? null : resolveScene(scene, 0)), [scene]);
@@ -105,14 +127,15 @@ function TemplateCard(props: TemplateCardProps): ReactNode {
   const { canvas } = template.doc;
   const scale = PREVIEW_WIDTH / canvas.width;
   return (
+    <div data-role="template-card" style={CARD_STYLE}>
     <button
       type="button"
-      data-role="template-card"
+      data-role="template-use"
       data-template-id={template.id}
       onClick={() => {
         onPick(template.id);
       }}
-      style={CARD_STYLE}
+      style={USE_BUTTON_STYLE}
     >
       <div
         style={{
@@ -134,5 +157,19 @@ function TemplateCard(props: TemplateCardProps): ReactNode {
         {template.summary}
       </span>
     </button>
+    {onInsert === undefined ? null : (
+      <button
+        type="button"
+        data-role="template-insert"
+        data-template-insert-id={template.id}
+        onClick={() => {
+          onInsert(template.id);
+        }}
+        style={INSERT_BUTTON_STYLE}
+      >
+        插入当前作品
+      </button>
+    )}
+    </div>
   );
 }

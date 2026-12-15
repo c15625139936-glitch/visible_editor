@@ -1,12 +1,13 @@
 /** T26-c2 元素 id 发号：纯函数，不起浏览器。 */
 import { describe, expect, it } from "vitest";
-import type { Element, Scene } from "@repo/schema";
+import type { Doc, Element, Scene } from "@repo/schema";
 import {
   ID_MAX_LENGTH,
   duplicateElementIds,
   isValidElementId,
   toIdBase,
   uniqueElementId,
+  uniqueSceneId,
 } from "./ids";
 
 const el = (id: string): Element => ({ id } as unknown as Element);
@@ -63,5 +64,21 @@ describe("T26-c2 元素 id 发号", () => {
     expect(first).toBe(`${"s".repeat(56)}-0`);
     expect(first.length).toBe(58);
     expect(isValidElementId(first)).toBe(true);
+  });
+});
+
+const docOf = (ids: readonly string[]): Doc =>
+  ({ id: "d1", scenes: ids.map((id) => ({ ...sceneOf([]), id })) }) as unknown as Doc;
+
+describe("T43-d 场景 id 发号", () => {
+  it("空文档给基座；被占则 -2、-3 递增", () => {
+    expect(uniqueSceneId(docOf([]))).toBe("scene");
+    expect(uniqueSceneId(docOf(["scene"]))).toBe("scene-2");
+    expect(uniqueSceneId(docOf(["scene", "scene-2"]), "scene")).toBe("scene-3");
+    expect(uniqueSceneId(docOf(["scene-outro"]), "scene-outro")).toBe("scene-outro-2");
+  });
+
+  it("与元素发号共用字符集规则：非法提示串折成合法基座", () => {
+    expect(uniqueSceneId(docOf([]), "  --x/y--  ")).toBe("x-y");
   });
 });

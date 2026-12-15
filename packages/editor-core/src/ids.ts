@@ -11,7 +11,7 @@
  *    文档，快照对比与 e2e 全部失效（`createElement` 的 randomUUID 只允许留在演示路径）。
  * 2. **与 schema 同口径**：1–64 字符、字符集 `[A-Za-z0-9_-]`（`packages/schema/src/common.ts` 的 `Id`）。
  */
-import type { Element, Scene } from "@repo/schema";
+import type { Doc, Element, Scene } from "@repo/schema";
 
 /** 与 `Id` 的 `.max(64)` 对齐。 */
 export const ID_MAX_LENGTH = 64;
@@ -32,14 +32,8 @@ export function toIdBase(hint: string): string {
   return (folded || FALLBACK_BASE).slice(0, ID_MAX_LENGTH);
 }
 
-/**
- * 在场景既有元素 id 之外找空位：`el`、`el-2`、`el-3`…
- *
- * 后缀超两位时先截基座，保证总长不超 64。只保证**元素 id** 唯一——动画轨的 `targetId`
- * 指向元素，跟着元素走，不需要独立发号。
- */
-export function uniqueElementId(scene: Scene, hint: string = FALLBACK_BASE): string {
-  const taken = new Set(scene.elements.map((item) => item.id));
+/** 在给定 id 集合之外找空位：`base`、`base-2`…；后缀变长时先截基座，总长不超 64 */
+function pickFreeId(taken: ReadonlySet<string>, hint: string): string {
   const base = toIdBase(hint);
   if (!taken.has(base)) return base;
   for (let n = 2; ; n += 1) {
@@ -47,6 +41,26 @@ export function uniqueElementId(scene: Scene, hint: string = FALLBACK_BASE): str
     const candidate = `${base.slice(0, ID_MAX_LENGTH - suffix.length)}${suffix}`;
     if (!taken.has(candidate)) return candidate;
   }
+}
+
+/**
+ * 在场景既有元素 id 之外找空位：`el`、`el-2`、`el-3`…
+ *
+ * 只保证**元素 id** 唯一——动画轨的 `targetId` 指向元素，跟着元素走，不需要独立发号。
+ */
+export function uniqueElementId(scene: Scene, hint: string = FALLBACK_BASE): string {
+  return pickFreeId(new Set(scene.elements.map((item) => item.id)), hint);
+}
+
+/**
+ * 场景 id 发号（T43-d）：在同一份文档的既有场景 id 之外找空位。
+ *
+ * 元素与场景的发号规则是同一条（`Id` 上限、`[A-Za-z0-9_-]`、`-2` 递增），差别只在
+ * 「拿谁的 id 集合」。`scene.add` 会把场景 id 查重在**全文档**上，所以插入模板
+ * 真正需要的只有这一维发号。
+ */
+export function uniqueSceneId(doc: Doc, hint: string = "scene"): string {
+  return pickFreeId(new Set(doc.scenes.map((item) => item.id)), hint);
 }
 
 /**
