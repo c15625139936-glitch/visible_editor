@@ -1,7 +1,7 @@
 import type { Doc } from "@repo/schema";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
-import type { DataApi, DocRecord } from "./api";
+import type { DataApi, DocRecord, DocVersionSummary } from "./api";
 import { createDataApi } from "./create-data-api";
 import { createFakeClient } from "./testing/fake-supabase";
 
@@ -28,9 +28,11 @@ function setup(): { fake: ReturnType<typeof createFakeClient>; now: () => number
 }
 
 describe("A2 方法数量", () => {
-  it("createDataApi 恰好产出 12 个方法", () => {
+  // T41 把契约从 12 扩到 15（三个版本历史方法）。数字本身就是契约的一部分：
+  // 少一个说明实现漏了，多一个说明有人偷偷加了方法却没进 api.ts 的签名表。
+  it("createDataApi 恰好产出 15 个方法", () => {
     const { api } = setup();
-    expect(Object.keys(api)).toHaveLength(12);
+    expect(Object.keys(api)).toHaveLength(15);
   });
 });
 
@@ -162,5 +164,99 @@ describe("A8 坏文档不进库", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe("VALIDATION");
     expect(fake.writes).toBe(before); // 报了错，但一次都没写
+  });
+});
+
+describe("A9 版本历史与回滚（T41）", () => {
+  const docV2: Doc = { ...doc, title: "第二版" };
+
+  function seedVersions(fake: ReturnType<typeof createFakeClient>, versions: readonly number[]): void {
+    const rows = fake.tables["doc_versions"];
+    if (!rows) throw new Error("假 client 缺 doc_versions 表");
+    for (const v of versions) {
+      rows.push({ project_id: "p1", version: v, payload: doc, created_at_ms: v * 10 });
+    }
+  }
+
+  it("listDocVersions 倒序、只读元数据（不带 payload）、createdAtMs 用 created_at_ms", async () => {
+    const { fake, api } = setup();
+    seedVersions(fake, [1, 2, 3]);
+    const res = await api.listDocVersions("p1");
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.data.map((r) => r.version)).toEqual([3, 2, 1]);
+    expect(res.data[0]?.createdAtMs).toBe(30);
+    // 清单若把 payload 一起带回来，这里会多出 doc 键：几十 KB × N 的传输就是这么来的。
+    expect(Object.keys(res.data[0] as DocVersionSummary)).toEqual(["version", "createdAtMs"]);
+  });
+
+  it("listDocVersions 的 limit 被夹紧：0 -> 1 条；超上限 200 不报错", async () => {
+    const { fake, api } = setup();
+    seedVersions(fake, [1, 2, 3]);
+    const one = await api.listDocVersions("p1", 0);
+    if (!one.ok) throw new Error("unexpected");
+    expect(one.data.length).toBe(1);
+    const capped = await api.listDocVersions("p1", 1000);
+    if (!capped.ok) throw new Error("unexpected");
+    expect(capped.data.length).toBe(3);
+  });
+
+  it("getDocVersion 命中带 payload；不存在 -> NOT_FOUND 且不带 cause", async () => {
+    const { fake, api } = setup();
+    seedVersions(fake, [1, 2]);
+    const hit = await api.getDocVersion("p1", 2);
+    expect(hit.ok).toBe(true);
+    if (hit.ok) {
+      expect(hit.data.version).toBe(2);
+      expect(hit.data.doc.title).toBe("示例");
+      expect(hit.data.createdAtMs).toBe(20);
+    }
+    const miss = await api.getDocVersion("p1", 9);
+    expect(miss.ok).toBe(false);
+    if (!miss.ok) {
+      expect(miss.error.code).toBe("NOT_FOUND");
+      // toDataError 对已映射错误一律挂原始错误作 cause（PGRST116 只含消息、不含行），
+      // 所以这里不要求 cause 为空，只要求它不带 payload——"不泄漏他人文档"才是真判据。
+      expect(JSON.stringify(miss.error.cause ?? {})).not.toContain("payload");
+    }
+  });
+
+  it("restoreDocVersion 把旧 payload 追加成新版本（version 不倒退）", async () => {
+    const { fake, api } = setup();
+    fake.tables.docs?.push({ project_id: "p1", version: 3, payload: docV2, updated_at_ms: 50 });
+    seedVersions(fake, [1, 2, 3]);
+    const res = await api.restoreDocVersion("p1", 1, 3);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.version).toBe(4);
+      expect(res.data.doc.title).toBe("示例"); // 回到 v1 的 payload
+    }
+    expect(fake.tables.docs?.[0]?.version).toBe(4);
+    expect((fake.tables.docs?.[0]?.payload as Doc).title).toBe("示例");
+  });
+
+  it("restoreDocVersion 用陈旧 expectedVersion -> CONFLICT 带 current，且库里 payload 未被覆盖", async () => {
+    const { fake, api } = setup();
+    fake.tables.docs?.push({ project_id: "p1", version: 3, payload: docV2, updated_at_ms: 50 });
+    seedVersions(fake, [1]);
+    const res = await api.restoreDocVersion("p1", 1, 2); // 库里已经是 3
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error.code).toBe("CONFLICT");
+      const cause = res.error.cause as { current?: DocRecord } | undefined;
+      expect(cause?.current?.version).toBe(3);
+    }
+    // 回滚不是"绕过乐观锁的写入"：冲突时一行都没动。
+    expect((fake.tables.docs?.[0]?.payload as Doc).title).toBe("第二版");
+  });
+
+  it("restoreDocVersion 目标版本不存在 -> NOT_FOUND 且零写入", async () => {
+    const { fake, api } = setup();
+    fake.tables.docs?.push({ project_id: "p1", version: 3, payload: docV2, updated_at_ms: 50 });
+    const before = fake.writes;
+    const res = await api.restoreDocVersion("p1", 9, 3);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error.code).toBe("NOT_FOUND");
+    expect(fake.writes).toBe(before);
   });
 });

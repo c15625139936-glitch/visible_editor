@@ -1,5 +1,5 @@
 /**
- * `@repo/data` 查询层实现（CHG-033 / T23）：把 T04 冻结的 12 个签名接上 Supabase。
+ * `@repo/data` 查询层实现（CHG-033 / T23）：把 T04 冻结的签名接上 Supabase（T41 起 15 个）。
  *
  * 三条硬约束（派发书核心）：
  * ① `saveDoc` 用 `update … eq(version, expected)` 一条语句同时"判定 + 推进"，禁 upsert、禁先读后写；
@@ -19,6 +19,8 @@ import type {
   CreateDataApi,
   DataApi,
   DocRecord,
+  DocVersionRecord,
+  DocVersionSummary,
   Project,
   ProjectId,
   ProjectSummary,
@@ -36,6 +38,8 @@ import {
   toAsset,
   toAssetSummary,
   toDocRecord,
+  toDocVersionRecord,
+  toDocVersionSummary,
   toProject,
   toProjectSummary,
   type Row,
@@ -46,6 +50,18 @@ const BUCKET = "assets";
 const SIGNED_URL_TTL_MS = 300_000;
 /** 新建项目的默认画布；契约 createProject 只给 name，尺寸取此默认（见交接的偏离说明）。 */
 const DEFAULT_CANVAS: Project["canvas"] = { width: 1920, height: 1080 };
+
+/** 版本历史：界面一次最多看 50 条，服务端不让客户端要出全库。 */
+const VERSION_LIMIT_DEFAULT = 50;
+const VERSION_LIMIT_MAX = 200;
+
+/** limit 是外部输入（URL / 界面控件），必须夹紧：NaN / 负数 / 超大值一律收敛。 */
+function clampVersionLimit(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) return VERSION_LIMIT_DEFAULT;
+  const int = Math.floor(limit);
+  if (int < 1) return 1;
+  return Math.min(int, VERSION_LIMIT_MAX);
+}
 
 function rowsOf(data: unknown): Row[] {
   return Array.isArray(data) ? (data as Row[]) : [];
@@ -179,6 +195,54 @@ export const createDataApi: CreateDataApi = (deps) => {
         const updated = rowsOf(data);
         if (updated.length === 0) return await conflictOn(projectId); // 0 行即冲突
         return ok(toDocRecord(updated[0] as Row));
+      } catch (err) {
+        return toResult<DocRecord>(err);
+      }
+    },
+
+    // T41：版本历史三条。两条读 + 一条回滚（回滚的写仍走 saveDoc 的同一条 CAS）。
+    async listDocVersions(projectId, limit) {
+      try {
+        const { data, error } = await client
+          .from("doc_versions")
+          .select("version,created_at_ms")
+          .eq("project_id", projectId)
+          .order("version", { ascending: false })
+          .limit(clampVersionLimit(limit));
+        if (error) return toResult<DocVersionSummary[]>(error);
+        return ok(rowsOf(data).map(toDocVersionSummary));
+      } catch (err) {
+        return toResult<DocVersionSummary[]>(err);
+      }
+    },
+
+    async getDocVersion(projectId, version) {
+      try {
+        const { data, error } = await client
+          .from("doc_versions")
+          .select("*")
+          .eq("project_id", projectId)
+          .eq("version", version)
+          .single();
+        // .single() 0 行 -> PGRST116 -> NOT_FOUND。cause 会带上这条 PostgREST 消息（不含行数据），
+        // 不泄漏他人文档；真正必须避免的是 CONFLICT 那种带 payload 的 cause.current。
+        if (error) return toResult<DocVersionRecord>(error);
+        return ok(toDocVersionRecord(data as Row));
+      } catch (err) {
+        return toResult<DocVersionRecord>(err);
+      }
+    },
+
+    // 回滚 = 「把旧 payload 追加成新版本」，不是把 version 改回去（改回去会让 Autosave
+    // 的 baseVersion 错位，回滚后一编辑就撞 CONFLICT）：
+    // ① 先读快照 —— 目标版本不存在就到此为止，零写入；
+    // ② 再走 saveDoc 的同一条 CAS（update … eq(version, expectedVersion)、version +1）。
+    // 所以写前校验、冲突语义、快照触发器全部复用，不存在第二条写路径。
+    async restoreDocVersion(projectId, targetVersion, expectedVersion) {
+      try {
+        const snapshot = await api.getDocVersion(projectId, targetVersion);
+        if (!snapshot.ok) return fail<DocRecord>(snapshot.error);
+        return await api.saveDoc(projectId, snapshot.data.doc, expectedVersion);
       } catch (err) {
         return toResult<DocRecord>(err);
       }

@@ -8,6 +8,7 @@
  */
 import type { Asset, AssetId, DocRecord, Project, ProjectId, ProjectSummary } from "./api";
 import type { AssetSummary } from "./api";
+import type { DocVersionRecord, DocVersionSummary } from "./api";
 import { coerceDoc, type Doc } from "@repo/schema";
 
 /** 一行数据库记录（列名 snake，值未知——映射负责收窄）。 */
@@ -176,4 +177,29 @@ export function docUpdateRow(
   updatedAtMs: number,
 ): Row {
   return { payload: doc, version: nextVersion, updated_at_ms: updatedAtMs };
+}
+
+// -------------------------------------------------------------------
+// 版本历史（T41）
+// -------------------------------------------------------------------
+
+/** 快照元数据。只取 version / created_at_ms，payload 不读（清单页不需要）。 */
+export function toDocVersionSummary(row: Row): DocVersionSummary {
+  return {
+    version: row.version as number,
+    createdAtMs: row.created_at_ms as number,
+  };
+}
+
+/**
+ * 单条快照。payload 与 toDocRecord 走同一条修补路径（X14-b）：历史里的 payload 也是外部输入，
+ * 且比"当前文档"更可能是旧格式——回滚恰恰会把旧格式重新推回前台。
+ */
+export function toDocVersionRecord(row: Row): DocVersionRecord {
+  return {
+    projectId: row.project_id as ProjectId,
+    version: row.version as number,
+    doc: coerceDoc(row.payload).doc,
+    createdAtMs: row.created_at_ms as number,
+  };
 }
