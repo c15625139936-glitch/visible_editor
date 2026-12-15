@@ -122,3 +122,13 @@ export type { SnapGuides, SnapMoveResult, SnapOptions, SnapRect } from "./canvas
 export { resizeRotatedRect, resizeRect, snapResizeEdges } from "./canvas/resize.ts";
 export type { HandleAnchor, ResizeGuides, ResizeOptions, ResizeRect, ResizeResult, ResizeSnapOptions } from "./canvas/resize.ts";
 export { angleFromCenter, normalizeDeg, rotationFromDrag, snapAngle, snapOrthogonal } from "./canvas/rotate.ts";
+
+// 内置模板六套（T43-a）：数据 + 新建工厂；选择面板与新建入口归 T43-b。
+export {
+  TEMPLATES,
+  TEMPLATE_IDS,
+  newDocFromTemplate,
+  templateById,
+  type TemplateDefinition,
+  type TemplateId,
+} from "./templates/templates";
