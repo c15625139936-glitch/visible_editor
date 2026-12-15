@@ -16,6 +16,7 @@ import type {
   CommandKind,
   CommandResult,
   DocCommand,
+  ElementFlagsCommand,
   ElementPatchCommand,
   ElementReorderCommand,
   ElementTransformCommand,
@@ -38,6 +39,7 @@ const FORBIDDEN_ROOTS = new Set(["props", "localAnim", "id", "type"]);
 
 export const IMPLEMENTED_KINDS = [
   "canvas.set",
+  "element.flags",
   "element.patch",
   "element.reorder",
   "element.transform",
@@ -181,6 +183,27 @@ function applyElementTransform(doc: Doc, command: ElementTransformCommand): Comm
   const next: Element = { ...element, transform: { ...element.transform, x, y, width: w, height: h } };
   const elements = scene.elements.slice();
   elements[index] = next;
+  return acceptScene(doc, { ...scene, elements });
+}
+
+/**
+ * 改元素标记（T26-b6）。`locked` 是 baseFields 成员（text/image/shape 三型共有），
+ * `hidden` 在 Element schema 里不存在——传入即 VALIDATION，不静默忽略：
+ * 静默忽略会造成「UI 显示已隐藏、画布照旧」的假成功。
+ */
+function applyElementFlags(doc: Doc, command: ElementFlagsCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const index = scene.elements.findIndex((item) => item.id === command.elementId);
+  const element = scene.elements[index];
+  if (index < 0 || element === undefined) return fail("NOT_FOUND", `元素不存在：${command.elementId}`);
+  if (command.hidden !== undefined) {
+    return fail("VALIDATION", "element.flags 暂不支持 hidden：Element schema 没有该字段（需契约变更）");
+  }
+  if (command.locked === undefined) return fail("VALIDATION", "element.flags 至少要给一个标记");
+  if (command.locked === element.locked) return { ok: true, doc };
+  const elements = scene.elements.slice();
+  elements[index] = { ...element, locked: command.locked };
   return acceptScene(doc, { ...scene, elements });
 }
 
@@ -455,6 +478,8 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applyElementReorder(doc, command);
     case "element.transform":
       return applyElementTransform(doc, command);
+    case "element.flags":
+      return applyElementFlags(doc, command);
     case "scene.move":
       return applySceneMove(doc, command);
     case "scene.rename":
@@ -506,6 +531,12 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
       elementId: command.elementId,
       transform: { x, y, w: width, h: height },
     };
+  }
+  if (command.kind === "element.flags") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    const element = scene?.elements.find((item) => item.id === command.elementId);
+    if (element === undefined) return null;
+    return { kind: "element.flags", sceneId: command.sceneId, elementId: command.elementId, locked: element.locked };
   }
   if (command.kind === "element.reorder") {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);

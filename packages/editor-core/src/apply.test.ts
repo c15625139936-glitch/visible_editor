@@ -168,11 +168,11 @@ describe("applyCommand · keyframe.move（T26-a）", () => {
 
 describe("未实现命令与撤销一致", () => {
   it("范围外的 kind 返回 VALIDATION 而不是抛", () => {
-    const result = applyCommand(makeDoc(), { kind: "element.flags", sceneId: "s1", elementId: "t1", locked: true });
+    const result = applyCommand(makeDoc(), { kind: "scene.duplicate", sceneId: "s1", newSceneId: "s1-copy" });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("VALIDATION");
-    expect(IMPLEMENTED_KINDS).toHaveLength(15);
+    expect(IMPLEMENTED_KINDS).toHaveLength(16);
   });
 
   it("element.patch 逆后再 apply，文档回到原状", () => {
@@ -883,7 +883,6 @@ describe("T16-l kind 巡检", () => {
       "scene.duplicate",
       "element.add",
       "element.remove",
-      "element.flags",
     ]);
     // 两半必须正好拼成全集：漏列 / 多列都会在这里红
     expect(missing.length + IMPLEMENTED_KINDS.length).toBe(COMMAND_KINDS.length);
@@ -987,5 +986,64 @@ describe("T26-b5 scene.rename 改场景名", () => {
     if (!blank.ok) expect(blank.error.message).toContain("空白");
     const tooLong = applyCommand(makeDoc(), { kind: "scene.rename", sceneId: "s1", name: "长".repeat(121) });
     expect(tooLong.ok).toBe(false);
+  });
+});
+
+describe("T26-b6 element.flags 改元素标记", () => {
+  it("locked false→true：只换这一位，其余字段结构共享", () => {
+    const doc = makeDoc();
+    const before = element0(doc);
+    const result = applyCommand(doc, { kind: "element.flags", sceneId: "s1", elementId: "t1", locked: true });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(element0(result.doc).locked).toBe(true);
+    expect(element0(result.doc).transform).toBe(before.transform);
+    expect(element0(result.doc).timing).toBe(before.timing);
+  });
+
+  it("逆命令带回旧值，撤销一步即复原", () => {
+    const doc = makeDoc();
+    const command = { kind: "element.flags", sceneId: "s1", elementId: "t1", locked: true } as const;
+    const result = applyCommand(doc, command);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const inverse = invertCommand(doc, command);
+    expect(inverse).toEqual({ kind: "element.flags", sceneId: "s1", elementId: "t1", locked: false });
+    if (inverse === null || !("kind" in inverse)) return;
+    const undone = applyCommand(result.doc, inverse);
+    expect(undone.ok).toBe(true);
+    if (!undone.ok) return;
+    expect(element0(undone.doc).locked).toBe(false);
+  });
+
+  it("值没变时原样返回同一个 doc（不产生空提交）", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, { kind: "element.flags", sceneId: "s1", elementId: "t1", locked: false });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.doc).toBe(doc);
+  });
+
+  it("场景或元素不存在 → NOT_FOUND", () => {
+    const noScene = applyCommand(makeDoc(), { kind: "element.flags", sceneId: "nope", elementId: "t1", locked: true });
+    const noElement = applyCommand(makeDoc(), { kind: "element.flags", sceneId: "s1", elementId: "nope", locked: true });
+    expect(noScene.ok).toBe(false);
+    expect(noElement.ok).toBe(false);
+    if (!noElement.ok) {
+      expect(noElement.error.kind).toBe("NOT_FOUND");
+      expect(noElement.error.message).toContain("元素不存在");
+    }
+  });
+
+  it("hidden 显式拒绝（schema 无该字段），空标记也拒", () => {
+    const hidden = applyCommand(makeDoc(), { kind: "element.flags", sceneId: "s1", elementId: "t1", hidden: true });
+    expect(hidden.ok).toBe(false);
+    if (!hidden.ok) {
+      expect(hidden.error.kind).toBe("VALIDATION");
+      expect(hidden.error.message).toContain("hidden");
+    }
+    const empty = applyCommand(makeDoc(), { kind: "element.flags", sceneId: "s1", elementId: "t1" });
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) expect(empty.error.message).toContain("标记");
   });
 });
