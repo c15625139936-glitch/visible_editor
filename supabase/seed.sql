@@ -36,7 +36,7 @@ insert into public.docs (project_id, version, payload, updated_at_ms)
 values (
   'aaaaaaaa-0000-0000-0000-000000000001',
   1,
-  '{"schemaVersion":1,"scenes":[]}'::jsonb,
+  '{"version":1,"id":"doc_seed","title":"种子文档","canvas":{"width":1920,"height":1080},"scenes":[{"id":"scene_seed","name":"开场","duration":5000}]}'::jsonb,
   1700000000000
 );
 

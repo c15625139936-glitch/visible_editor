@@ -2,7 +2,7 @@
  * 内存假 client（T23 测试夹具）。**不从 index 导出、不进产物**（§7）。
  *
  * 只需实现 `create-data-api.ts` 真正用到的那一小块 SupabaseClient 表面：
- *   from(table).{select,insert,update,delete,eq,neq,is,not,order,single} 且可 await；
+ *   from(table).{select,insert,update,delete,eq,neq,is,not,order,limit,single} 且可 await；
  *   storage.from(bucket).{createSignedUrl,createSignedUploadUrl,remove}。
  * 在测试里以 `as unknown as SupabaseClient` 注入；真库集成（RLS 拒绝路径）归 T25。
  *
@@ -30,10 +30,12 @@ type BuilderResult = {
   readonly statusText: string;
 };
 
-const PRIMARY_KEYS: Readonly<Record<string, string>> = {
-  projects: "id",
-  docs: "project_id",
-  assets: "id",
+// 主键改成"列数组"：doc_versions 是复合主键 (project_id, version)，单列写法表达不了。
+const PRIMARY_KEYS: Readonly<Record<string, readonly string[]>> = {
+  projects: ["id"],
+  docs: ["project_id"],
+  assets: ["id"],
+  doc_versions: ["project_id", "version"],
 };
 
 function compare(a: unknown, op: Operator, b: unknown): boolean {
@@ -68,7 +70,7 @@ function filterValue(filter: Filter, row: Row): boolean {
 }
 
 export class FakeSupabaseClient {
-  readonly tables: Record<string, Row[]> = { projects: [], docs: [], assets: [] };
+  readonly tables: Record<string, Row[]> = { projects: [], docs: [], assets: [], doc_versions: [] };
   /** 写入次数（insert/update/delete 各计一次），供 A8 断言"坏文档零写入"。 */
   writes = 0;
   /** 置为 true 后 from() 直接抛，模拟断网/异常（A5）。 */
@@ -113,6 +115,7 @@ class FakeQueryBuilder implements PromiseLike<BuilderResult> {
   private wantSingle = false;
   private orderColumn: string | null = null;
   private orderAscending = true;
+  private limitCount: number | null = null;
 
   constructor(
     private readonly store: FakeSupabaseClient,
@@ -167,6 +170,11 @@ class FakeQueryBuilder implements PromiseLike<BuilderResult> {
     return this;
   }
 
+  limit(n: number): this {
+    this.limitCount = n;
+    return this;
+  }
+
   single(): this {
     this.wantSingle = true;
     return this;
@@ -216,8 +224,9 @@ class FakeQueryBuilder implements PromiseLike<BuilderResult> {
     if (!table) return { data: null, error: { code: "42P01", message: `no such table: ${this.table}` }, count: null, status: 404, statusText: "Not Found" };
 
     if (this.op === "insert") {
-      const pk = PRIMARY_KEYS[this.table];
-      if (pk && table.some((row) => row[pk] === this.payload[pk])) {
+      // `k in payload` 必须有：payload 少给一列时 undefined === undefined 会假撞主键。
+      const pks = PRIMARY_KEYS[this.table];
+      if (pks && table.some((row) => pks.every((k) => k in this.payload && row[k] === this.payload[k]))) {
         return { data: null, error: { code: "23505", message: "duplicate key value violates unique constraint" }, count: null, status: 409, statusText: "Conflict" };
       }
       const stored: Row = { ...this.payload };
@@ -241,7 +250,9 @@ class FakeQueryBuilder implements PromiseLike<BuilderResult> {
       return this.finish(hit);
     }
 
-    return this.finish(this.sorted(this.matches()));
+    const selected = this.sorted(this.matches());
+    // limit 只作用于 select；insert / update / delete 走上面的分支，不受影响。
+    return this.finish(this.limitCount === null ? selected : selected.slice(0, this.limitCount));
   }
 }
 

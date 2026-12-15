@@ -1,7 +1,7 @@
 /**
  * data 层的对外形状（T04 / CHG-029）：**只冻结签名，不写实现**。
  *
- * 12 个方法按资源分组：项目 4 / 文档 2 / 素材 6（D4），读写分开，不设万能 save。
+ * 15 个方法按资源分组：项目 4 / 文档 5 / 素材 6（D4；T41 给文档加了 3 个版本历史方法），读写分开，不设万能 save。
  * 一律以 `DataResult<T>` 承载成败（定义见 errors），不抛异常（D1）。
  * 时间字段一律整数毫秒、以 `Ms` 结尾（D3）。
  * 素材上传两段式：`beginAssetUpload` → 客户端直传 → `commitAssetUpload`（D5）；
@@ -33,6 +33,23 @@ export type DocRecord = {
   readonly doc: Doc;
   readonly version: number;
   readonly updatedAtMs: number;
+};
+
+/**
+ * 版本历史的一条元数据（T41）：只给界面列清单用，不带 payload。
+ * 带 payload 的清单会让"看历史"变成一次几十 KB × N 的传输。
+ */
+export type DocVersionSummary = {
+  readonly version: number;
+  readonly createdAtMs: number;
+};
+
+/** 单条快照（T41）：回滚前要先把它读出来，所以这里必须带 doc。 */
+export type DocVersionRecord = {
+  readonly projectId: ProjectId;
+  readonly version: number;
+  readonly doc: Doc;
+  readonly createdAtMs: number;
 };
 
 export type Asset = {
@@ -88,6 +105,22 @@ export interface DataApi {
   saveDoc(
     projectId: ProjectId,
     doc: Doc,
+    expectedVersion: number,
+  ): Promise<DataResult<DocRecord>>;
+
+  listDocVersions(projectId: ProjectId, limit?: number): Promise<DataResult<DocVersionSummary[]>>;
+  getDocVersion(
+    projectId: ProjectId,
+    version: number,
+  ): Promise<DataResult<DocVersionRecord>>;
+  /**
+   * 回滚：把 targetVersion 的 payload 追加成新版本。
+   * expectedVersion 是当前库里的 version（乐观锁），返回记录的 version = expectedVersion + 1。
+   * 与 saveDoc 同一套冲突语义：被别处改过 -> CONFLICT 带 cause.current。
+   */
+  restoreDocVersion(
+    projectId: ProjectId,
+    targetVersion: number,
     expectedVersion: number,
   ): Promise<DataResult<DocRecord>>;
 
