@@ -13,9 +13,9 @@ test("插入 tpl-outro：场景 2 → 3，一次 Cmd+Z 回到 2", async ({ page 
 
   await expect(items).toHaveCount(3);
   console.log(`[T43d] scenes 2 -> ${String(await items.count())}`);
-  await expect(page.getByText("片尾")).toBeVisible();
+  await expect(items.filter({ hasText: "片尾" })).toHaveCount(1);
 
   await page.keyboard.press("Control+z");
   await expect(items).toHaveCount(2);
-  await expect(page.getByText("片尾")).toHaveCount(0);
+  await expect(items.filter({ hasText: "片尾" })).toHaveCount(0);
 });
