@@ -168,11 +168,11 @@ describe("applyCommand · keyframe.move（T26-a）", () => {
 
 describe("未实现命令与撤销一致", () => {
   it("范围外的 kind 返回 VALIDATION 而不是抛", () => {
-    const result = applyCommand(makeDoc(), { kind: "canvas.set", width: 800, height: 600 });
+    const result = applyCommand(makeDoc(), { kind: "scene.rename", sceneId: "s1", name: "改名" });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("VALIDATION");
-    expect(IMPLEMENTED_KINDS).toHaveLength(13);
+    expect(IMPLEMENTED_KINDS).toHaveLength(14);
   });
 
   it("element.patch 逆后再 apply，文档回到原状", () => {
@@ -880,7 +880,6 @@ describe("T16-l kind 巡检", () => {
     const missing = COMMAND_KINDS.filter((kind) => !implemented.includes(kind));
 
     expect(missing).toEqual([
-      "canvas.set",
       "scene.rename",
       "scene.duplicate",
       "element.add",
@@ -889,5 +888,53 @@ describe("T16-l kind 巡检", () => {
     ]);
     // 两半必须正好拼成全集：漏列 / 多列都会在这里红
     expect(missing.length + IMPLEMENTED_KINDS.length).toBe(COMMAND_KINDS.length);
+  });
+});
+
+describe("T26-b canvas.set 改画布尺寸", () => {
+  it("改宽高：canvas 两值变，场景数组引用不变", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, { kind: "canvas.set", width: 1080, height: 1080 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.doc.canvas).toEqual({ ...doc.canvas, width: 1080, height: 1080 });
+    expect(result.doc.scenes).toBe(doc.scenes);
+  });
+
+  it("逆命令带回旧尺寸，撤销一步即复原", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, { kind: "canvas.set", width: 1080, height: 1080 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const inverse = invertCommand(doc, { kind: "canvas.set", width: 1080, height: 1080 });
+    expect(inverse).toEqual({ kind: "canvas.set", width: 1920, height: 1080 });
+    if (inverse === null || !("kind" in inverse)) return;
+    const undone = applyCommand(result.doc, inverse);
+    expect(undone.ok).toBe(true);
+    if (!undone.ok) return;
+    expect(undone.doc.canvas).toEqual(doc.canvas);
+  });
+
+  it("尺寸没变时原样返回同一个 doc（不产生空提交）", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, { kind: "canvas.set", width: 1920, height: 1080 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.doc).toBe(doc);
+  });
+
+  it("非整数宽高被挡在 VALIDATION（中文文案）", () => {
+    const result = applyCommand(makeDoc(), { kind: "canvas.set", width: 1080.5, height: 1080 });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("VALIDATION");
+    expect(result.error.message).toContain("整数");
+  });
+
+  it("240–7680 之外交给 schema：两条都 VALIDATION 且 doc 不动", () => {
+    const doc = makeDoc();
+    expect(applyCommand(doc, { kind: "canvas.set", width: 8000, height: 1080 }).ok).toBe(false);
+    expect(applyCommand(doc, { kind: "canvas.set", width: 200, height: 200 }).ok).toBe(false);
+    expect(doc.canvas.width).toBe(1920);
   });
 });

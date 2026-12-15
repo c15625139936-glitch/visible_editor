@@ -8,10 +8,11 @@
  * 超出场景时长、关键帧必须严格递增，这两条已在 schema 的 superRefine 里，
  * 本层再写一遍只会形成两套口径。
  */
-import { LIMITS, Scene } from "@repo/schema";
+import { Canvas, LIMITS, Scene } from "@repo/schema";
 import type { AnimatableProperty, Doc, Element } from "@repo/schema";
 import type {
   ApplyCommand,
+  CanvasSetCommand,
   CommandKind,
   CommandResult,
   DocCommand,
@@ -35,6 +36,7 @@ import type {
 const FORBIDDEN_ROOTS = new Set(["props", "localAnim", "id", "type"]);
 
 export const IMPLEMENTED_KINDS = [
+  "canvas.set",
   "element.patch",
   "element.reorder",
   "element.transform",
@@ -92,6 +94,23 @@ function acceptScene(doc: Doc, scene: Scene): CommandResult {
   const check = Scene.safeParse(scene);
   if (!check.success) return fail("VALIDATION", check.error.issues[0]?.message ?? "场景校验失败");
   return { ok: true, doc: replaceScene(doc, scene) };
+}
+
+/**
+ * 改画布尺寸（T26-b）。只换 `canvas` 两个整数：元素坐标是 0–1 相对值，
+ * 尺寸一变就整体重算，因此不需要动任何元素。
+ * 尺寸没变时原样返回同一个 doc（不产生空提交）。
+ */
+function applyCanvasSet(doc: Doc, command: CanvasSetCommand): CommandResult {
+  if (!Number.isInteger(command.width) || !Number.isInteger(command.height)) {
+    return fail("VALIDATION", `画布宽高必须是整数：${command.width}×${command.height}`);
+  }
+  if (command.width === doc.canvas.width && command.height === doc.canvas.height) {
+    return { ok: true, doc };
+  }
+  const check = Canvas.safeParse({ ...doc.canvas, width: command.width, height: command.height });
+  if (!check.success) return fail("VALIDATION", check.error.issues[0]?.message ?? "画布尺寸校验失败");
+  return { ok: true, doc: { ...doc, canvas: check.data } };
 }
 
 /**
@@ -412,6 +431,8 @@ function applySceneSplit(doc: Doc, command: SceneSplitCommand): CommandResult {
 
 export const applyCommand: ApplyCommand = (doc, command) => {
   switch (command.kind) {
+    case "canvas.set":
+      return applyCanvasSet(doc, command);
     case "element.patch":
       return applyElementPatch(doc, command);
     case "element.reorder":
@@ -447,6 +468,9 @@ export const applyCommand: ApplyCommand = (doc, command) => {
 
 /** 逆命令只服务「撤销一致」验收；运行时撤销走 doc 快照对（T14-a D1） */
 export const invertCommand: InvertCommand = (docBefore, command) => {
+  if (command.kind === "canvas.set") {
+    return { kind: "canvas.set", width: docBefore.canvas.width, height: docBefore.canvas.height };
+  }
   if (command.kind === "element.patch") {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
     const element = scene?.elements.find((item) => item.id === command.elementId);
