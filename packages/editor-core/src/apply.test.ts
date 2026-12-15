@@ -168,11 +168,11 @@ describe("applyCommand · keyframe.move（T26-a）", () => {
 
 describe("未实现命令与撤销一致", () => {
   it("范围外的 kind 返回 VALIDATION 而不是抛", () => {
-    const result = applyCommand(makeDoc(), { kind: "scene.rename", sceneId: "s1", name: "改名" });
+    const result = applyCommand(makeDoc(), { kind: "element.flags", sceneId: "s1", elementId: "t1", locked: true });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("VALIDATION");
-    expect(IMPLEMENTED_KINDS).toHaveLength(14);
+    expect(IMPLEMENTED_KINDS).toHaveLength(15);
   });
 
   it("element.patch 逆后再 apply，文档回到原状", () => {
@@ -880,7 +880,6 @@ describe("T16-l kind 巡检", () => {
     const missing = COMMAND_KINDS.filter((kind) => !implemented.includes(kind));
 
     expect(missing).toEqual([
-      "scene.rename",
       "scene.duplicate",
       "element.add",
       "element.remove",
@@ -936,5 +935,57 @@ describe("T26-b canvas.set 改画布尺寸", () => {
     expect(applyCommand(doc, { kind: "canvas.set", width: 8000, height: 1080 }).ok).toBe(false);
     expect(applyCommand(doc, { kind: "canvas.set", width: 200, height: 200 }).ok).toBe(false);
     expect(doc.canvas.width).toBe(1920);
+  });
+});
+
+describe("T26-b5 scene.rename 改场景名", () => {
+  it("改名：name 变，元素与动画数组引用原样", () => {
+    const doc = makeDoc();
+    const before = scene0(doc);
+    const result = applyCommand(doc, { kind: "scene.rename", sceneId: "s1", name: "开场" });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(scene0(result.doc).name).toBe("开场");
+    expect(scene0(result.doc).elements).toBe(before.elements);
+    expect(scene0(result.doc).animations).toBe(before.animations);
+  });
+
+  it("逆命令带回旧名，撤销一步即复原", () => {
+    const doc = makeDoc();
+    const command = { kind: "scene.rename", sceneId: "s1", name: "开场" } as const;
+    const result = applyCommand(doc, command);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const inverse = invertCommand(doc, command);
+    expect(inverse).toEqual({ kind: "scene.rename", sceneId: "s1", name: "S1" });
+    if (inverse === null || !("kind" in inverse)) return;
+    const undone = applyCommand(result.doc, inverse);
+    expect(undone.ok).toBe(true);
+    if (!undone.ok) return;
+    expect(scene0(undone.doc).name).toBe("S1");
+  });
+
+  it("名字没变时原样返回同一个 doc（不产生空提交）", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, { kind: "scene.rename", sceneId: "s1", name: "S1" });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.doc).toBe(doc);
+  });
+
+  it("场景不存在 → NOT_FOUND（不是 VALIDATION）", () => {
+    const result = applyCommand(makeDoc(), { kind: "scene.rename", sceneId: "nope", name: "开场" });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("NOT_FOUND");
+    expect(result.error.message).toContain("场景不存在");
+  });
+
+  it("全空白名给中文 VALIDATION，121 字交 schema", () => {
+    const blank = applyCommand(makeDoc(), { kind: "scene.rename", sceneId: "s1", name: "   " });
+    expect(blank.ok).toBe(false);
+    if (!blank.ok) expect(blank.error.message).toContain("空白");
+    const tooLong = applyCommand(makeDoc(), { kind: "scene.rename", sceneId: "s1", name: "长".repeat(121) });
+    expect(tooLong.ok).toBe(false);
   });
 });

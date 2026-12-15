@@ -27,6 +27,7 @@ import type {
   SceneAddCommand,
   SceneMoveCommand,
   SceneRemoveCommand,
+  SceneRenameCommand,
   SceneSplitCommand,
   SceneTrimCommand,
   KeyframeSetEasingCommand,
@@ -48,6 +49,7 @@ export const IMPLEMENTED_KINDS = [
   "scene.add",
   "scene.move",
   "scene.remove",
+  "scene.rename",
   "scene.split",
   "scene.trim",
 ] as const satisfies readonly CommandKind[];
@@ -317,6 +319,20 @@ function applyKeyframeMove(doc: Doc, command: KeyframeMoveCommand): CommandResul
   return acceptScene(doc, { ...scene, animations });
 }
 
+/**
+ * 改场景名（T26-b5）。`name` 在 Scene schema 有 1–120 长度约束，
+ * 因此必须走 acceptScene（safeParse + replaceScene），
+ * 不能照搬 scene.move 那种「只重排、不动字段所以不必 parse」。
+ * 名字没变时原样返回同一个 doc，不产生空提交。
+ */
+function applySceneRename(doc: Doc, command: SceneRenameCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  if (command.name === scene.name) return { ok: true, doc };
+  if (command.name.trim().length === 0) return fail("VALIDATION", "场景名不能为空白");
+  return acceptScene(doc, { ...scene, name: command.name });
+}
+
 function applySceneTrim(doc: Doc, command: SceneTrimCommand): CommandResult {
   const scene = doc.scenes.find((item) => item.id === command.sceneId);
   if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
@@ -441,6 +457,8 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applyElementTransform(doc, command);
     case "scene.move":
       return applySceneMove(doc, command);
+    case "scene.rename":
+      return applySceneRename(doc, command);
     case "scene.trim":
       return applySceneTrim(doc, command);
     case "scene.add":
@@ -500,6 +518,11 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
     const fromIndex = docBefore.scenes.findIndex((item) => item.id === command.sceneId);
     if (fromIndex < 0) return null;
     return { ...command, toIndex: fromIndex };
+  }
+  if (command.kind === "scene.rename") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    if (scene === undefined) return null;
+    return { kind: "scene.rename", sceneId: command.sceneId, name: scene.name };
   }
   if (command.kind === "scene.trim") {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
