@@ -94,7 +94,8 @@ T39-b2,W4,W4,E2E 刀2-b2：同帧像素一致（播放页宿主 vs renderToCanva
 T39-c,W4,W4,E2E 刀3：6 条需后端/导出的主流程（PRJ-01/02/07/10、EXP-01/05）,R7,e2e,T39-a、T33-c 第二步 / T32,后端夹具 + 导出夹具,6 条全绿,backlog,未验证,,,,本地栈已起；PRJ-07 由 T39-c1、EXP-01 由 T39-c2 完成；剩余 EXP-05 缺发布链路，EXP-01 的音画偏差 ≤80ms 未覆盖（缺音频素材）
 T39-d,W4,W4,E2E 刀4：CAN-01/08 + TML-03/10（依赖编辑器命令面）,R7,e2e,T14、T15、T16、T28-a、T29,素材库拖入 + 播放头拖动夹具,4 条全绿,backlog,未验证,,,,CAN-08 由 T39-d1、TML-03 由 T39-d3 完成；剩余 CAN-01 缺素材库拖入、TML-10 缺 audio.* 命令
 T40,W4,W4,帧预算打磨与虚拟化调优,R1,engine,T32、X06,性能报告 + 优化提交,1080p 60 元素 ≥ 50fps,backlog,未验证,,,,
-T41,W5,W5,版本历史与回滚,R5,data,T24,快照表 + 回滚接口,回滚后可继续编辑,backlog,未验证,,,,
+T41,W5,W5,版本历史与回滚,R5,data,T24,快照表 + 回滚接口,listDocVersions/getDocVersion/restoreDocVersion；(owner)insert doc_versions 被 42501 拒；restore 后 version+1 且可继续存,merged,真库 107 passed（versions.integration 3 条 / rls.matrix 46 / smoke 5）；门禁 32 tasks gate=0；契约 12->15；commit 01f75c4 / merge 1596222,docs-sync,,2026-12-16,快照由 docs 触发器写入（客户端无 insert 策略，历史只读）；回滚=追加新版本走同一 CAS，不倒退 version；保留最新 100 条；详见 docs 91
+T41-b,W5,W5,编辑器版本历史面板与一键回滚,R5,data,T41,历史面板 + 回滚确认 + 冲突处理,点历史条目回滚后仍可继续编辑,backlog,未验证,,,,数据层已就绪（docs 91）；缺 UI 入口：listDocVersions/restoreDocVersion 尚无界面调用点；回滚需把返回 version 灌回 Autosave 的 baseVersion
 T42,W5,W5,回收站与清理任务,R5,data,T41,软删字段 + 定时清理,30 天规则生效,backlog,未验证,,,,
 T43,W5,W5,内置模板六套,R3,editor-ui,T20、X04,模板 JSON + 预览图,新建即得可用作品,merged,T43-a 六套模板（editor-ui 148/15）+ T43-b 面板/新建入口/徽标 template；e2e 42 条 / 20 spec；门禁 32 tasks gate=0；main 1093d65,R3,,2026-12-15,拆 T43-a 数据 / T43-b 入口（本次落地）；T43-d 插入已 merged（docs 87）；T43-c 静态预览留 backlog；设计裁定见 docs 85/86
 T44,W5,W5,异常态与空态补齐（断网 / 超时 / 空态）,R6,apps/editor,T31、X06,空态 / 报错 / 离线提示,断网与超时均有指引,merged,T44-a（命令失败提示）+ T44-b（文档来源 / 断网超时指引）均 merged,,,,已收口：空态归 T30，命令失败归 T44-a，来源与指引归 T44-b
