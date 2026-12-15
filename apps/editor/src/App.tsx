@@ -6,6 +6,7 @@
  * 撑破容器，1280 宽下横向溢出（A1 最常见的翻车点），中区与右栏都靠这条兜住。
  */
 import type { CSSProperties, ReactNode } from "react";
+import { useCallback, useState } from "react";
 import type { Doc } from "@repo/schema";
 import type { AutosaveState } from "@repo/data";
 import type { SaveTarget } from "./save-session.ts";
@@ -14,6 +15,8 @@ import { INITIAL_DOC } from "./fixture.ts";
 import type { DocSource, DocSourceReason } from "./doc-source.ts";
 import { describeDocSource } from "./doc-source-notice.ts";
 import type { NoticeTone } from "./doc-source-notice.ts";
+import { TemplateGallery, newDocFromTemplate } from "@repo/editor-ui";
+import type { TemplateId } from "@repo/editor-ui";
 import { TopBar } from "./TopBar.tsx";
 import { SceneList } from "./SceneList.tsx";
 import { CanvasArea } from "./CanvasArea.tsx";
@@ -254,14 +257,38 @@ export function SaveStatusBadge(): ReactNode {
   );
 }
 
-export function App(props: AppProps) {
-  const initialDoc = props.initialDoc ?? INITIAL_DOC;
+export function App(props: AppProps): ReactNode {
+  // 新建作品（T43-b）：activeDoc 是「当前作品」的唯一来源。换模板 = 换 activeDoc，
+  // provider 既有的 `store.getDoc() !== initialDoc → store.reset` 会清空双栈，
+  // 「新建后 Cmd+Z 撤不掉模板」这条判据就落在这里，不需要另开一条写入路。
+  const [activeDoc, setActiveDoc] = useState<Doc>(props.initialDoc ?? INITIAL_DOC);
+  const [source, setSource] = useState<DocSource>(props.docSource ?? "fixture");
+  const [reason, setReason] = useState<DocSourceReason>(
+    (props.docReason ?? "none") as DocSourceReason,
+  );
+  const [saveTarget, setSaveTarget] = useState<SaveTarget | undefined>(props.saveTarget);
+  const [galleryOpen, setGalleryOpen] = useState(false);
+
+  const pickTemplate = useCallback((id: TemplateId): void => {
+    setActiveDoc(newDocFromTemplate(id));
+    setSource("template");
+    setReason("none");
+    // 新作品没绑定云端项目（85 §10-2）：关掉保存链路。effect 清理顺序保证
+    // autosave 的 flushToDraft 发生在 reset 之前 → 旧作品留成草稿，模板内容不会被推上去。
+    setSaveTarget(undefined);
+    setGalleryOpen(false);
+  }, []);
+
   return (
-    <EditorProvider initialDoc={initialDoc} saveTarget={props.saveTarget}>
+    <EditorProvider initialDoc={activeDoc} saveTarget={saveTarget}>
       <div data-role="editor-shell" style={SHELL_STYLE}>
         <CommandErrorNotice />
         <div style={TOP_STYLE}>
-          <TopBar />
+          <TopBar
+            onNew={() => {
+              setGalleryOpen(true);
+            }}
+          />
         </div>
         <div style={{ gridRow: "2", gridColumn: "1", minWidth: 0, minHeight: 0 }}>
           <SceneList />
@@ -275,11 +302,16 @@ export function App(props: AppProps) {
         <div style={BOTTOM_STYLE}>
           <TimelineBar />
         </div>
-        <DocSourceBadge
-          source={props.docSource ?? "fixture"}
-          reason={(props.docReason ?? "none") as DocSourceReason}
-        />
+        <DocSourceBadge source={source} reason={reason} />
         <SaveStatusBadge />
+        {galleryOpen ? (
+          <TemplateGallery
+            onPick={pickTemplate}
+            onClose={() => {
+              setGalleryOpen(false);
+            }}
+          />
+        ) : null}
       </div>
     </EditorProvider>
   );
