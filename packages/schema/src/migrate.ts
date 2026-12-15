@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { SCHEMA_VERSION } from "./constants";
 import { DocSchema, type Doc } from "./doc";
-import { describeIssues } from "./parse";
+import { coerceDoc } from "./coerce";
 
 const VersionProbe = z.object({ version: z.number().int().min(0) });
 
@@ -16,15 +16,13 @@ export class UnsupportedVersionError extends Error {
   }
 }
 
-/** 当前只有 v1；新增版本时在此处按 version 逐级升级，再统一 parse */
+/**
+ * 当前只有 v1；新增版本时在此处按 version 逐级升级，再统一交给 `coerceDoc`。
+ *
+ * 口径与 `coerceDoc` 对齐（X14）：`version` 缺失按当前版本处理，并顺手修同版本内的
+ * 形态偏差（`null` 字段、未知键）。这样「升级」与「修补」只有一条实现，不会出现
+ * 「迁移说能读、coerce 说不能读」的两套判断。
+ */
 export function migrateToCurrent(input: unknown): Doc {
-  const probe = VersionProbe.safeParse(input);
-  if (!probe.success) {
-    throw new Error(`无法识别文档版本：${describeIssues(probe.error)}`);
-  }
-  const from = probe.data.version;
-  if (from === SCHEMA_VERSION) {
-    return DocSchema.parse(input);
-  }
-  throw new UnsupportedVersionError(from);
+  return coerceDoc(input).doc;
 }

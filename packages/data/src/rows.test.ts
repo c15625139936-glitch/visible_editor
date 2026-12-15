@@ -47,11 +47,41 @@ describe("rows 映射（D4：全仓唯一一处 snake<->camel）", () => {
     expect(p.updatedAtMs).toBe(5);
   });
 
-  it("docs: payload->doc、project_id->projectId", () => {
-    const d = toDocRecord({ project_id: "p1", version: 3, payload: { sentinel: true }, updated_at_ms: 9 });
+  it("docs: payload->doc、project_id->projectId（payload 现经 coerceDoc，故必须是合法文档）", () => {
+    const payload = {
+      version: 1,
+      id: "doc_rows",
+      title: "映射",
+      canvas: { width: 1280, height: 720, background: "#FFFFFF", fps: 30 },
+      scenes: [{ id: "scene-1", name: "场景", duration: 3000, background: "#FFFFFF", elements: [], audio: [], animations: [] }],
+    };
+    const d = toDocRecord({ project_id: "p1", version: 3, payload, updated_at_ms: 9 });
     expect(d.projectId).toBe("p1");
     expect(d.version).toBe(3);
     expect(d.updatedAtMs).toBe(9);
-    expect(d.doc).toEqual({ sentinel: true });
+    expect(d.doc.id).toBe("doc_rows");
+    expect(d.doc.scenes).toHaveLength(1);
+  });
+});
+
+describe("rows 映射 · 读侧修补（X14-b）", () => {
+  it("payload 里的 null 字段被补成默认值，坏数据不直接进渲染", () => {
+    const payload = {
+      version: 1,
+      id: "doc_legacy",
+      title: "存量作品",
+      canvas: { width: 1280, height: 720, background: null, fps: null },
+      scenes: [{ id: "s1", name: "场景", duration: 3000, background: null, elements: [], audio: [], animations: [] }],
+    };
+    const record = toDocRecord({ project_id: "p1", version: 2, payload, updated_at_ms: 5 });
+    expect(record.doc.canvas.fps).toBe(30);
+    expect(record.doc.canvas.background).toBe("#FFFFFF");
+    expect(record.doc.scenes[0]?.background).toBe("#FFFFFF");
+    expect(record.version).toBe(2);
+  });
+
+  it("修不动的 payload 直接抛，由 getDoc 的 try/catch 映射成 DATA_ERROR", () => {
+    const payload = { version: 1, id: "doc_broken", title: "坏", canvas: { width: 1280, height: 720 }, scenes: "oops" };
+    expect(() => toDocRecord({ project_id: "p1", version: 1, payload, updated_at_ms: 1 })).toThrow();
   });
 });

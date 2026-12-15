@@ -10,10 +10,17 @@ afterEach(() => {
 });
 
 // 每次调用产出不同引用，便于测 D10 幂等与"最后一次 doc"断言。
+// 必须是**合法文档**：readDraft 自 X14-b 起会过 coerceDoc，假 doc 会被判非法丢弃。
 let seq = 0;
 function mkDoc(tag: string): Doc {
   seq += 1;
-  return { version: 1, id: `doc_${tag}_${seq}`, title: tag } as unknown as Doc;
+  return {
+    version: 1,
+    id: `doc_${tag}_${seq}`,
+    title: tag,
+    canvas: { width: 1280, height: 720, background: "#FFFFFF", fps: 30 },
+    scenes: [{ id: "scene-1", name: "场景", duration: 3000, background: "#FFFFFF", elements: [], audio: [], animations: [] }],
+  };
 }
 
 function rec(version: number, doc: Doc): DocRecord {
