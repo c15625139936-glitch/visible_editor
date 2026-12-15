@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { safeParseDoc } from "@repo/schema";
 import type { Doc, TextElement } from "@repo/schema";
 import { applyCommand, IMPLEMENTED_KINDS, invertCommand } from "./apply";
-import type { DocCommand, ElementTransformCommand } from "./commands";
+import { COMMAND_KINDS, type DocCommand, type ElementTransformCommand } from "./commands";
 
 function makeDoc(): Doc {
   const raw = {
@@ -871,5 +871,23 @@ describe("element.transform 补齐（T16-i）", () => {
     expect(reverted.ok).toBe(true);
     if (!reverted.ok) return;
     expect(reverted.doc).toEqual(doc);
+  });
+});
+
+describe("T16-l kind 巡检", () => {
+  it("有 kind 没实现 = 显式清单（补实现或加 kind 都必须改这里）", () => {
+    const implemented = IMPLEMENTED_KINDS as readonly string[];
+    const missing = COMMAND_KINDS.filter((kind) => !implemented.includes(kind));
+
+    expect(missing).toEqual([
+      "canvas.set",
+      "scene.rename",
+      "scene.duplicate",
+      "element.add",
+      "element.remove",
+      "element.flags",
+    ]);
+    // 两半必须正好拼成全集：漏列 / 多列都会在这里红
+    expect(missing.length + IMPLEMENTED_KINDS.length).toBe(COMMAND_KINDS.length);
   });
 });
