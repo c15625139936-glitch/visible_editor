@@ -19,6 +19,7 @@ import type {
   ElementAddCommand,
   ElementFlagsCommand,
   ElementPatchCommand,
+  ElementRemoveCommand,
   ElementReorderCommand,
   ElementTransformCommand,
   InvertCommand,
@@ -43,6 +44,7 @@ export const IMPLEMENTED_KINDS = [
   "element.add",
   "element.flags",
   "element.patch",
+  "element.remove",
   "element.reorder",
   "element.transform",
   "keyframe.add",
@@ -165,6 +167,25 @@ function applyElementAdd(doc: Doc, command: ElementAddCommand): CommandResult {
   elements.splice(index, 0, command.element);
   const renumbered = elements.map((item, i) => (item.zIndex === i ? item : { ...item, zIndex: i }));
   return acceptScene(doc, { ...scene, elements: renumbered });
+}
+
+/**
+ * 删除元素（T26-b8）。必须级联删掉指向它的动画轨：Scene 的 superRefine 要求
+ * track.targetId 指向存在的元素，不级联文档当场非法。
+ * 数组顺序是真相，删后 zIndex 按下标重排（与 element.add / element.reorder 同口径）。
+ * 逆命令带回元素快照与下标，但带不回动画轨（命令表无 animation.add）——已知限制，
+ * 真实撤销由 doc 快照对（T14-a D1）兜住。
+ */
+function applyElementRemove(doc: Doc, command: ElementRemoveCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const index = scene.elements.findIndex((item) => item.id === command.elementId);
+  if (index < 0) return fail("NOT_FOUND", `元素不存在：${command.elementId}`);
+  const elements = scene.elements.slice();
+  elements.splice(index, 1);
+  const renumbered = elements.map((item, i) => (item.zIndex === i ? item : { ...item, zIndex: i }));
+  const animations = scene.animations.filter((track) => track.targetId !== command.elementId);
+  return acceptScene(doc, { ...scene, elements: renumbered, animations });
 }
 
 function applyElementReorder(doc: Doc, command: ElementReorderCommand): CommandResult {
@@ -504,6 +525,8 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applyElementTransform(doc, command);
     case "element.add":
       return applyElementAdd(doc, command);
+    case "element.remove":
+      return applyElementRemove(doc, command);
     case "element.flags":
       return applyElementFlags(doc, command);
     case "scene.move":
@@ -560,6 +583,13 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
   }
   if (command.kind === "element.add") {
     return { kind: "element.remove", sceneId: command.sceneId, elementId: command.element.id };
+  }
+  if (command.kind === "element.remove") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    const index = scene === undefined ? -1 : scene.elements.findIndex((item) => item.id === command.elementId);
+    const element = index < 0 ? undefined : scene?.elements[index];
+    if (element === undefined) return null;
+    return { kind: "element.add", sceneId: command.sceneId, element, index };
   }
   if (command.kind === "element.flags") {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);

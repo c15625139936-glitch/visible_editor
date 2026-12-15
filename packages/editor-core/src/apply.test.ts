@@ -172,7 +172,7 @@ describe("未实现命令与撤销一致", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("VALIDATION");
-    expect(IMPLEMENTED_KINDS).toHaveLength(17);
+    expect(IMPLEMENTED_KINDS).toHaveLength(18);
   });
 
   it("element.patch 逆后再 apply，文档回到原状", () => {
@@ -881,7 +881,6 @@ describe("T16-l kind 巡检", () => {
 
     expect(missing).toEqual([
       "scene.duplicate",
-      "element.remove",
     ]);
     // 两半必须正好拼成全集：漏列 / 多列都会在这里红
     expect(missing.length + IMPLEMENTED_KINDS.length).toBe(COMMAND_KINDS.length);
@@ -1102,5 +1101,62 @@ describe("T26-b7 element.add 插入元素", () => {
     const doc = makeDoc();
     const command = { kind: "element.add", sceneId: "s1", element: extra(doc) } as const;
     expect(invertCommand(doc, command)).toEqual({ kind: "element.remove", sceneId: "s1", elementId: "t9" });
+  });
+});
+
+describe("T26-b8 element.remove 删除元素", () => {
+  it("删掉唯一元素（带三帧动画轨）→ 空场景仍合法，轨道级联清空", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, { kind: "element.remove", sceneId: "s1", elementId: "t1" });
+    expect(result.ok, "不级联删轨会被 superRefine 拒，这里必须 ok").toBe(true);
+    if (!result.ok) return;
+    expect(scene0(result.doc).elements).toHaveLength(0);
+    expect(scene0(result.doc).animations).toHaveLength(0);
+  });
+
+  it("删首位后剩余元素 zIndex 重排", () => {
+    const doc = makeDoc();
+    const added = applyCommand(doc, { kind: "element.add", sceneId: "s1", element: { ...element0(doc), id: "t9" } });
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    const removed = applyCommand(added.doc, { kind: "element.remove", sceneId: "s1", elementId: "t1" });
+    expect(removed.ok).toBe(true);
+    if (!removed.ok) return;
+    const elements = scene0(removed.doc).elements;
+    expect(elements).toHaveLength(1);
+    expect(elements[0]?.id).toBe("t9");
+    expect(elements[0]?.zIndex).toBe(0);
+  });
+
+  it("逆命令是 element.add，带元素快照与原下标", () => {
+    const doc = makeDoc();
+    expect(invertCommand(doc, { kind: "element.remove", sceneId: "s1", elementId: "t1" })).toEqual({
+      kind: "element.add",
+      sceneId: "s1",
+      element: element0(doc),
+      index: 0,
+    });
+  });
+
+  it("逆命令跑通：元素回到原位，动画轨按处置 A 不回", () => {
+    const doc = makeDoc();
+    const removed = applyCommand(doc, { kind: "element.remove", sceneId: "s1", elementId: "t1" });
+    expect(removed.ok).toBe(true);
+    if (!removed.ok) return;
+    const inverse = invertCommand(doc, { kind: "element.remove", sceneId: "s1", elementId: "t1" });
+    if (inverse === null || !("kind" in inverse)) return;
+    const undone = applyCommand(removed.doc, inverse);
+    expect(undone.ok).toBe(true);
+    if (!undone.ok) return;
+    expect(scene0(undone.doc).elements.map((item) => item.id)).toEqual(["t1"]);
+    expect(scene0(undone.doc).animations, "轨道丢失是处置 A 的已知限制").toHaveLength(0);
+  });
+
+  it("元素或场景不存在 → NOT_FOUND", () => {
+    const noElement = applyCommand(makeDoc(), { kind: "element.remove", sceneId: "s1", elementId: "nope" });
+    const noScene = applyCommand(makeDoc(), { kind: "element.remove", sceneId: "nope", elementId: "t1" });
+    expect(noElement.ok).toBe(false);
+    expect(noScene.ok).toBe(false);
+    if (!noElement.ok) expect(noElement.error.message).toContain("元素不存在");
   });
 });
