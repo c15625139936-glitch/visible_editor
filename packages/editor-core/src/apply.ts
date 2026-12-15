@@ -11,6 +11,8 @@
 import { Canvas, LIMITS, Scene } from "@repo/schema";
 import type { AnimatableProperty, Doc, Element } from "@repo/schema";
 import type {
+  AnimationAddCommand,
+  AnimationRemoveCommand,
   ApplyCommand,
   CanvasSetCommand,
   CommandKind,
@@ -41,6 +43,8 @@ import type {
 const FORBIDDEN_ROOTS = new Set(["props", "localAnim", "id", "type"]);
 
 export const IMPLEMENTED_KINDS = [
+  "animation.add",
+  "animation.remove",
   "canvas.set",
   "element.add",
   "element.flags",
@@ -306,6 +310,42 @@ function frameAt(track: AnimationTrack, atMs: number): number {
  * 新增关键帧。轨道不存在 → NOT_FOUND：命令表没有 animation.add，而 schema 要求
  * 轨道至少 2 帧，单靠 add 也造不出新轨。新帧 easing 固定 linear（与 schema 默认一致）。
  */
+/**
+ * 建轨（T26-c1）。schema 要求 `keyframes.min(2)`，这里先拦一次给出中文原因——
+ * 否则 `acceptScene` 只会吐出 zod 的第一条 issue，指针落在数组长度而非命令字段上。
+ */
+function applyAnimationAdd(doc: Doc, command: AnimationAddCommand): CommandResult {
+  if (command.keyframes.length < 2) {
+    return fail("VALIDATION", "动画轨至少 2 个关键帧（schema keyframes.min(2)）");
+  }
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  if (!scene.elements.some((item) => item.id === command.elementId)) {
+    return fail("NOT_FOUND", `元素不存在：${command.elementId}`);
+  }
+  if (trackOf(scene, command.elementId, command.property) !== null) {
+    return fail("VALIDATION", `动画轨已存在：${command.elementId}/${command.property}`);
+  }
+  const track: Scene["animations"][number] = {
+    targetId: command.elementId,
+    property: command.property,
+    keyframes: [...command.keyframes],
+  };
+  return acceptScene(doc, { ...scene, animations: [...scene.animations, track] });
+}
+
+/** 删整条轨。逆命令 `animation.add` 带的是整条轨，所以这条删得干净、也补得回来。 */
+function applyAnimationRemove(doc: Doc, command: AnimationRemoveCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const found = trackOf(scene, command.elementId, command.property);
+  if (found === null) {
+    return fail("NOT_FOUND", `动画轨不存在：${command.elementId}/${command.property}`);
+  }
+  const animations = scene.animations.filter((_, i) => i !== found.index);
+  return acceptScene(doc, { ...scene, animations });
+}
+
 function applyKeyframeAdd(doc: Doc, command: KeyframeAddCommand): CommandResult {
   if (typeof command.value !== "number") return fail("VALIDATION", "关键帧 value 必须是数字");
   const scene = doc.scenes.find((item) => item.id === command.sceneId);
@@ -315,7 +355,7 @@ function applyKeyframeAdd(doc: Doc, command: KeyframeAddCommand): CommandResult 
   }
   const found = trackOf(scene, command.elementId, command.property);
   if (found === null) {
-    return fail("NOT_FOUND", `动画轨不存在且命令表无 animation.add：${command.elementId}/${command.property}`);
+    return fail("NOT_FOUND", `动画轨不存在，请先 animation.add：${command.elementId}/${command.property}`);
   }
   if (frameAt(found.track, command.atMs) >= 0) {
     return fail("VALIDATION", `该时间已有关键帧：${command.atMs}ms`);
@@ -577,6 +617,10 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applySceneRemove(doc, command);
     case "scene.split":
       return applySceneSplit(doc, command);
+    case "animation.add":
+      return applyAnimationAdd(doc, command);
+    case "animation.remove":
+      return applyAnimationRemove(doc, command);
     case "keyframe.add":
       return applyKeyframeAdd(doc, command);
     case "keyframe.move":
@@ -626,8 +670,42 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
     const index = scene === undefined ? -1 : scene.elements.findIndex((item) => item.id === command.elementId);
     const element = index < 0 ? undefined : scene?.elements[index];
-    if (element === undefined) return null;
-    return { kind: "element.add", sceneId: command.sceneId, element, index };
+    if (element === undefined || scene === undefined) return null;
+    // 处置 B（T26-c1）：animation.add 落地后，逆命令升级成数组——
+    // 先放回元素，再把被级联删掉的轨道一条条建回来
+    const removedTracks = scene.animations.filter((track) => track.targetId === command.elementId);
+    const restore: DocCommand[] = [{ kind: "element.add", sceneId: command.sceneId, element, index }];
+    for (const track of removedTracks) {
+      restore.push({
+        kind: "animation.add",
+        sceneId: command.sceneId,
+        elementId: command.elementId,
+        property: track.property,
+        keyframes: track.keyframes,
+      });
+    }
+    return restore;
+  }
+
+  if (command.kind === "animation.add") {
+    return {
+      kind: "animation.remove",
+      sceneId: command.sceneId,
+      elementId: command.elementId,
+      property: command.property,
+    };
+  }
+  if (command.kind === "animation.remove") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    const found = scene === undefined ? null : trackOf(scene, command.elementId, command.property);
+    if (found === null) return null;
+    return {
+      kind: "animation.add",
+      sceneId: command.sceneId,
+      elementId: command.elementId,
+      property: command.property,
+      keyframes: found.track.keyframes,
+    };
   }
   if (command.kind === "element.flags") {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);

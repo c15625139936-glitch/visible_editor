@@ -1,7 +1,7 @@
 /**
  * editor-core 命令表（T03 / CHG-031）：**只冻结形状，不写执行**。
  *
- * 19 条文档命令（作品 1 / 场景 7 / 元素 6 / 关键帧 5）的类型、`COMMAND_KINDS`
+ * 21 条文档命令（作品 1 / 场景 7 / 元素 6 / 动画轨 2 / 关键帧 5）的类型、`COMMAND_KINDS`
  * 表、`CommandResult` 与 `ApplyCommand` / `InvertCommand` 类型别名。
  * `applyCommand` / `invertCommand` 的实现归 T26（时间轴）与 T27（关键帧）。
  *
@@ -17,6 +17,9 @@
  */
 import type { AnimatableProperty, Doc, Element, Scene } from "@repo/schema";
 
+/** schema 的关键帧类型。不直接写 `Keyframe`——lib.dom 有同名全局接口（T26-c1 首跑撞上） */
+type SchemaKeyframe = Scene["animations"][number]["keyframes"][number];
+
 /** 元素包围盒，四值全 0–1 相对（CHG-013 / D6）。 */
 export type Transform = {
   readonly x: number;
@@ -25,7 +28,7 @@ export type Transform = {
   readonly h: number;
 };
 
-/** 19 个命令 kind，一律 `<域>.<动作>`（§4，逐字）。 */
+/** 21 个命令 kind，一律 `<域>.<动作>`（§4，逐字）。 */
 export type CommandKind =
   | "canvas.set"
   | "scene.add" | "scene.remove" | "scene.move" | "scene.split"
@@ -33,7 +36,8 @@ export type CommandKind =
   | "element.add" | "element.remove" | "element.reorder"
   | "element.transform" | "element.patch" | "element.flags"
   | "keyframe.add" | "keyframe.remove" | "keyframe.move" | "keyframe.setValue"
-  | "keyframe.setEasing";
+  | "keyframe.setEasing"
+  | "animation.add" | "animation.remove";
 
 /** 运行时的 kind 清单；`satisfies` 保证每一项都是合法 `CommandKind`。 */
 export const COMMAND_KINDS = [
@@ -44,6 +48,7 @@ export const COMMAND_KINDS = [
   "element.transform", "element.patch", "element.flags",
   "keyframe.add", "keyframe.remove", "keyframe.move", "keyframe.setValue",
   "keyframe.setEasing",
+  "animation.add", "animation.remove",
 ] as const satisfies readonly CommandKind[];
 
 // 编译期双向锁死 `COMMAND_KINDS` 与 `CommandKind` 完全一致：
@@ -187,7 +192,32 @@ export type ElementFlagsCommand = {
 };
 
 /* ------------------------------------------------------------------ *
- * 关键帧（4）
+ * 动画轨（2）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 新增一条动画轨（T26-c1）。`keyframes` 整条带入，条数交给 schema（≥2）。
+ * 逆：`animation.remove`。它是 `keyframe.*` 五条命令的前置——轨不存在时
+ * `keyframe.add` 只能失败，这一点在 T27 就记着等本刀（旧文案「命令表无 animation.add」）。
+ */
+export type AnimationAddCommand = {
+  readonly kind: "animation.add";
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly property: AnimatableProperty;
+  readonly keyframes: readonly SchemaKeyframe[];
+};
+
+/** 删除整条动画轨。逆：`animation.add{ keyframes: 原轨 }`。 */
+export type AnimationRemoveCommand = {
+  readonly kind: "animation.remove";
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly property: AnimatableProperty;
+};
+
+/* ------------------------------------------------------------------ *
+ * 关键帧（5）
  * ------------------------------------------------------------------ */
 
 /** 新增关键帧。`property` 用 schema 的 `AnimatableProperty`（7 成员），不手写字符串。逆：`keyframe.remove`。 */
@@ -232,8 +262,10 @@ export type KeyframeSetValueCommand = {
   readonly value: unknown;
 };
 
-/** 18 条命令的判别联合（按 kind 收窄）。 */
+/** 21 条命令的判别联合（按 kind 收窄）。 */
 export type DocCommand =
+  | AnimationAddCommand
+  | AnimationRemoveCommand
   | CanvasSetCommand
   | SceneAddCommand
   | SceneRemoveCommand
