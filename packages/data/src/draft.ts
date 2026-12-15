@@ -7,7 +7,7 @@
  * 草稿键带 `projectId`：`autosave:{projectId}`。不带的话切项目会把 A 的草稿恢复进 B。
  * 值是 `{ doc, baseVersion, savedAtMs }` 的 JSON 字符串。
  */
-import type { Doc } from "@repo/schema";
+import { coerceDoc, type Doc } from "@repo/schema";
 import type { ProjectId } from "./api";
 
 /** 注入式键值存储的最小面；浏览器原生存储实现天然满足。 */
@@ -29,8 +29,9 @@ export function draftKey(projectId: ProjectId): string {
   return `autosave:${projectId}`;
 }
 
-// 草稿是我们自己写进去的缓存，这里只做"信封结构"的窄化（数字 / 对象），
-// doc 的领域校验交给 api.saveDoc 内部的 safeParseDoc——不在缓存层重复造校验。
+// 草稿是我们自己写进去的缓存，信封只做结构窄化（数字 / 对象）；
+// doc 的领域形态交给 `coerceDoc`（X14-b）——草稿可能是旧版本应用写下的，
+// 直接进 store 就是白屏，修得动就修、修不动就丢弃。
 function isDraftShape(value: unknown): value is Draft {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
@@ -52,7 +53,13 @@ export function readDraft(storage: StorageLike, projectId: ProjectId): Draft | n
   } catch {
     return null;
   }
-  return isDraftShape(parsed) ? parsed : null;
+  if (!isDraftShape(parsed)) return null;
+  try {
+    return { ...parsed, doc: coerceDoc(parsed.doc).doc };
+  } catch {
+    // 修不动的草稿丢弃：缓存不可信即丢弃，不阻塞打开（下一次 autosave 会覆写）
+    return null;
+  }
 }
 
 /** 写草稿（同步，能活过刷新与关页——D4/D9 的落盘就靠它）。 */

@@ -5,3 +5,4 @@ export * from "./scene";
 export * from "./doc";
 export * from "./parse";
 export * from "./migrate";
+export * from "./coerce";

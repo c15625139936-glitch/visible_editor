@@ -8,7 +8,7 @@
  */
 import type { Asset, AssetId, DocRecord, Project, ProjectId, ProjectSummary } from "./api";
 import type { AssetSummary } from "./api";
-import type { Doc } from "@repo/schema";
+import { coerceDoc, type Doc } from "@repo/schema";
 
 /** 一行数据库记录（列名 snake，值未知——映射负责收窄）。 */
 export type Row = Record<string, unknown>;
@@ -37,7 +37,11 @@ export function toProjectSummary(row: Row): ProjectSummary {
 export function toDocRecord(row: Row): DocRecord {
   return {
     projectId: row.project_id as ProjectId,
-    doc: row.payload as Doc,
+    // 读侧修补（X14-b）：写侧已有 saveDoc 的 safeParseDoc 拦坏文档，但库里/历史里的
+    // payload 是外部输入，`as Doc` 只是断言。不走 coerceDoc 的话，坏数据直接进渲染，
+    // 炸点是 undefined 报错而不是可读降级。修不动时 throw，由 getDoc 的 try/catch
+    // 映射成 DATA_ERROR（编辑器落 get-doc-failed 降级 fixture，不白屏）。
+    doc: coerceDoc(row.payload).doc,
     version: row.version as number,
     updatedAtMs: row.updated_at_ms as number,
   };

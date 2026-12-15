@@ -8,7 +8,17 @@ import {
   type StorageLike,
 } from "./draft";
 
-const doc = { version: 1, id: "d", title: "t" } as unknown as Doc;
+function validDoc(id: string): Doc {
+  return {
+    version: 1,
+    id,
+    title: "草稿",
+    canvas: { width: 1280, height: 720, background: "#FFFFFF", fps: 30 },
+    scenes: [{ id: "scene-1", name: "场景", duration: 3000, background: "#FFFFFF", elements: [], audio: [], animations: [] }],
+  };
+}
+
+const doc = validDoc("doc_draft");
 
 function makeStorage(): StorageLike & { readonly map: Map<string, string> } {
   const map = new Map<string, string>();
@@ -61,6 +71,24 @@ describe("draft 存储键与读写（D7/D9）", () => {
     const storage = makeStorage();
     writeDraft(storage, "p1", { doc, baseVersion: 1, savedAtMs: 1 });
     clearDraft(storage, "p1");
+    expect(readDraft(storage, "p1")).toBeNull();
+  });
+});
+
+describe("draft 读侧修补（X14-b）", () => {
+  it("草稿里的 null 字段被补成默认值（旧版本写下的草稿也能打开）", () => {
+    const storage = makeStorage();
+    const legacy = { ...validDoc("doc_legacy"), canvas: { width: 1280, height: 720, background: null, fps: null } };
+    storage.setItem(draftKey("p1"), JSON.stringify({ doc: legacy, baseVersion: 2, savedAtMs: 1 }));
+    const back = readDraft(storage, "p1");
+    expect(back?.doc.canvas.fps).toBe(30);
+    expect(back?.doc.canvas.background).toBe("#FFFFFF");
+    expect(back?.baseVersion).toBe(2);
+  });
+
+  it("修不动的草稿直接丢弃（返回 null，不抛）", () => {
+    const storage = makeStorage();
+    storage.setItem(draftKey("p1"), JSON.stringify({ doc: { version: 1, id: "d", title: "t" }, baseVersion: 1, savedAtMs: 1 }));
     expect(readDraft(storage, "p1")).toBeNull();
   });
 });
