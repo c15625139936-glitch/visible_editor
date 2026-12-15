@@ -17,6 +17,7 @@ import type {
   DocCommand,
   ElementPatchCommand,
   ElementReorderCommand,
+  ElementTransformCommand,
   InvertCommand,
   KeyframeAddCommand,
   KeyframeMoveCommand,
@@ -36,6 +37,7 @@ const FORBIDDEN_ROOTS = new Set(["props", "localAnim", "id", "type"]);
 export const IMPLEMENTED_KINDS = [
   "element.patch",
   "element.reorder",
+  "element.transform",
   "keyframe.add",
   "keyframe.move",
   "keyframe.remove",
@@ -138,6 +140,27 @@ function applyElementReorder(doc: Doc, command: ElementReorderCommand): CommandR
     element.zIndex === index ? element : { ...element, zIndex: index },
   );
   return acceptScene(doc, { ...scene, elements: renumbered });
+}
+
+/** 整块替换四值：命令表里早有这个 kind，实现层一直缺（T16-i 补齐） */
+function applyElementTransform(doc: Doc, command: ElementTransformCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const index = scene.elements.findIndex((item) => item.id === command.elementId);
+  const element = index < 0 ? undefined : scene.elements[index];
+  if (element === undefined) return fail("NOT_FOUND", `元素不存在：${command.elementId}`);
+
+  const { x, y, w, h } = command.transform;
+  for (const value of [x, y, w, h]) {
+    if (!Number.isFinite(value)) return fail("VALIDATION", "transform 四值必须是有限数");
+    if (value < 0 || value > 1) return fail("VALIDATION", "transform 四值必须在 0–1 之间");
+  }
+  if (w <= 0 || h <= 0) return fail("VALIDATION", "transform 宽高必须大于 0");
+
+  const next: Element = { ...element, transform: { ...element.transform, x, y, width: w, height: h } };
+  const elements = scene.elements.slice();
+  elements[index] = next;
+  return acceptScene(doc, { ...scene, elements });
 }
 
 function applyElementPatch(doc: Doc, command: ElementPatchCommand): CommandResult {
@@ -393,6 +416,8 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applyElementPatch(doc, command);
     case "element.reorder":
       return applyElementReorder(doc, command);
+    case "element.transform":
+      return applyElementTransform(doc, command);
     case "scene.move":
       return applySceneMove(doc, command);
     case "scene.trim":
@@ -427,6 +452,18 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
     const element = scene?.elements.find((item) => item.id === command.elementId);
     if (element === undefined) return null;
     return { ...command, value: getAtPath(element, command.path) };
+  }
+  if (command.kind === "element.transform") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    const element = scene?.elements.find((item) => item.id === command.elementId);
+    if (element === undefined) return null;
+    const { x, y, width, height } = element.transform;
+    return {
+      kind: "element.transform",
+      sceneId: command.sceneId,
+      elementId: command.elementId,
+      transform: { x, y, w: width, h: height },
+    };
   }
   if (command.kind === "element.reorder") {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
