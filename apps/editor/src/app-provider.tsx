@@ -20,12 +20,13 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from "react";
 import type { Canvas, Doc, Element, Scene } from "@repo/schema";
 import type { KeyframeSelection } from "@repo/editor-ui";
-import { setFieldValue } from "@repo/element-spec";
+import { getFieldValue, setFieldValue } from "@repo/element-spec";
 import { applyCommand, createStore } from "@repo/editor-core";
 import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
 import { createAutosave, readDraft } from "@repo/data";
 import type { Autosave, AutosaveStatus, StorageLike } from "@repo/data";
 import { defaultStorage } from "./save-session.ts";
+import { sameValue } from "./value-guards.ts";
 import type { SaveTarget } from "./save-session.ts";
 
 /** 一次字段改动：[点分路径, 新值]；路径口径与 Inspector 的 `field.key` 完全一致 */
@@ -324,8 +325,13 @@ export function EditorProvider({
       const index = target.elements.findIndex((element) => element.id === elementId);
       if (index < 0) return;
 
-      let next: Element | undefined = target.elements[index];
-      if (next === undefined) return;
+      const base = target.elements[index];
+      if (base === undefined) return;
+      // 值没有真的变就别落库（T26-c3）：拖回原位、缩放手柄点一下没动、旋转回原角度
+      // 都会产出一条「值不变」的改动；commit 只认对象引用，白压一格历史会让 Cmd+Z 像失灵
+      const unchanged = changes.every(([path, value]) => sameValue(getFieldValue(base, path), value));
+      if (unchanged) return;
+      let next: Element = base;
       for (const [path, value] of changes) {
         // setFieldValue 校验 path 是否在该元素 spec.fields 内，非法即抛错；
         // 它返回新对象并做结构共享，历史快照的前后引用因此稳定

@@ -37,6 +37,7 @@ import {
 import type { DocCommand } from "@repo/editor-core";
 import { useEditor } from "./app-provider.tsx";
 import { idsWithinMarquee, marqueeRect, type MarqueeRect } from "./marquee.ts";
+import { sameTransform } from "./value-guards.ts";
 
 /** 编辑画布取的场景内毫秒：fixture 元素铺满整段场景，0 即可见全部 */
 const EDIT_LOCAL_T = 0;
@@ -199,6 +200,9 @@ export function CanvasArea(): ReactNode {
   };
 
   const handleResizeEnd = (id: string, rect: { x: number; y: number; width: number; height: number }): void => {
+    // 缩放手柄拖回原点松手：几何没变就不发命令（T26-c3，与「拖回原位」同一条判据）
+    const current = scene.elements.find((element) => element.id === id)?.transform;
+    if (current !== undefined && sameTransform(current, rect)) return;
     // 一条 element.transform 换四值（T16-j）：意图是「整块几何」，不是四次字段修改
     const command: DocCommand = {
       kind: "element.transform",

@@ -390,3 +390,29 @@ describe("T16-k command-error 可观测性", () => {
     expect(document.querySelector('[data-role="command-error"]')).toBeNull();
   });
 });
+
+describe("T26-c3 值未变的写入不落库", () => {
+  it("把现值原样写回：文档引用不变、撤销栈不进", () => {
+    mount("t1");
+    const before = latest.doc;
+    const start = findElement(before, "t1").transform;
+    act(() => {
+      latest.patchFields("t1", [
+        ["transform.x", start.x],
+        ["transform.y", start.y],
+      ]);
+    });
+    expect(latest.doc).toBe(before);
+    expect(latest.canUndo).toBe(false);
+  });
+
+  it("反例：亚像素位移 1e-3 必须照常落库", () => {
+    mount("t1");
+    const before = latest.doc;
+    act(() => {
+      latest.patchFields("t1", [["transform.x", findElement(before, "t1").transform.x + 1e-3]]);
+    });
+    expect(latest.doc).not.toBe(before);
+    expect(latest.canUndo).toBe(true);
+  });
+});
