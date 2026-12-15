@@ -35,3 +35,9 @@ export function rotationFromDrag(
 ): number {
   return normalizeDeg(startRotation + (currentAngle - startAngle));
 }
+
+/** 正交吸附：离 0/90/180/270 在 tol 度以内就钉住，否则原样返回 */
+export function snapOrthogonal(deg: number, tol: number): number {
+  const nearest = Math.round(deg / 90) * 90;
+  return Math.abs(deg - nearest) <= tol ? normalizeDeg(nearest) : deg;
+}

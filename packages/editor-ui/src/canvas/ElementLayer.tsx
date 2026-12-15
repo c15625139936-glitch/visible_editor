@@ -27,7 +27,7 @@ import { SceneRenderer, toPixelRect, type PixelRect, type RenderSnapshot } from 
 import { SelectionBox, type ResizeDragPayload, type RotateDragPayload } from "./SelectionBox";
 import { resizeRotatedRect, resizeRect, snapResizeEdges, type HandleAnchor, type ResizeRect } from "./resize";
 import { SNAP_THRESHOLD_REL } from "./snap";
-import { snapAngle } from "./rotate";
+import { snapAngle, snapOrthogonal } from "./rotate";
 import type { CanvasMetrics, RelativeDelta } from "./hit-test";
 import {
   pointerDownOnElement,
@@ -39,6 +39,9 @@ import {
 
 /** 旋转手柄的步进：按住 Shift 才吸附 */
 const ROTATE_SNAP_STEP = 15;
+
+/** 正交吸附的正负容差（度）：不按 Shift 时先试钉 0/90/180/270 */
+const ROTATE_ORTHO_TOLERANCE_DEG = 3;
 
 export interface ElementLayerProps {
   scene: Scene;
@@ -108,8 +111,11 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
     if (selectedId === null || selectedId === undefined) return;
     const element = scene.elements.find((item) => item.id === selectedId);
     if (element === undefined || element.locked) return;
-    // Shift = 按步进吸附；不按就是自由角度
-    const deg = snapAngle(payload.rotation, ROTATE_SNAP_STEP, payload.shiftKey === true);
+    // Shift = 15° 步进；否则先试正交吸附（±3° 钉住），都不中就自由角度
+    const deg =
+      payload.shiftKey === true
+        ? snapAngle(payload.rotation, ROTATE_SNAP_STEP, true)
+        : snapOrthogonal(payload.rotation, ROTATE_ORTHO_TOLERANCE_DEG);
     if (payload.phase === "end") {
       setPreviewRotation(null);
       onRotateEnd?.(selectedId, deg);
