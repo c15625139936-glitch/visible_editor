@@ -65,10 +65,25 @@ const NOTICE_STYLE: CSSProperties = {
 export function CommandErrorNotice(): ReactNode {
   const { commandError, dismissCommandError } = useEditor();
   if (commandError === null) return null;
+  const position =
+    commandError.commandCount !== null && commandError.commandCount > 1
+      ? `第 ${(commandError.commandIndex ?? 0) + 1}/${commandError.commandCount} 条`
+      : null;
+  const where = [position, commandError.commandKind, commandError.elementId]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
   return (
-    <div data-role="command-error" data-error-kind={commandError.kind} style={NOTICE_STYLE}>
+    <div
+      data-role="command-error"
+      data-error-kind={commandError.kind}
+      data-error-command={commandError.commandKind ?? undefined}
+      data-error-element-id={commandError.elementId ?? undefined}
+      data-error-index={commandError.commandIndex ?? undefined}
+      data-error-count={commandError.commandCount ?? undefined}
+      style={NOTICE_STYLE}
+    >
       <span data-role="command-error-message" style={{ flex: "1 1 auto", minWidth: 0 }}>
-        {`${commandError.label} 未生效：${commandError.message}`}
+        {`${commandError.label} 未生效${where === "" ? "" : "（" + where + "）"}：${commandError.message}`}
       </span>
       <button
         type="button"

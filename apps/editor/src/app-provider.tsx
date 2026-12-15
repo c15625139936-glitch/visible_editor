@@ -101,6 +101,12 @@ export interface CommandErrorInfo {
   readonly label: string;
   readonly message: string;
   readonly kind: "VALIDATION" | "NOT_FOUND";
+  /** 失败命令的 kind；映射层上报（reportCommandError）时三项定位信息一律为 null */
+  readonly commandKind: string | null;
+  readonly elementId: string | null;
+  /** 失败命令在本批里的下标（0 基）与总条数，单条命令时为 0 / 1 */
+  readonly commandIndex: number | null;
+  readonly commandCount: number | null;
 }
 
 const EditorContext = createContext<EditorContextValue | null>(null);
@@ -362,10 +368,20 @@ export function EditorProvider({
     (commands: readonly DocCommand[], label: string): boolean => {
       let next = store.getDoc();
       const from = next;
-      for (const command of commands) {
+      for (let index = 0; index < commands.length; index += 1) {
+        const command = commands[index]!;
         const result = applyCommand(next, command);
         if (!result.ok) {
-          setCommandError({ label, message: result.error.message, kind: result.error.kind });
+          // 失败要能回答三个问题：哪批、第几条、哪个元素——否则只能靠在 UI 上看"没变化"猜
+          setCommandError({
+            label,
+            message: result.error.message,
+            kind: result.error.kind,
+            commandKind: command.kind,
+            elementId: "elementId" in command ? command.elementId : null,
+            commandIndex: index,
+            commandCount: commands.length,
+          });
           return false;
         }
         next = result.doc;
@@ -399,7 +415,15 @@ export function EditorProvider({
   }, []);
 
   const reportCommandError = useCallback((label: string, message: string): void => {
-    setCommandError({ label, message, kind: "VALIDATION" });
+    setCommandError({
+      label,
+      message,
+      kind: "VALIDATION",
+      commandKind: null,
+      elementId: null,
+      commandIndex: null,
+      commandCount: null,
+    });
   }, []);
 
   const selectKeyframe = useCallback((target: KeyframeSelection | null): void => {

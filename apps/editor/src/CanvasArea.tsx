@@ -10,7 +10,11 @@
  *
  * 拖动落地（裁定三）：`onTransformChange` 是逐帧增量回调，这里只往 ref 累加、
  * **不逐帧写 doc**；在包裹层的 `onPointerUp` 作为"拖完"信号，此时把累加的位移
- * 换算成新的 transform.x / transform.y，经 `patchFields` 一次写入（唯一 setDoc 站点）。
+ * 换算成新的 transform.x / transform.y，经 `patchFields` 一次写入。
+ *
+ * 写入路径（T16-j 后已分化，别再照「唯一 setDoc 站点」找）：
+ * 拖动中/松手位移/旋转 → `patchFields`（单字段）；
+ * 缩放松手 → 整块四值交一条 `element.transform`（`rotation` 不在其四值内）。
  *
  * 多选（T15-b）：`Shift` 点选走 `selectToggle`（在**捕获阶段**拦下，ElementLayer
  * 的起拖不会发生）；空白处拖拽画框选矩形，松手按交叠判定 `selectMany`。
