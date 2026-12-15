@@ -1,8 +1,8 @@
 /**
  * 命令执行层（T26-a）：先校验再改，失败返回 ok:false，绝不抛（D8）。
  *
- * 本刀只落地时间轴真正需要的两条：element.patch（含 timing.start/duration）
- * 与 keyframe.move。其余 7 条返回 VALIDATION「未实现」，由 T26-b / T27 补齐。
+ * 截至 T26-c1，`COMMAND_KINDS` 与 `IMPLEMENTED_KINDS` 都是 21 条、`default` 收成 `never`；
+ * `VALIDATION` 只剩「值域/约束不合法」一类，不再有「未实现」这一类。
  *
  * 值域与跨字段约束一律交给 schema 兜底（Scene.safeParse）：元素时间区间不得
  * 超出场景时长、关键帧必须严格递增，这两条已在 schema 的 superRefine 里，
@@ -38,6 +38,7 @@ import type {
   SceneTrimCommand,
   KeyframeSetEasingCommand,
 } from "./commands";
+import { duplicateElementIds } from "./ids";
 
 /** 根段禁写：props 只由 T27 写；localAnim / id / type 不可经补丁改 */
 const FORBIDDEN_ROOTS = new Set(["props", "localAnim", "id", "type"]);
@@ -475,8 +476,8 @@ function applySceneTrim(doc: Doc, command: SceneTrimCommand): CommandResult {
 /**
  * 复制场景（T26-b9）。元素必须换新 id：副本的动画轨 targetId 若仍指向旧元素，
  * Scene 的 superRefine 会报「动画轨指向不存在的元素」。
- * id 规则是确定性拼接 `${基座}-${i}`（基座取 newSceneId 前 56 字符，
- * 保证 56 + 1 + 3 位下标 ≤ Id 上限 64）；元素 id 只需场景内唯一，后缀天然不重复。
+ * id 规则统一走 `duplicateElementIds`（`./ids.ts`）：基座取 newSceneId 前 56 字符、
+ * 下标三位、总长 ≤ 64；元素 id 只需场景内唯一，后缀天然不重复。
  * 副本紧跟原场景之后；名字不自动加后缀（改名走 scene.rename）。
  */
 function applySceneDuplicate(doc: Doc, command: SceneDuplicateCommand): CommandResult {
@@ -486,13 +487,8 @@ function applySceneDuplicate(doc: Doc, command: SceneDuplicateCommand): CommandR
   if (doc.scenes.some((item) => item.id === command.newSceneId)) {
     return fail("VALIDATION", `场景 id 已存在：${command.newSceneId}`);
   }
-  const base = command.newSceneId.slice(0, 56);
-  const ids = new Map<string, string>();
-  const elements = scene.elements.map((item, i) => {
-    const id = `${base}-${i}`;
-    ids.set(item.id, id);
-    return { ...item, id };
-  });
+  const ids = duplicateElementIds(command.newSceneId, scene.elements);
+  const elements = scene.elements.map((item) => ({ ...item, id: ids.get(item.id) ?? item.id }));
   const animations = scene.animations.map((track) => ({
     ...track,
     targetId: ids.get(track.targetId) ?? track.targetId,
