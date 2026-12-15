@@ -871,10 +871,10 @@ describe("T16-l kind 巡检", () => {
     const implemented = IMPLEMENTED_KINDS as readonly string[];
     const missing = COMMAND_KINDS.filter((kind) => !implemented.includes(kind));
 
-    // 19 条全部落地后 default 分支不可达，样本池耗尽——这条用例的终局
+    // 21 条全部落地后 default 分支不可达，样本池耗尽——这条用例的终局
     expect(missing).toEqual([]);
-    expect(IMPLEMENTED_KINDS).toHaveLength(19);
-    expect(COMMAND_KINDS).toHaveLength(19);
+    expect(IMPLEMENTED_KINDS).toHaveLength(21);
+    expect(COMMAND_KINDS).toHaveLength(21);
     expect(missing.length + IMPLEMENTED_KINDS.length).toBe(COMMAND_KINDS.length);
   });
 });
@@ -1120,28 +1120,37 @@ describe("T26-b8 element.remove 删除元素", () => {
     expect(elements[0]?.zIndex).toBe(0);
   });
 
-  it("逆命令是 element.add，带元素快照与原下标", () => {
+  it("逆命令是数组：element.add 打头，随后每条被删的轨一条 animation.add", () => {
     const doc = makeDoc();
-    expect(invertCommand(doc, { kind: "element.remove", sceneId: "s1", elementId: "t1" })).toEqual({
-      kind: "element.add",
-      sceneId: "s1",
-      element: element0(doc),
-      index: 0,
-    });
+    expect(invertCommand(doc, { kind: "element.remove", sceneId: "s1", elementId: "t1" })).toEqual([
+      { kind: "element.add", sceneId: "s1", element: element0(doc), index: 0 },
+      {
+        kind: "animation.add",
+        sceneId: "s1",
+        elementId: "t1",
+        property: "x",
+        keyframes: scene0(doc).animations[0]?.keyframes,
+      },
+    ]);
   });
 
-  it("逆命令跑通：元素回到原位，动画轨按处置 A 不回", () => {
+  it("逆命令跑通：元素与动画轨都回来了（处置 B，T26-c1）", () => {
     const doc = makeDoc();
     const removed = applyCommand(doc, { kind: "element.remove", sceneId: "s1", elementId: "t1" });
     expect(removed.ok).toBe(true);
     if (!removed.ok) return;
     const inverse = invertCommand(doc, { kind: "element.remove", sceneId: "s1", elementId: "t1" });
-    if (inverse === null || !("kind" in inverse)) return;
-    const undone = applyCommand(removed.doc, inverse);
-    expect(undone.ok).toBe(true);
-    if (!undone.ok) return;
-    expect(scene0(undone.doc).elements.map((item) => item.id)).toEqual(["t1"]);
-    expect(scene0(undone.doc).animations, "轨道丢失是处置 A 的已知限制").toHaveLength(0);
+    if (inverse === null || "kind" in inverse) return;
+    let docAfter = removed.doc;
+    for (const step of inverse) {
+      const applied = applyCommand(docAfter, step);
+      expect(applied.ok, step.kind).toBe(true);
+      if (!applied.ok) return;
+      docAfter = applied.doc;
+    }
+    expect(scene0(docAfter).elements.map((item) => item.id)).toEqual(["t1"]);
+    expect(scene0(docAfter).animations).toHaveLength(1);
+    expect(scene0(docAfter).animations[0]?.keyframes).toEqual(scene0(doc).animations[0]?.keyframes);
   });
 
   it("元素或场景不存在 → NOT_FOUND", () => {
@@ -1225,5 +1234,123 @@ describe("T26-b9 scene.duplicate 复制场景", () => {
     if (!undone.ok) return;
     expect(undone.doc.scenes).toHaveLength(1);
     expect(undone.doc.scenes[0]).toBe(doc.scenes[0]);
+  });
+});
+
+describe("T26-c1 animation.add / animation.remove 动画轨增删", () => {
+  it("建轨：追加到 animations 末尾，元素与其它轨不动", () => {
+    const doc = makeDoc();
+    const result = applyCommand(doc, {
+      kind: "animation.add",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "y",
+      keyframes: [{ t: 0, value: 0, easing: "linear" }, { t: 1000, value: 0.4, easing: "linear" }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(scene0(result.doc).animations).toHaveLength(2);
+    expect(scene0(result.doc).animations[1]?.property).toBe("y");
+    expect(scene0(result.doc).animations[1]?.targetId).toBe("t1");
+    expect(scene0(result.doc).animations[0]).toBe(scene0(doc).animations[0]);
+  });
+
+  it("轨已存在 → VALIDATION（同属性同元素只许一条）", () => {
+    const result = applyCommand(makeDoc(), {
+      kind: "animation.add",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "x",
+      keyframes: [{ t: 0, value: 0, easing: "linear" }, { t: 500, value: 1, easing: "linear" }],
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain("动画轨已存在");
+  });
+
+  it("关键帧少于 2 条 → VALIDATION（schema 的 keyframes.min(2) 前置拦住）", () => {
+    const result = applyCommand(makeDoc(), {
+      kind: "animation.add",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "y",
+      keyframes: [{ t: 0, value: 0, easing: "linear" }],
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain("至少 2 个关键帧");
+  });
+
+  it("元素或场景不存在 → NOT_FOUND", () => {
+    const noElement = applyCommand(makeDoc(), {
+      kind: "animation.add",
+      sceneId: "s1",
+      elementId: "nope",
+      property: "y",
+      keyframes: [{ t: 0, value: 0, easing: "linear" }, { t: 1000, value: 1, easing: "linear" }],
+    });
+    const noScene = applyCommand(makeDoc(), {
+      kind: "animation.add",
+      sceneId: "nope",
+      elementId: "t1",
+      property: "y",
+      keyframes: [{ t: 0, value: 0, easing: "linear" }, { t: 1000, value: 1, easing: "linear" }],
+    });
+    expect(noElement.ok).toBe(false);
+    expect(noScene.ok).toBe(false);
+    if (!noElement.ok) expect(noElement.error.message).toContain("元素不存在");
+  });
+
+  it("删轨：轨消失、其余轨引用不变；不存在 → NOT_FOUND", () => {
+    const doc = makeDoc();
+    const added = applyCommand(doc, {
+      kind: "animation.add",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "y",
+      keyframes: [{ t: 0, value: 0, easing: "linear" }, { t: 1000, value: 0.4, easing: "linear" }],
+    });
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    const removed = applyCommand(added.doc, { kind: "animation.remove", sceneId: "s1", elementId: "t1", property: "y" });
+    expect(removed.ok).toBe(true);
+    if (!removed.ok) return;
+    expect(scene0(removed.doc).animations).toHaveLength(1);
+    expect(scene0(removed.doc).animations[0]).toBe(scene0(doc).animations[0]);
+
+    const missing = applyCommand(doc, { kind: "animation.remove", sceneId: "s1", elementId: "t1", property: "y" });
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.error.message).toContain("动画轨不存在");
+  });
+
+  it("逆命令成对闭环：add → remove 回到原样；remove → add 恢复原轨", () => {
+    const doc = makeDoc();
+    const addCmd = {
+      kind: "animation.add",
+      sceneId: "s1",
+      elementId: "t1",
+      property: "y",
+      keyframes: [{ t: 0, value: 0, easing: "linear" }, { t: 1000, value: 0.4, easing: "linear" }],
+    } as const;
+    const added = applyCommand(doc, addCmd);
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    const inverse = invertCommand(doc, addCmd);
+    expect(inverse).toEqual({ kind: "animation.remove", sceneId: "s1", elementId: "t1", property: "y" });
+    if (inverse === null || !("kind" in inverse)) return;
+    const undone = applyCommand(added.doc, inverse);
+    expect(undone.ok).toBe(true);
+    if (!undone.ok) return;
+    expect(scene0(undone.doc).animations).toHaveLength(1);
+
+    const removeCmd = { kind: "animation.remove", sceneId: "s1", elementId: "t1", property: "x" } as const;
+    const removed = applyCommand(doc, removeCmd);
+    expect(removed.ok).toBe(true);
+    if (!removed.ok) return;
+    const back = invertCommand(doc, removeCmd);
+    if (back === null || !("kind" in back)) return;
+    const restored = applyCommand(removed.doc, back);
+    expect(restored.ok).toBe(true);
+    if (!restored.ok) return;
+    expect(scene0(restored.doc).animations).toHaveLength(1);
+    expect(scene0(restored.doc).animations[0]?.keyframes).toEqual(scene0(doc).animations[0]?.keyframes);
   });
 });
