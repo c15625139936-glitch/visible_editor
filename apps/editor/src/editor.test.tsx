@@ -360,8 +360,15 @@ describe("T16-k command-error 可观测性", () => {
     mountNotice();
     act(() => {
       latest.applyDocCommands(
-        [{ kind: "canvas.set", width: 800, height: 600 }],
-        "canvas",
+        [
+          {
+            kind: "element.transform",
+            sceneId: "scene-1",
+            elementId: "nope",
+            transform: { x: 0.1, y: 0.1, w: 0.1, h: 0.1 },
+          },
+        ],
+        "resize",
       );
     });
     expect(latest.commandError).not.toBeNull();
