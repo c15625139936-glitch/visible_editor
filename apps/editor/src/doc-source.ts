@@ -9,7 +9,8 @@ import type { Doc } from "@repo/schema";
 import { decodeDocFromUrlParam } from "./share-link.ts";
 import { INITIAL_DOC } from "./fixture.ts";
 
-export type DocSource = "url" | "data" | "fixture";
+/** 第 4 值 `template`（T43-b 前置）：新建自模板的文档不经加载链，来源由运行时置位 */
+export type DocSource = "url" | "data" | "fixture" | "template";
 
 export type DocSourceReason =
   | "none"

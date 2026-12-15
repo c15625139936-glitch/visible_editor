@@ -12,6 +12,13 @@ describe("describeDocSource", () => {
     expect(describeDocSource("data", "none").tone).toBe("info");
   });
 
+  it("template → info，说明尚未绑定云端项目", () => {
+    const notice = describeDocSource("template", "none");
+    expect(notice.tone).toBe("info");
+    expect(notice.title).toContain("模板");
+    expect(notice.detail).toContain("云端项目");
+  });
+
   it("fixture / none → warn，说明是开发默认形态", () => {
     const notice = describeDocSource("fixture", "none");
     expect(notice.tone).toBe("warn");
