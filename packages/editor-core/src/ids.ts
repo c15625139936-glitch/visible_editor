@@ -64,6 +64,17 @@ export function uniqueSceneId(doc: Doc, hint: string = "scene"): string {
 }
 
 /**
+ * 音频条 id 发号（TML-10）：在场景既有 cue id 之外找空位。
+ *
+ * 与元素 / 场景发号是同一条规则（`Id` 上限、`[A-Za-z0-9_-]`、`-2` 递增），
+ * 差别只在"拿谁的 id 集合"——cue 的 id 只需**场景内**唯一（`Scene.superRefine`
+ * 查的就是场景内重复）。
+ */
+export function uniqueAudioCueId(scene: Scene, hint: string = "cue"): string {
+  return pickFreeId(new Set(scene.audio.map((cue) => cue.id)), hint);
+}
+
+/**
  * 复制场景时的元素 id 重映射（确定性）：`${newSceneId 前 56}-${下标}`。
  *
  * 不检查冲突是有意的：副本是**另一个场景**，元素 id 只需场景内唯一，而副本的元素全是

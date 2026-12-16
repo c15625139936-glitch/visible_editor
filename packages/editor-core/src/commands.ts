@@ -1,7 +1,7 @@
 /**
  * editor-core 命令表（T03 / CHG-031）：**只冻结形状，不写执行**。
  *
- * 21 条文档命令（作品 1 / 场景 7 / 元素 6 / 动画轨 2 / 关键帧 5）的类型、`COMMAND_KINDS`
+ * 26 条文档命令（作品 1 / 场景 7 / 音频条 5 / 元素 6 / 动画轨 2 / 关键帧 5）的类型、`COMMAND_KINDS`
  * 表、`CommandResult` 与 `ApplyCommand` / `InvertCommand` 类型别名。
  * `applyCommand` / `invertCommand` 的实现归 T26（时间轴）与 T27（关键帧）。
  *
@@ -15,7 +15,7 @@
  * - D7 无会话态：命令不含 selection / playhead / 视图缩放。
  * - D8 校验前置：`ApplyCommand` 返回 `CommandResult`，失败 `ok:false`，不抛。
  */
-import type { AnimatableProperty, Doc, Element, Scene } from "@repo/schema";
+import type { AnimatableProperty, AudioCue, Doc, Element, Scene } from "@repo/schema";
 
 /** schema 的关键帧类型。不直接写 `Keyframe`——lib.dom 有同名全局接口（T26-c1 首跑撞上） */
 type SchemaKeyframe = Scene["animations"][number]["keyframes"][number];
@@ -28,9 +28,10 @@ export type Transform = {
   readonly h: number;
 };
 
-/** 21 个命令 kind，一律 `<域>.<动作>`（§4，逐字）。 */
+/** 26 个命令 kind，一律 `<域>.<动作>`（§4，逐字）。 */
 export type CommandKind =
   | "canvas.set"
+  | "audio.add" | "audio.move" | "audio.patch" | "audio.remove" | "audio.trim"
   | "scene.add" | "scene.remove" | "scene.move" | "scene.split"
   | "scene.trim" | "scene.rename" | "scene.duplicate"
   | "element.add" | "element.remove" | "element.reorder"
@@ -42,6 +43,7 @@ export type CommandKind =
 /** 运行时的 kind 清单；`satisfies` 保证每一项都是合法 `CommandKind`。 */
 export const COMMAND_KINDS = [
   "canvas.set",
+  "audio.add", "audio.move", "audio.patch", "audio.remove", "audio.trim",
   "scene.add", "scene.remove", "scene.move", "scene.split",
   "scene.trim", "scene.rename", "scene.duplicate",
   "element.add", "element.remove", "element.reorder",
@@ -129,6 +131,67 @@ export type SceneDuplicateCommand = {
   readonly kind: "scene.duplicate";
   readonly sceneId: string;
   readonly newSceneId: string;
+};
+
+/* ------------------------------------------------------------------ *
+ * 音频条（5，TML-10）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 新增音频条。`cue` 整条带入（D4：不许"先建空再补齐"），id 由调用方提供（D5）——
+ * 发号走 `uniqueAudioCueId(scene)`，和元素 / 场景同一条规则。
+ * 逆：`audio.remove{ cueId }`。
+ */
+export type AudioAddCommand = {
+  readonly kind: "audio.add";
+  readonly sceneId: string;
+  readonly cue: AudioCue;
+  readonly index?: number;
+};
+
+/** 删除音频条。逆：`audio.add{ index, cue: 快照 }`（D4，口径同 `element.remove`）。 */
+export type AudioRemoveCommand = {
+  readonly kind: "audio.remove";
+  readonly sceneId: string;
+  readonly cueId: string;
+};
+
+/**
+ * 沿时间轴移动音频条起点（`start` 是场景内局部时间，D6）。
+ * 非循环音频移动后仍须满足 `start + duration ≤ scene.duration`（与 schema 同口径）。
+ * 逆：原 `startMs`。
+ */
+export type AudioMoveCommand = {
+  readonly kind: "audio.move";
+  readonly sceneId: string;
+  readonly cueId: string;
+  readonly startMs: number;
+};
+
+/**
+ * 裁音频条时长（只改 `duration`，不动 `start`——起点越界走 `audio.move`）。
+ * 非循环音频裁后仍须满足 `start + durationMs ≤ scene.duration`。
+ * 逆：原 `durationMs`。
+ */
+export type AudioTrimCommand = {
+  readonly kind: "audio.trim";
+  readonly sceneId: string;
+  readonly cueId: string;
+  readonly durationMs: number;
+};
+
+/**
+ * 改音频条单个普通字段。`path` 白名单：`volume` / `loop` / `fadeIn` / `fadeOut` / `src`。
+ * **禁写 `id`**（id 是引用键，改名只能 remove + add）、**禁写 `start` / `duration`**
+ * （那是 `audio.move` / `audio.trim` 的语义，带越界校验，不能从补丁旁路进来）。
+ * 越界视为 `VALIDATION` 失败，不静默忽略（数据保护③）。逆：`{ path, value: 原值 }`。
+ */
+export type AudioPatchCommand = {
+  readonly kind: "audio.patch";
+  readonly sceneId: string;
+  readonly cueId: string;
+  readonly path: string;
+  readonly value: unknown;
 };
 
 /* ------------------------------------------------------------------ *
@@ -266,6 +329,11 @@ export type KeyframeSetValueCommand = {
 export type DocCommand =
   | AnimationAddCommand
   | AnimationRemoveCommand
+  | AudioAddCommand
+  | AudioMoveCommand
+  | AudioPatchCommand
+  | AudioRemoveCommand
+  | AudioTrimCommand
   | CanvasSetCommand
   | SceneAddCommand
   | SceneRemoveCommand

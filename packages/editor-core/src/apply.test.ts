@@ -871,10 +871,10 @@ describe("T16-l kind 巡检", () => {
     const implemented = IMPLEMENTED_KINDS as readonly string[];
     const missing = COMMAND_KINDS.filter((kind) => !implemented.includes(kind));
 
-    // 21 条全部落地后 default 分支不可达，样本池耗尽——这条用例的终局
+    // 26 条全部落地后 default 分支不可达，样本池耗尽——这条用例的终局
     expect(missing).toEqual([]);
-    expect(IMPLEMENTED_KINDS).toHaveLength(21);
-    expect(COMMAND_KINDS).toHaveLength(21);
+    expect(IMPLEMENTED_KINDS).toHaveLength(26);
+    expect(COMMAND_KINDS).toHaveLength(26);
     expect(missing.length + IMPLEMENTED_KINDS.length).toBe(COMMAND_KINDS.length);
   });
 });

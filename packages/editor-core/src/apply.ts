@@ -1,19 +1,24 @@
 /**
  * 命令执行层（T26-a）：先校验再改，失败返回 ok:false，绝不抛（D8）。
  *
- * 截至 T26-c1，`COMMAND_KINDS` 与 `IMPLEMENTED_KINDS` 都是 21 条、`default` 收成 `never`；
+ * 截至 TML-10，`COMMAND_KINDS` 与 `IMPLEMENTED_KINDS` 都是 26 条、`default` 收成 `never`；
  * `VALIDATION` 只剩「值域/约束不合法」一类，不再有「未实现」这一类。
  *
  * 值域与跨字段约束一律交给 schema 兜底（Scene.safeParse）：元素时间区间不得
  * 超出场景时长、关键帧必须严格递增，这两条已在 schema 的 superRefine 里，
  * 本层再写一遍只会形成两套口径。
  */
-import { Canvas, LIMITS, Scene } from "@repo/schema";
+import { AudioCue, Canvas, LIMITS, Scene } from "@repo/schema";
 import type { AnimatableProperty, Doc, Element } from "@repo/schema";
 import type {
   AnimationAddCommand,
   AnimationRemoveCommand,
   ApplyCommand,
+  AudioAddCommand,
+  AudioMoveCommand,
+  AudioPatchCommand,
+  AudioRemoveCommand,
+  AudioTrimCommand,
   CanvasSetCommand,
   CommandKind,
   CommandResult,
@@ -40,12 +45,20 @@ import type {
 } from "./commands";
 import { duplicateElementIds } from "./ids";
 
+/** 音频条补丁白名单：id 是引用键、start/duration 各走 move/trim，都不许从补丁进来 */
+const AUDIO_PATCH_PATHS = new Set(["volume", "loop", "fadeIn", "fadeOut", "src"]);
+
 /** 根段禁写：props 只由 T27 写；localAnim / id / type 不可经补丁改 */
 const FORBIDDEN_ROOTS = new Set(["props", "localAnim", "id", "type"]);
 
 export const IMPLEMENTED_KINDS = [
   "animation.add",
   "animation.remove",
+  "audio.add",
+  "audio.move",
+  "audio.patch",
+  "audio.remove",
+  "audio.trim",
   "canvas.set",
   "element.add",
   "element.flags",
@@ -463,7 +476,7 @@ function applySceneTrim(doc: Doc, command: SceneTrimCommand): CommandResult {
     if (cue.start + cue.duration > next) blockers.push(`音频 ${cue.id} 区间 ${cue.start}–${cue.start + cue.duration}ms`);
   }
   if (blockers.length > 0) {
-    return fail("VALIDATION", `缩短到 ${next}ms 会越界：${blockers.join("、")}。起点越界的元素须先手动缩短；非循环音频钳了无法恢复（命令表无 audio.*）`);
+    return fail("VALIDATION", `缩短到 ${next}ms 会越界：${blockers.join("、")}。起点越界的元素须先手动缩短；非循环音频越界的先用 audio.trim 缩短、起点越界的用 audio.move 后移`);
   }
 
   const elements = scene.elements.map((element) => {
@@ -498,6 +511,117 @@ function applySceneDuplicate(doc: Doc, command: SceneDuplicateCommand): CommandR
   const scenes = doc.scenes.slice();
   scenes.splice(index + 1, 0, check.data);
   return { ok: true, doc: { ...doc, scenes } };
+}
+
+
+/* ------------------------------------------------------------------ *
+ * 音频条（TML-10）。schema 侧管线早就在搬 `scene.audio`（split / trim 都动它），
+ * 这里缺的是"改 cue"的那几条命令——不是新命令域，只是补上编辑侧的写入口。
+ * ------------------------------------------------------------------ */
+
+function cueOf(scene: Scene, cueId: string): { index: number; cue: AudioCue } | null {
+  const index = scene.audio.findIndex((item) => item.id === cueId);
+  const cue = index < 0 ? undefined : scene.audio[index];
+  if (cue === undefined) return null;
+  return { index, cue };
+}
+
+function replaceCue(scene: Scene, index: number, cue: AudioCue): Scene {
+  const audio = scene.audio.slice();
+  audio[index] = cue;
+  return { ...scene, audio };
+}
+
+/**
+ * 新增音频条。cue 逐字段交给 `AudioCue.safeParse`（volume 0–1、src 须 URL、
+ * fadeIn/fadeOut 须非负整数），"非循环音频不得越过场景末尾"那条交给
+ * `acceptScene` 的 `Scene.safeParse`——同一条不变量只写一处。
+ */
+function applyAudioAdd(doc: Doc, command: AudioAddCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const index = command.index ?? scene.audio.length;
+  if (!Number.isInteger(index) || index < 0 || index > scene.audio.length) {
+    return fail("VALIDATION", `插入位置越界：${index}（0–${scene.audio.length}）`);
+  }
+  if (scene.audio.some((cue) => cue.id === command.cue.id)) {
+    return fail("VALIDATION", `音频条 id 已存在：${command.cue.id}`);
+  }
+  if (scene.audio.length >= LIMITS.audioPerScene) {
+    return fail("VALIDATION", `音频条已达上限 ${LIMITS.audioPerScene} 条`);
+  }
+  const check = AudioCue.safeParse(command.cue);
+  if (!check.success) return fail("VALIDATION", check.error.issues[0]?.message ?? "音频条校验失败");
+  const audio = scene.audio.slice();
+  audio.splice(index, 0, check.data);
+  return acceptScene(doc, { ...scene, audio });
+}
+
+/** 删除音频条。逆命令靠"快照 + 原下标"还原，口径与 `element.remove` 一致。 */
+function applyAudioRemove(doc: Doc, command: AudioRemoveCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const index = scene.audio.findIndex((item) => item.id === command.cueId);
+  if (index < 0) return fail("NOT_FOUND", `音频条不存在：${command.cueId}`);
+  const audio = scene.audio.slice();
+  audio.splice(index, 1);
+  return acceptScene(doc, { ...scene, audio });
+}
+
+/** 移动起点。越过场景末尾时**报错而不是钳**——静默钳会让撤销还原不到原值。 */
+function applyAudioMove(doc: Doc, command: AudioMoveCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const found = cueOf(scene, command.cueId);
+  if (found === null) return fail("NOT_FOUND", `音频条不存在：${command.cueId}`);
+  const next = command.startMs;
+  if (!Number.isInteger(next) || next < 0) {
+    return fail("VALIDATION", `起点须是非负整数毫秒：${next}`);
+  }
+  if (!found.cue.loop && next + found.cue.duration > scene.duration) {
+    return fail(
+      "VALIDATION",
+      `音频条 ${found.cue.id} 会结束于 ${next + found.cue.duration}ms，超出场景时长 ${scene.duration}ms`,
+    );
+  }
+  if (next === found.cue.start) return { ok: true, doc };
+  return acceptScene(doc, replaceCue(scene, found.index, { ...found.cue, start: next }));
+}
+
+/** 裁时长。只改 `duration`，起点越界不在本命令的职责里（那是 `audio.move`）。 */
+function applyAudioTrim(doc: Doc, command: AudioTrimCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const found = cueOf(scene, command.cueId);
+  if (found === null) return fail("NOT_FOUND", `音频条不存在：${command.cueId}`);
+  const next = command.durationMs;
+  if (!Number.isInteger(next) || next < 1) {
+    return fail("VALIDATION", `时长须是 ≥1 的整数毫秒：${next}`);
+  }
+  if (!found.cue.loop && found.cue.start + next > scene.duration) {
+    return fail(
+      "VALIDATION",
+      `裁到 ${next}ms 会结束于 ${found.cue.start + next}ms，超出场景时长 ${scene.duration}ms（循环音频不受此限）`,
+    );
+  }
+  if (next === found.cue.duration) return { ok: true, doc };
+  return acceptScene(doc, replaceCue(scene, found.index, { ...found.cue, duration: next }));
+}
+
+/** 改单字段。白名单外一律 `VALIDATION`；值域交给 `AudioCue` / `Scene` 兜底。 */
+function applyAudioPatch(doc: Doc, command: AudioPatchCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const found = cueOf(scene, command.cueId);
+  if (found === null) return fail("NOT_FOUND", `音频条不存在：${command.cueId}`);
+  if (!AUDIO_PATCH_PATHS.has(command.path)) {
+    return fail(
+      "VALIDATION",
+      `路径禁写：${command.path}（音频条只许 ${[...AUDIO_PATCH_PATHS].join(" / ")}）`,
+    );
+  }
+  const next = { ...found.cue, [command.path]: command.value } as AudioCue;
+  return acceptScene(doc, replaceCue(scene, found.index, next));
 }
 
 function applySceneAdd(doc: Doc, command: SceneAddCommand): CommandResult {
@@ -546,7 +670,7 @@ function applySceneSplit(doc: Doc, command: SceneSplitCommand): CommandResult {
     else if (cue.start < at && cue.start + cue.duration > at) blockers.push(`音频 ${cue.id}（跨切点）`);
   }
   if (blockers.length > 0) {
-    return fail("VALIDATION", `切点 ${at}ms 处存在跨界对象，请先调整：${blockers.join("、")}`);
+    return fail("VALIDATION", `切点 ${at}ms 处存在跨界对象，请先用 audio.move / audio.trim 或缩短元素后重试：${blockers.join("、")}`);
   }
 
   const leftElements = scene.elements.filter((element) => element.timing.start < at);
@@ -587,6 +711,16 @@ export const applyCommand: ApplyCommand = (doc, command) => {
   switch (command.kind) {
     case "canvas.set":
       return applyCanvasSet(doc, command);
+    case "audio.add":
+      return applyAudioAdd(doc, command);
+    case "audio.move":
+      return applyAudioMove(doc, command);
+    case "audio.patch":
+      return applyAudioPatch(doc, command);
+    case "audio.remove":
+      return applyAudioRemove(doc, command);
+    case "audio.trim":
+      return applyAudioTrim(doc, command);
     case "element.patch":
       return applyElementPatch(doc, command);
     case "element.reorder":
@@ -628,7 +762,7 @@ export const applyCommand: ApplyCommand = (doc, command) => {
     case "keyframe.setEasing":
       return applyKeyframeSetEasing(doc, command);
     default: {
-      // 19 条 kind 全部落地：本分支已不可达，留作编译期兜底——
+      // 26 条 kind 全部落地：本分支已不可达，留作编译期兜底——
       // 将来新增 kind 忘加 case 时，这一行会直接报 TS 错（command 不是 never）
       const unreachable: never = command;
       return fail("VALIDATION", `命令尚未实现（T26-b / T27）：${String(unreachable)}`);
@@ -638,6 +772,34 @@ export const applyCommand: ApplyCommand = (doc, command) => {
 
 /** 逆命令只服务「撤销一致」验收；运行时撤销走 doc 快照对（T14-a D1） */
 export const invertCommand: InvertCommand = (docBefore, command) => {
+  if (command.kind === "audio.add") {
+    return { kind: "audio.remove", sceneId: command.sceneId, cueId: command.cue.id };
+  }
+  if (command.kind === "audio.remove") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    const index = scene === undefined ? -1 : scene.audio.findIndex((item) => item.id === command.cueId);
+    const cue = index < 0 ? undefined : scene?.audio[index];
+    if (cue === undefined || scene === undefined) return null;
+    return { kind: "audio.add", sceneId: command.sceneId, cue, index };
+  }
+  if (command.kind === "audio.move") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    const found = scene === undefined ? null : cueOf(scene, command.cueId);
+    if (found === null) return null;
+    return { ...command, startMs: found.cue.start };
+  }
+  if (command.kind === "audio.trim") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    const found = scene === undefined ? null : cueOf(scene, command.cueId);
+    if (found === null) return null;
+    return { ...command, durationMs: found.cue.duration };
+  }
+  if (command.kind === "audio.patch") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    const found = scene === undefined ? null : cueOf(scene, command.cueId);
+    if (found === null) return null;
+    return { ...command, value: (found.cue as unknown as Record<string, unknown>)[command.path] };
+  }
   if (command.kind === "canvas.set") {
     return { kind: "canvas.set", width: docBefore.canvas.width, height: docBefore.canvas.height };
   }

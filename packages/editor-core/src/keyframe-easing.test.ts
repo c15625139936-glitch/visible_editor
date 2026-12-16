@@ -64,9 +64,9 @@ function cmd(easing: EasingName): KeyframeSetEasingCommand {
   };
 }
 
-describe("keyframe.setEasing（第 21 条）", () => {
-  it("命令表变成 21 条且纳入实现清单", () => {
-    expect(COMMAND_KINDS).toHaveLength(21);
+describe("keyframe.setEasing（第 21 条，TML-10 后命令表 26 条）", () => {
+  it("命令表 26 条且纳入实现清单", () => {
+    expect(COMMAND_KINDS).toHaveLength(26);
     expect(COMMAND_KINDS).toContain("keyframe.setEasing");
   });
 
