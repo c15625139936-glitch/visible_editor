@@ -22,13 +22,14 @@
       }
     },
     "./tokens.css": "./dist/tokens.css",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./range.css": "./dist/range.css"
   },
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
-    "build": "vite build && cp src/tokens.css dist/tokens.css",
+    "build": "vite build && cp src/tokens.css dist/tokens.css && cp src/range.css dist/range.css",
     "dev": "vite build --watch",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",

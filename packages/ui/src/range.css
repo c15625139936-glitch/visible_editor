@@ -1,0 +1,48 @@
+/**
+ * range 控件外观（T07）。CHG-024 记的就是「滑轨与拇指是浏览器默认粗细」。
+ *
+ * 这里不新增 `--slider-*` 族：轨道高度 = `--space-1`，拇指直径 = `calc(var(--space-3) * 2)`，
+ * 都是五族令牌的组合（同 tokens.css 头部「尺寸靠五族组合」的口径）。
+ * 颜色全部走 `var(--color-*)`，所以换主题时滑块自动跟随，不需要第二份规则。
+ *
+ * `appearance: none` 必须同时出现在 input 与 thumb 上：少了后者，Chrome 仍画原生拇指。
+ */
+.ui-range {
+  width: 100%;
+  height: calc(var(--space-3) * 2);
+  background: transparent;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.ui-range::-webkit-slider-runnable-track {
+  height: var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--color-bg-disabled);
+}
+
+.ui-range::-webkit-slider-thumb {
+  width: calc(var(--space-3) * 2);
+  height: calc(var(--space-3) * 2);
+  /* 细轨居中：轨道 2px，拇指 16px，上移 (16-2)/2 = 7px —— 表达式里不留魔法数字 */
+  margin-top: calc((var(--space-1) - var(--space-3) * 2) / 2);
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+  border: var(--border-width) solid var(--color-accent-contrast);
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.ui-range::-moz-range-track {
+  height: var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--color-bg-disabled);
+}
+
+.ui-range::-moz-range-thumb {
+  width: calc(var(--space-3) * 2);
+  height: calc(var(--space-3) * 2);
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+  border: var(--border-width) solid var(--color-accent-contrast);
+}
