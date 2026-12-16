@@ -1,0 +1,276 @@
+diff --git a/apps/player/src/doc-route.test.ts b/apps/player/src/doc-route.test.ts
+new file mode 100644
+index 0000000..6c8c48e
+--- /dev/null
++++ b/apps/player/src/doc-route.test.ts
+@@ -0,0 +1,45 @@
++/**
++ * T36-d 入口裁决：令牌优先是**写死的规则**，不是 main.tsx 里的求值顺序。
++ */
++import { describe, expect, it } from "vitest";
++import { resolvePlayerSource } from "./doc-route.ts";
++
++const TOKEN = "a".repeat(72);
++const DOC = "QUJD";
++
++describe("resolvePlayerSource", () => {
++  it("只有 ?s=：走分享令牌", () => {
++    const source = resolvePlayerSource(`?s=${TOKEN}`);
++    expect(source.kind).toBe("share");
++    if (source.kind !== "share") throw new Error("应为 share");
++    expect(source.token).toBe(TOKEN);
++    expect(source.ignoredDocParam).toBe(false);
++  });
++
++  it("?s= 与 ?doc= 同现：令牌胜出，并如实上报忽略了 doc 参数", () => {
++    const source = resolvePlayerSource(`?doc=${DOC}&s=${TOKEN}`);
++    expect(source.kind).toBe("share");
++    if (source.kind !== "share") throw new Error("应为 share");
++    expect(source.token).toBe(TOKEN);
++    expect(source.ignoredDocParam).toBe(true);
++  });
++
++  it("顺序反过来也一样（参数顺序不许影响裁决）", () => {
++    const source = resolvePlayerSource(`?s=${TOKEN}&doc=${DOC}`);
++    expect(source.kind).toBe("share");
++    if (source.kind !== "share") throw new Error("应为 share");
++    expect(source.ignoredDocParam).toBe(true);
++  });
++
++  it("只有 ?doc=：走本地预览", () => {
++    expect(resolvePlayerSource(`?doc=${DOC}`)).toEqual({ kind: "doc" });
++  });
++
++  it("空白 ?s= 当没写：笔误不该把一条 doc 链接判成令牌链接", () => {
++    expect(resolvePlayerSource(`?s=%20&doc=${DOC}`)).toEqual({ kind: "doc" });
++  });
++
++  it("什么都没有：仍走 doc 分支，由 doc-source 给出「缺少 ?doc=」的原文", () => {
++    expect(resolvePlayerSource("")).toEqual({ kind: "doc" });
++  });
++});
+diff --git a/apps/player/src/doc-route.ts b/apps/player/src/doc-route.ts
+new file mode 100644
+index 0000000..bfe0c32
+--- /dev/null
++++ b/apps/player/src/doc-route.ts
+@@ -0,0 +1,35 @@
++/**
++ * 播放页的入口裁决（T36-d）。
++ *
++ * 在此之前，`?s=` 与 `?doc=` 同现时的行为是 `main.tsx` 里 `token === null` 的求值顺序
++ * "碰巧"决定的——没有任何一处写过"谁优先"。这种"碰巧对"会在下一次重构里静默翻转，
++ * 所以把裁决抽成一个纯函数，并用单测钉死。
++ *
++ * **裁决：令牌优先，`?doc=` 让位。**
++ *
++ * 理由不是"令牌更新"，而是**撤回语义**：令牌可以被撤回、会过期，服务端刻意不区分
++ * 「不存在 / 已撤 / 已过期」；`?doc=` 是客户端自带的快照，天生撤不回。若让 doc 优先，
++ * 任何人只要在一条已撤回的分享链接后面加个 `&doc=`，链接就能重新播——撤回形同虚设。
++ * 反过来，令牌优先时 `?doc=` 只是一段被忽略的垃圾参数，最坏结果是"没按他的意思播"。
++ *
++ * 同时把「有没有忽略 doc 参数」如实告诉调用方：静默丢弃一个用户写进 URL 的参数，
++ * 排查时会变成"页面不听话"这种无法定位的现象。
++ */
++import { readShareToken } from "./share-doc.ts";
++
++export type PlayerSource =
++  | {
++      readonly kind: "share";
++      readonly token: string;
++      /** URL 里同时带了非空 `?doc=`：已按裁决忽略，如实上报 */
++      readonly ignoredDocParam: boolean;
++    }
++  | { readonly kind: "doc" };
++
++export function resolvePlayerSource(search: string): PlayerSource {
++  // 复用 readShareToken：空白 `?s=` 当没写（判定与令牌长度校验只能有一套）
++  const token = readShareToken(search);
++  if (token === null) return { kind: "doc" };
++  const docParam = (new URLSearchParams(search).get("doc") ?? "").trim();
++  return { kind: "share", token, ignoredDocParam: docParam !== "" };
++}
+diff --git a/apps/player/src/main.tsx b/apps/player/src/main.tsx
+index 9fceef7..2ff0fd8 100644
+--- a/apps/player/src/main.tsx
++++ b/apps/player/src/main.tsx
+@@ -1,8 +1,9 @@
+ import { StrictMode } from "react";
+ import { createRoot } from "react-dom/client";
+ import { App } from "./App.tsx";
++import { resolvePlayerSource } from "./doc-route.ts";
+ import { readDocResult, readStartMs, type DocResult } from "./doc-source.ts";
+-import { fetchSharedDoc, readShareToken } from "./share-doc.ts";
++import { fetchSharedDoc } from "./share-doc.ts";
+ 
+ const container = document.getElementById("root");
+ if (container === null) throw new Error("index.html 缺少 #root 容器");
+@@ -22,12 +23,17 @@ function render(docResult: DocResult): void {
+   );
+ }
+ 
+-// 两条入口互斥：`?doc=` 同步就有结果；`?s=` 要等一次网络往返，所以先给占位再换真内容。
++// 两条入口互斥，**裁决在 doc-route 里写死**（T36-d）：`?s=` 优先、`?doc=` 让位给撤回语义。
++// `?doc=` 同步就有结果；`?s=` 要等一次网络往返，所以先给占位再换真内容——
+ // 占位不是好看：白屏期间「打不开」与「正在开」在界面上无法区分。
+-const token = readShareToken(search);
+-if (token === null) {
++const source = resolvePlayerSource(search);
++if (source.kind === "doc") {
+   render(readDocResult(search));
+ } else {
++  if (source.ignoredDocParam) {
++    // 被忽略的参数不静默丢：URL 里明明写着 doc，却播了令牌那份，必须留一条可查的痕迹
++    console.info("[player] ?s= 优先，已忽略 URL 里的 ?doc=");
++  }
+   root.render(
+     <StrictMode>
+       <div data-role="player-loading" style={{ padding: 16, fontFamily: "system-ui, sans-serif" }}>
+@@ -35,7 +41,7 @@ if (token === null) {
+       </div>
+     </StrictMode>,
+   );
+-  void fetchSharedDoc(token, SUPABASE_URL).then((result) => {
++  void fetchSharedDoc(source.token, SUPABASE_URL).then((result) => {
+     // ShareDocResult 与 DocResult 同构（多一个 version）：App 只吃 doc/message 两态
+     render(result);
+   });
+diff --git a/e2e/t36d-share-flow.spec.ts b/e2e/t36d-share-flow.spec.ts
+new file mode 100644
+index 0000000..ab7d456
+--- /dev/null
++++ b/e2e/t36d-share-flow.spec.ts
+@@ -0,0 +1,133 @@
++/**
++ * T36-d 分享链路 e2e（**真栈**，跑在 ve-r1）。
++ *
++ * 这一刀补的是 `T36-b` 留下的空缺：`?s=` 的解析有单测，但「令牌 -> 播放页」这条链
++ * 从没在真库上跑过。三段判据按用户实际会经历的次序排：
++ * ① 活令牌：`5174/?s=<token>` 能播出令牌钉住的那一版；
++ * ② 撤回：库侧撤回后刷新，落到「已失效或已被撤回」（服务端刻意不区分原因）；
++ * ③ 优先级：**已撤回的令牌 + 合法 `?doc=` 同时出现，必须还是失效**——
++ *    这是撤回语义的证据。若 `?doc=` 优先，撤回就形同虚设（加个参数就能重播）。
++ *
++ * 令牌由本用例直插库，不走编辑器 UI：产生端（`createShareToken`）已有 data 单测 +
++ * 集成测试覆盖，这里要验的是**消费端**，不该顺带依赖登录态与页面点击。
++ *
++ * 前置（由调用方保证）：
++ *   - ve-r1 的 Supabase 栈起着，且种子项目已保存过至少一次（`doc_versions` 有行）；
++ *   - 环境里有 `SUPABASE_URL` 与 `SUPABASE_SERVICE_ROLE_KEY`（后者用 sed 从 status 里取）；
++ *   - 5174 播放页带 `VITE_SUPABASE_URL` 起（否则 fetchSharedDoc 会报「缺少 VITE_SUPABASE_URL」）。
++ */
++import { randomUUID } from "node:crypto";
++import { expect, test } from "@playwright/test";
++
++import { PLAYER_URL } from "./env.ts";
++
++const SUPABASE_URL = (process.env["SUPABASE_URL"] ?? "").replace(/\/+$/, "");
++const SERVICE_ROLE = process.env["SUPABASE_SERVICE_ROLE_KEY"] ?? "";
++/** seed 里的 A 账号项目（见 packages/data/src/testing/clients） */
++const PROJECT_ID = process.env["T36D_PROJECT_ID"] ?? "aaaaaaaa-0000-0000-0000-000000000001";
++/** 与 `SHARE_NOT_FOUND_MESSAGE` 逐字一致；跨 app import 会拖进 schema 依赖，这里只钉句子 */
++const NOT_FOUND = "分享链接已失效或已被撤回";
++
++const MINI_DOC = {
++  version: 1,
++  id: "t36d-mini",
++  title: "T36-d 对照文档",
++  canvas: { width: 1280, height: 720, background: "#FFFFFF", fps: 30 },
++  scenes: [{ id: "m1", name: "M1", duration: 500, background: "#FFFFFF" }],
++};
++const MINI_DOC_PARAM = Buffer.from(JSON.stringify(MINI_DOC), "utf8").toString("base64url");
++
++function missingEnv(): string | null {
++  if (SUPABASE_URL === "") return "缺少 SUPABASE_URL";
++  if (SERVICE_ROLE === "") return "缺少 SUPABASE_SERVICE_ROLE_KEY";
++  return null;
++}
++
++async function rest(path: string, init: RequestInit = {}): Promise<Response> {
++  return fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
++    ...init,
++    headers: {
++      apikey: SERVICE_ROLE,
++      authorization: `Bearer ${SERVICE_ROLE}`,
++      "content-type": "application/json",
++      ...(init.headers ?? {}),
++    },
++  });
++}
++
++async function latestVersion(): Promise<number> {
++  const res = await rest(
++    `doc_versions?project_id=eq.${PROJECT_ID}&select=version&order=version.desc&limit=1`,
++  );
++  const body = await res.text();
++  expect(res.status, `读 doc_versions 失败：${body}`).toBe(200);
++  const rows = JSON.parse(body) as { version: number }[];
++  const version = rows[0]?.version;
++  if (version === undefined) {
++    throw new Error(`种子项目 ${PROJECT_ID} 还没有 doc_versions 行：先在编辑器里保存一次`);
++  }
++  return version;
++}
++
++async function insertToken(): Promise<{ readonly token: string; readonly version: number }> {
++  const version = await latestVersion();
++  // 与 createShareToken 同一构造：两段 randomUUID 拼 72 字符，落在迁移的 32..128 内
++  const token = `${randomUUID()}${randomUUID()}`;
++  const res = await rest("share_tokens", {
++    method: "POST",
++    body: JSON.stringify({
++      token,
++      project_id: PROJECT_ID,
++      doc_version: version,
++      created_at_ms: Date.now(),
++    }),
++  });
++  const body = await res.text();
++  expect(res.status, `插 share_tokens 失败：${body}`).toBe(201);
++  return { token, version };
++}
++
++async function revokeToken(token: string): Promise<void> {
++  const res = await rest(`share_tokens?token=eq.${token}`, {
++    method: "PATCH",
++    body: JSON.stringify({ revoked_at_ms: Date.now() }),
++  });
++  const body = await res.text();
++  expect(res.status, `撤回令牌失败：${body}`).toBe(204);
++}
++
++test.describe("T36-d 分享链路（真栈）", () => {
++  const reason = missingEnv();
++  test.skip(reason !== null, reason ?? "");
++
++  test("① 活令牌：5174/?s= 播出令牌钉住的那一版", async ({ page }) => {
++    const { token, version } = await insertToken();
++    console.log(`[T36-d] 令牌 ${token.slice(0, 8)}… 钉在 v${String(version)}`);
++
++    await page.goto(`${PLAYER_URL}/?s=${token}`);
++    await expect(page.locator('[data-role="player-error"]')).toHaveCount(0);
++    await expect(page.locator('[data-role="player-stats"]')).toContainText("scene=1/");
++    await expect(page.locator('[data-role="player-stage"]')).toBeVisible();
++  });
++
++  test("② 撤回后刷新：落到「已失效或已被撤回」", async ({ page }) => {
++    const { token } = await insertToken();
++    await page.goto(`${PLAYER_URL}/?s=${token}`);
++    await expect(page.locator('[data-role="player-stats"]')).toContainText("scene=1/");
++
++    await revokeToken(token);
++    await page.reload();
++    await expect(page.locator('[data-role="player-error"]')).toContainText(NOT_FOUND);
++    await expect(page.locator('[data-role="player-stats"]')).toHaveCount(0);
++  });
++
++  test("③ 优先级：已撤回的令牌 + 合法 ?doc= 同现，仍是失效（doc 不许顶替令牌）", async ({ page }) => {
++    const { token } = await insertToken();
++    await revokeToken(token);
++
++    await page.goto(`${PLAYER_URL}/?s=${token}&doc=${MINI_DOC_PARAM}`);
++    await expect(page.locator('[data-role="player-error"]')).toContainText(NOT_FOUND);
++    // 若 ?doc= 优先，这里会是一条单场景文档在播——正是要排除的那种"撤回失效"
++    await expect(page.locator('[data-role="player-stage"]')).toHaveCount(0);
++  });
++});

@@ -1,0 +1,329 @@
+diff --git a/e2e/globals.d.ts b/e2e/globals.d.ts
+index 35aa318..579dc3b 100644
+--- a/e2e/globals.d.ts
++++ b/e2e/globals.d.ts
+@@ -23,10 +23,33 @@ declare global {
+     errors: string[];
+   }
+ 
++  /** T40-c：真编码采样（`encodeFrames` 的入参） */
++  interface FrameHarnessEncodeOptions {
++    doc: unknown;
++    width: number;
++    height: number;
++    fps: number;
++    count: number;
++    bitrate: number;
++    distinct?: number;
++    dpr?: number;
++  }
++
++  interface FrameHarnessEncodeResult {
++    frames: number;
++    chunks: number;
++    bytes: number;
++    encodeMs: number;
++    perFrameMs: number;
++    queuePeak: number;
++  }
++
+   interface FrameHarnessApi {
+     status: "awaiting-bundle" | "ready";
+     run: (options: FrameHarnessRunOptions) => Promise<FrameHarnessResult>;
+     liveObjectUrls: number;
++    /** T40-b 起的绘制 / PNG 出口与 T40-c 的编码出口都没进本接口（用例内自行窄化断言） */
++    encodeFrames?: (options: FrameHarnessEncodeOptions) => Promise<FrameHarnessEncodeResult>;
+   }
+ 
+   interface Window {
+diff --git a/e2e/harness/entry.ts b/e2e/harness/entry.ts
+index 0dd2bf9..ac8c5c6 100644
+--- a/e2e/harness/entry.ts
++++ b/e2e/harness/entry.ts
+@@ -114,11 +114,131 @@ async function renderFrameRaw(options: FrameHarnessFrameOptions): Promise<FrameH
+   return { ...size, t: options.t, visible };
+ }
+ 
++interface FrameHarnessEncodeOptions {
++  /** 任意文档的 JSON（走 parseDoc 校验） */
++  readonly doc: unknown;
++  readonly width: number;
++  readonly height: number;
++  readonly fps: number;
++  /** 要编码的帧数 */
++  readonly count: number;
++  readonly bitrate: number;
++  /**
++   * 预渲染多少个不同画面再轮转复用（默认 12）。
++   * 全用同一帧会让编码器把它压成"零残差"，测出来的数字偏乐观；
++   * 每帧都重新渲染又会把 `renderFrameRaw` 已经量过的绘制成本再加一遍。
++   */
++  readonly distinct?: number;
++  readonly dpr?: number;
++}
++
++interface FrameHarnessEncodeResult {
++  readonly frames: number;
++  readonly chunks: number;
++  readonly bytes: number;
++  /** 首帧进编码器 → flush 返回的墙钟总时长 */
++  readonly encodeMs: number;
++  readonly perFrameMs: number;
++  /** 编码器排队峰值：真机上的背压强度 */
++  readonly queuePeak: number;
++}
++
++/** 排队超过这个数就等它消化：无限堆内存会把编码耗时变成 GC 耗时 */
++const ENCODE_QUEUE_LIMIT = 8;
++
++/**
++ * 真编码成本（T40-c）。
++ *
++ * T40-b 把「绘制」与「绘制 + PNG」分开了，但两者都不是导出路径的真实成本——
++ * 真实导出走 WebCodecs `VideoEncoder` + `webm-muxer`，从不逐帧 PNG。
++ * 本函数只做一件事：**用真编码器编码 N 帧并计时**，把"渲染 4~6ms 之外还剩多少"量出来。
++ *
++ * 口径三条：
++ * ① 入参帧是预渲染好的位图轮转复用，绘制成本不混进 `encodeMs`；
++ * ② `encode()` 是异步排队的，逐次调用的耗时几乎恒为 0，**不能当单帧成本**；
++ *    只有 `flush()` 返回后的总墙钟 / 帧数才有意义；
++ * ③ 时间戳按 `i * 1e6 / fps`（与 `planFrames` 同一算式），不读墙钟——否则编码器
++ *    会按真实间隔插帧，测出来的就不是"每帧编码成本"。
++ */
++async function encodeFrames(options: FrameHarnessEncodeOptions): Promise<FrameHarnessEncodeResult> {
++  const doc = parseDoc(options.doc);
++  const canvas = doc.canvas;
++  const width = options.width;
++  const height = options.height;
++  const dpr = options.dpr ?? 1;
++  const fps = options.fps;
++  const count = options.count;
++  const distinct = Math.max(1, Math.min(options.distinct ?? 12, count));
++  const totalMs = doc.scenes.reduce((sum, item) => sum + item.duration, 0);
++
++  const resolveFrameFor = (t: number): FrameTarget | null => {
++    const frame = locateFrame(doc, t);
++    if (frame === null) return null;
++    const scene = doc.scenes[frame.sceneIndex];
++    if (scene === undefined) return null;
++    return { scene, snapshot: resolveScene(scene, frame.localT) };
++  };
++
++  const bitmaps: ImageBitmap[] = [];
++  for (let index = 0; index < distinct; index += 1) {
++    const t = Math.min(Math.max(totalMs - 1, 0), Math.round((index / distinct) * totalMs));
++    bitmaps.push(await renderFrameAt(t, { canvas, resolveFrame: resolveFrameFor, width, height, dpr }));
++  }
++
++  let chunks = 0;
++  let bytes = 0;
++  let queuePeak = 0;
++  // 放对象而不是裸 let：属性赋值不受"闭包内赋值"的收窄影响，读完不用再断言
++  const failure: { message: string | null } = { message: null };
++  const encoder = new VideoEncoder({
++    output: (chunk) => {
++      chunks += 1;
++      bytes += chunk.byteLength;
++    },
++    // 回调里抛异常会变成 unhandled rejection，只记字符串，flush 之后再抛
++    error: (reason) => {
++      failure.message = reason.message;
++    },
++  });
++  try {
++    encoder.configure({ codec: "vp8", width, height, bitrate: options.bitrate, framerate: fps });
++    const startedAt = performance.now();
++    for (let index = 0; index < count; index += 1) {
++      const bitmap = bitmaps[index % distinct] ?? bitmaps[0];
++      if (bitmap === undefined) throw new Error("encodeFrames 没有可用位图");
++      const frame = new VideoFrame(bitmap, {
++        timestamp: Math.round((index * 1_000_000) / fps),
++        duration: Math.round(1_000_000 / fps),
++      });
++      encoder.encode(frame, { keyFrame: index % fps === 0 });
++      frame.close();
++      const queue = encoder.encodeQueueSize;
++      if (queue > queuePeak) queuePeak = queue;
++      if (queue > ENCODE_QUEUE_LIMIT) await new Promise((resolve) => setTimeout(resolve, 4));
++    }
++    await encoder.flush();
++    const encodeMs = performance.now() - startedAt;
++    if (failure.message !== null) throw new Error(`编码器报错：${failure.message}`);
++    return {
++      frames: count,
++      chunks,
++      bytes,
++      encodeMs,
++      perFrameMs: encodeMs / count,
++      queuePeak,
++    };
++  } finally {
++    for (const bitmap of bitmaps) bitmap.close();
++    if (encoder.state !== "closed") encoder.close();
++  }
++}
++
+ const api = {
+   status: "ready" as const,
+   liveObjectUrls: 0,
+   renderFrame,
+   renderFrameRaw,
++  encodeFrames,
+   async run(options: FrameHarnessRunOptions): Promise<FrameHarnessResult> {
+     let created = 0;
+     let revoked = 0;
+diff --git a/e2e/t40-encode-budget.spec.ts b/e2e/t40-encode-budget.spec.ts
+new file mode 100644
+index 0000000..58ff91f
+--- /dev/null
++++ b/e2e/t40-encode-budget.spec.ts
+@@ -0,0 +1,149 @@
++/**
++ * T40-c 编码预算：**真 VideoEncoder**，不再用 PNG 代账。
++ *
++ * T40 的三轮九跑证明 `renderFrame`（绘制 + `toDataURL`）的数字与元素数不单调，
++ * 而 T40-b 的 `renderFrameRaw` 又只量了绘制。两者都不是导出路径的成本：
++ * 真实导出走 WebCodecs `VideoEncoder` + `webm-muxer`，逐帧 PNG 从不发生。
++ *
++ * 本刀只做**采样**，不设判据：编码吞吐与机器、后端（软编 vp8 / 硬编）强相关，
++ * 先在同一页面里跑出三轮数据，判据数值（帧预算里编码能占多少）由读数定，写进派发书与台账，
++ * 不在这里先猜一个数再把读数往它上面凑。
++ *
++ * 断言只钉「采样确实发生了」：越界、零帧、零字节一律红。
++ * 目标分辨率为两档：1080p（EXP-02 主用例）3 轮，720p 1 轮作对照。
++ */
++import { expect, test } from "@playwright/test";
++
++import { FRAME_HARNESS_URL } from "./env.ts";
++import { makeFrameBudgetDoc } from "./frame-budget-doc.ts";
++
++const WIDTH = 1920;
++const HEIGHT = 1080;
++const WIDE_WIDTH = 1280;
++const WIDE_HEIGHT = 720;
++const FPS = 30;
++const BITRATE = 2_000_000;
++const COUNT = 90;
++const DISTINCT = 12;
++const ROUNDS = 3;
++/** 与播放页 `EXPORT_BITRATE` / `EXPORT_FPS` 同值：这里量的是真导出那条路 */
++const ELEMENT_COUNT = Number(process.env["FRAME_BUDGET_ELEMENTS"] ?? 60);
++
++interface EncodeRound {
++  readonly frames: number;
++  readonly chunks: number;
++  readonly bytes: number;
++  readonly encodeMs: number;
++  readonly perFrameMs: number;
++  readonly queuePeak: number;
++}
++
++function median(values: readonly number[]): number {
++  const sorted = [...values].sort((a, b) => a - b);
++  return sorted[Math.floor(sorted.length / 2)] ?? Number.NaN;
++}
++
++test.describe("编码预算（T40-c 真编码采样）", () => {
++  test.setTimeout(300_000);
++
++  test(`1080p+720p / ${String(ELEMENT_COUNT)} 元素 / vp8 ${String(BITRATE / 1_000_000)}Mbps @${String(FPS)}fps`, async ({ page }) => {
++    await page.goto(FRAME_HARNESS_URL);
++    await page.waitForFunction(() => {
++      const api = (window as unknown as { __frameHarness?: { status?: string } }).__frameHarness;
++      return api?.status === "ready";
++    });
++
++    const doc = makeFrameBudgetDoc({
++      elements: ELEMENT_COUNT,
++      id: "t40-encode-budget",
++      title: `T40 编码预算 ${String(ELEMENT_COUNT)} 元素`,
++    });
++
++    const result = await page.evaluate(
++      async (input: {
++        doc: unknown;
++        width: number;
++        height: number;
++        wideWidth: number;
++        wideHeight: number;
++        fps: number;
++        bitrate: number;
++        count: number;
++        distinct: number;
++        rounds: number;
++      }): Promise<{ rounds1080: EncodeRound[]; rounds720: EncodeRound[] }> => {
++        const api = (window as unknown as {
++          __frameHarness?: {
++            encodeFrames?: (options: unknown) => Promise<EncodeRound>;
++          };
++        }).__frameHarness;
++        if (api?.encodeFrames === undefined) {
++          throw new Error("harness 未导出 encodeFrames：T40-c 的 harness 改动没生效（需 build:harness + 重启 5175）");
++        }
++        const encode = api.encodeFrames;
++        const run = async (width: number, height: number, rounds: number): Promise<EncodeRound[]> => {
++          const rows: EncodeRound[] = [];
++          for (let round = 0; round < rounds; round += 1) {
++            rows.push(
++              await encode({
++                doc: input.doc,
++                width,
++                height,
++                fps: input.fps,
++                count: input.count,
++                bitrate: input.bitrate,
++                distinct: input.distinct,
++                dpr: 1,
++              }),
++            );
++          }
++          return rows;
++        };
++        return {
++          rounds1080: await run(input.width, input.height, input.rounds),
++          rounds720: await run(input.wideWidth, input.wideHeight, 1),
++        };
++      },
++      {
++        doc,
++        width: WIDTH,
++        height: HEIGHT,
++        wideWidth: WIDE_WIDTH,
++        wideHeight: WIDE_HEIGHT,
++        fps: FPS,
++        bitrate: BITRATE,
++        count: COUNT,
++        distinct: DISTINCT,
++        rounds: ROUNDS,
++      },
++    );
++
++    const p1080 = result.rounds1080.map((row) => row.perFrameMs);
++    const middle = median(p1080);
++    const first = result.rounds1080[0];
++    const p720 = result.rounds720[0];
++
++    console.log(
++      `[T40-encode] ${String(ELEMENT_COUNT)} 元素 ${String(WIDTH)}x${String(HEIGHT)} vp8@${String(BITRATE)} ` +
++        `perFrame=${p1080.map((value) => value.toFixed(2)).join("/")} 中位=${middle.toFixed(2)}ms ` +
++        `帧预算占位=${(middle / (1000 / FPS) * 100).toFixed(0)}% ` +
++        `chunks=${String(first?.chunks ?? 0)}/${String(COUNT)} ` +
++        `bytes/frame=${((first?.bytes ?? 0) / COUNT / 1024).toFixed(1)}KiB queuePeak=${String(first?.queuePeak ?? 0)}`,
++    );
++    if (p720 !== undefined) {
++      console.log(
++        `[T40-encode-720] perFrame=${p720.perFrameMs.toFixed(2)}ms ` +
++          `bytes/frame=${(p720.bytes / COUNT / 1024).toFixed(1)}KiB queuePeak=${String(p720.queuePeak)}`,
++      );
++    }
++
++    expect(result.rounds1080).toHaveLength(ROUNDS);
++    expect(result.rounds1080.every((row) => row.frames === COUNT), "帧数没跑满：采样没真跑").toBe(true);
++    expect(result.rounds1080.every((row) => row.chunks > 0 && row.bytes > 0), "编码器没吐数据").toBe(true);
++    expect(result.rounds1080.every((row) => row.perFrameMs > 0), "某轮单帧成本为 0：计时单位不对").toBe(true);
++    expect(
++      middle,
++      "单帧编码成本超过整帧预算 33.3ms——这不是判据，是采样本身失效的护栏（编码器根本没跑）",
++    ).toBeLessThanOrEqual(1000 / FPS);
++  });
++});
