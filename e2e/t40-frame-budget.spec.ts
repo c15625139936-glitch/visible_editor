@@ -17,10 +17,13 @@
 import { expect, test } from "@playwright/test";
 
 import { PLAYER_URL } from "./env.ts";
+import type { Page } from "@playwright/test";
 import { makeFrameBudgetDoc } from "./frame-budget-doc.ts";
 
 const ELEMENT_COUNT = Number(process.env["FRAME_BUDGET_ELEMENTS"] ?? 180);
 const SAMPLE_FRAMES = 150;
+/** 冷启轮帧数（约 1s）：只用来吃掉首次编译与首帧成本，不进判据 */
+const WARMUP_FRAMES = 60;
 const MIN_FPS = Number(process.env["FRAME_BUDGET_MIN_FPS"] ?? 50);
 
 const DOC_PARAM = Buffer.from(
@@ -33,6 +36,69 @@ const DOC_PARAM = Buffer.from(
   ),
   "utf8",
 ).toString("base64url");
+
+/**
+ * 一轮采样：抓 frames 个 rAF 间隔、采样前后 `t`/`playing`、以及 long-animation-frame 条目。
+ * 返回的 loaf 字段没进 observer 支持就保持 0，调用方自己判断 `loafSupported`。
+ */
+async function sampleWindow(page: Page, frames: number) {
+  return page.evaluate(async (frames: number) => {
+    const statsEl = document.querySelector('[data-role="player-stats"]');
+    const readState = (): { t: number; playing: boolean } => {
+      const text = statsEl?.textContent ?? "";
+      const tMatch = /t=(\d+)/.exec(text);
+      const pMatch = /playing=(\d)/.exec(text);
+      return { t: tMatch ? Number(tMatch[1]) : -1, playing: pMatch ? pMatch[1] === "1" : false };
+    };
+
+    const startState = readState();
+
+    const longFrames: number[] = [];
+    let loafSupported = true;
+    const observer = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        longFrames.push((entry as unknown as { duration: number }).duration);
+      }
+    });
+    try {
+      observer.observe({ entryTypes: ["long-animation-frame"], buffered: false });
+    } catch {
+      loafSupported = false;
+    }
+
+    const stamps: number[] = [];
+    await new Promise<void>((resolve) => {
+      const onFrame = (t: number): void => {
+        stamps.push(t);
+        if (stamps.length >= frames) resolve();
+        else requestAnimationFrame(onFrame);
+      };
+      requestAnimationFrame(onFrame);
+    });
+    observer.disconnect();
+
+    const endState = readState();
+    const deltas: number[] = [];
+    for (let i = 1; i < stamps.length; i += 1) deltas.push(stamps[i]! - stamps[i - 1]!);
+    deltas.sort((a, b) => a - b);
+    const first = stamps[0] ?? 0;
+    const last = stamps[stamps.length - 1] ?? 0;
+    return {
+      frames: stamps.length,
+      spanMs: last - first,
+      p50Ms: deltas[Math.floor(deltas.length * 0.5)] ?? 0,
+      p95Ms: deltas[Math.floor(deltas.length * 0.95)] ?? 0,
+      maxMs: deltas[deltas.length - 1] ?? 0,
+      startT: startState.t,
+      endT: endState.t,
+      playingAtEnd: endState.playing,
+      startedPlaying: startState.playing,
+      loafSupported,
+      longFrameCount: longFrames.length,
+      longFrameMax: longFrames.length > 0 ? Math.max(...longFrames) : 0,
+    };
+  }, frames);
+}
 
 test.describe("帧预算（T40 显示路径）", () => {
   test.setTimeout(60_000);
@@ -54,63 +120,15 @@ test.describe("帧预算（T40 显示路径）", () => {
     await expect(page.locator('[data-role="player-play"]')).toBeEnabled();
     await page.locator('[data-role="player-play"]').click();
 
-    const sample = await page.evaluate(async (frames: number) => {
-      const statsEl = document.querySelector('[data-role="player-stats"]');
-      const readState = (): { t: number; playing: boolean } => {
-        const text = statsEl?.textContent ?? "";
-        const tMatch = /t=(\d+)/.exec(text);
-        const pMatch = /playing=(\d)/.exec(text);
-        return { t: tMatch ? Number(tMatch[1]) : -1, playing: pMatch ? pMatch[1] === "1" : false };
-      };
+    // 冷启轮：dev server 首次编译、首帧光栅化、GC 都落在这一轮，**只记录不进判据**
+    // （与 T40-encode-cold 同口径：冷数据单独列，判据只吃热态）
+    const warm = await sampleWindow(page, WARMUP_FRAMES);
+    console.log(
+      `[T40-warm] 冷启轮 p50=${warm.p50Ms.toFixed(2)}ms max=${warm.maxMs.toFixed(2)}ms ` +
+        `loaf=${warm.longFrameCount}/${warm.longFrameMax.toFixed(0)}ms（只记录，不进判据）`,
+    );
 
-      const startState = readState();
-
-      const longFrames: number[] = [];
-      let loafSupported = true;
-      const observer = new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) {
-          longFrames.push((entry as unknown as { duration: number }).duration);
-        }
-      });
-      try {
-        observer.observe({ entryTypes: ["long-animation-frame"], buffered: false });
-      } catch {
-        loafSupported = false;
-      }
-
-      const stamps: number[] = [];
-      await new Promise<void>((resolve) => {
-        const onFrame = (t: number): void => {
-          stamps.push(t);
-          if (stamps.length >= frames) resolve();
-          else requestAnimationFrame(onFrame);
-        };
-        requestAnimationFrame(onFrame);
-      });
-      observer.disconnect();
-
-      const endState = readState();
-      const deltas: number[] = [];
-      for (let i = 1; i < stamps.length; i += 1) deltas.push(stamps[i]! - stamps[i - 1]!);
-      deltas.sort((a, b) => a - b);
-      const first = stamps[0] ?? 0;
-      const last = stamps[stamps.length - 1] ?? 0;
-      return {
-        frames: stamps.length,
-        spanMs: last - first,
-        p50Ms: deltas[Math.floor(deltas.length * 0.5)] ?? 0,
-        p95Ms: deltas[Math.floor(deltas.length * 0.95)] ?? 0,
-        maxMs: deltas[deltas.length - 1] ?? 0,
-        startT: startState.t,
-        endT: endState.t,
-        playingAtEnd: endState.playing,
-        startedPlaying: startState.playing,
-        loafSupported,
-        longFrameCount: longFrames.length,
-        longFrameMax: longFrames.length > 0 ? Math.max(...longFrames) : 0,
-      };
-    }, SAMPLE_FRAMES);
-
+    const sample = await sampleWindow(page, SAMPLE_FRAMES);
     const fps = 1_000 / sample.p50Ms;
     console.log(
       `[T40] 显示路径 p50=${sample.p50Ms.toFixed(2)}ms (${fps.toFixed(1)}fps) p95=${sample.p95Ms.toFixed(2)}ms ` +
