@@ -39,6 +39,49 @@ export type TrashedProjectSummary = {
   readonly deletedAtMs: number;
 };
 
+/** T37：导出目标。与 `EXP-02` 的 720p 用例一一对应，值直接用文件名式，别再翻译一次。 */
+export type ExportJobTarget = "webm_1080p" | "webm_720p";
+
+export type ExportJobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+
+/** EXP-03：单条作品导出上限 5 分钟。超限在**写库之前**拦截，不创建任务。 */
+export const EXPORT_MAX_DURATION_MS = 5 * 60 * 1000;
+
+/**
+ * 导出任务记录。字段与 renderer 的 `ExportProgress` 对齐（frames_* 三列语义相同：
+ * `framesEncoded` 是编码器真的收下的帧数，不是"渲染到第几帧"）。
+ * `docVersion` 是创建时钉住的快照版本——`EXP-04` 要求重试复用同一版本。
+ */
+export type ExportJobRecord = {
+  readonly id: string;
+  readonly projectId: ProjectId;
+  readonly docVersion: number;
+  readonly target: ExportJobTarget;
+  readonly status: ExportJobStatus;
+  readonly framesTotal: number;
+  readonly framesEncoded: number;
+  readonly framesDropped: number;
+  readonly errorReason: string | null;
+  readonly storagePath: string | null;
+  readonly sizeBytes: number | null;
+  readonly attempts: number;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+};
+
+/** 进度回填：只允许改这几项，`doc_version` 与 `id` 不可被界面改（快照锚点要稳）。 */
+export type ExportJobPatch = {
+  readonly status?: ExportJobStatus;
+  readonly framesTotal?: number;
+  readonly framesEncoded?: number;
+  readonly framesDropped?: number;
+  readonly errorReason?: string | null;
+  readonly storagePath?: string | null;
+  readonly sizeBytes?: number | null;
+};
+
+export type ExportJobSubscription = { readonly unsubscribe: () => void };
+
 export type DocRecord = {
   readonly projectId: ProjectId;
   readonly doc: Doc;
@@ -118,6 +161,24 @@ export interface DataApi {
   purgeTrashedProjects(
     nowMs?: number,
   ): Promise<DataResult<{ readonly purged: number }>>;
+
+  // T37 导出任务（5 个）。真正的编码在浏览器里做，这里只记「意图 + 进度日志」。
+  /** 创建任务；`durationMs` 超过 `EXPORT_MAX_DURATION_MS` 直接 `VALIDATION`，不落库（EXP-03） */
+  createExportJob(input: {
+    projectId: ProjectId;
+    docVersion: number;
+    target: ExportJobTarget;
+    durationMs: number;
+  }): Promise<DataResult<ExportJobRecord>>;
+  listExportJobs(projectId: ProjectId, limit?: number): Promise<DataResult<ExportJobRecord[]>>;
+  updateExportJob(id: string, patch: ExportJobPatch): Promise<DataResult<ExportJobRecord>>;
+  /** 重试：`doc_version` 不变、`attempts + 1`、进度清零（EXP-04） */
+  retryExportJob(id: string): Promise<DataResult<ExportJobRecord>>;
+  /** 实时订阅：进度变化推到其他标签页/设备。返回退订句柄。 */
+  subscribeExportJobs(
+    projectId: ProjectId,
+    onChange: (job: ExportJobRecord) => void,
+  ): DataResult<ExportJobSubscription>;
 
   getDoc(projectId: ProjectId): Promise<DataResult<DocRecord>>;
   saveDoc(

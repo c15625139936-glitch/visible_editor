@@ -83,7 +83,15 @@ function filterValue(filter: Filter, row: Row): boolean {
 }
 
 export class FakeSupabaseClient {
-  readonly tables: Record<string, Row[]> = { projects: [], docs: [], assets: [], doc_versions: [] };
+  readonly tables: Record<string, Row[]> = {
+    projects: [],
+    docs: [],
+    assets: [],
+    doc_versions: [],
+    // T37：迁移 0005 新增。假 client 只认识见过的表名，不认识就 throw ——
+    // 所以每加一张表，这里必须同步加一行，否则新方法的第一条用例会以 ok:false 红掉。
+    export_jobs: [],
+  };
   /** 写入次数（insert/update/delete 各计一次），供 A8 断言"坏文档零写入"。 */
   writes = 0;
   /** 置为 true 后 from() 直接抛，模拟断网/异常（A5）。 */

@@ -10,6 +10,10 @@ import type {
   Asset,
   AssetId,
   DocRecord,
+  ExportJobPatch,
+  ExportJobRecord,
+  ExportJobStatus,
+  ExportJobTarget,
   Project,
   ProjectId,
   ProjectSummary,
@@ -213,6 +217,64 @@ export function toDocVersionSummary(row: Row): DocVersionSummary {
  * 单条快照。payload 与 toDocRecord 走同一条修补路径（X14-b）：历史里的 payload 也是外部输入，
  * 且比"当前文档"更可能是旧格式——回滚恰恰会把旧格式重新推回前台。
  */
+/** T37：新建任务的行。状态一律从 `queued` 起步——`running` 由第一次进度回填写入。 */
+export function exportJobInsertRow(input: {
+  readonly id: string;
+  readonly projectId: ProjectId;
+  readonly docVersion: number;
+  readonly target: ExportJobTarget;
+  readonly nowMs: number;
+}): Row {
+  return {
+    id: input.id,
+    project_id: input.projectId,
+    doc_version: input.docVersion,
+    target: input.target,
+    status: "queued",
+    frames_total: 0,
+    frames_encoded: 0,
+    frames_dropped: 0,
+    error_reason: null,
+    storage_path: null,
+    size_bytes: null,
+    attempts: 1,
+    created_at_ms: input.nowMs,
+    updated_at_ms: input.nowMs,
+  };
+}
+
+/** 进度回填的行：只写 patch 里给过的列，没给的不动（避免把 null 覆盖已有值）。 */
+export function exportJobPatchRow(patch: ExportJobPatch, nowMs: number): Row {
+  const row: Row = { updated_at_ms: nowMs };
+  if (patch.status !== undefined) row["status"] = patch.status;
+  if (patch.framesTotal !== undefined) row["frames_total"] = patch.framesTotal;
+  if (patch.framesEncoded !== undefined) row["frames_encoded"] = patch.framesEncoded;
+  if (patch.framesDropped !== undefined) row["frames_dropped"] = patch.framesDropped;
+  if (patch.errorReason !== undefined) row["error_reason"] = patch.errorReason;
+  if (patch.storagePath !== undefined) row["storage_path"] = patch.storagePath;
+  if (patch.sizeBytes !== undefined) row["size_bytes"] = patch.sizeBytes;
+  return row;
+}
+
+export function toExportJobRecord(row: Row): ExportJobRecord {
+  return {
+    id: row["id"] as string,
+    projectId: row["project_id"] as ProjectId,
+    docVersion: row["doc_version"] as number,
+    target: row["target"] as ExportJobTarget,
+    status: row["status"] as ExportJobStatus,
+    framesTotal: row["frames_total"] as number,
+    framesEncoded: row["frames_encoded"] as number,
+    framesDropped: row["frames_dropped"] as number,
+    errorReason: (row["error_reason"] ?? null) as string | null,
+    storagePath: (row["storage_path"] ?? null) as string | null,
+    sizeBytes: (row["size_bytes"] ?? null) as number | null,
+    attempts: row["attempts"] as number,
+    createdAtMs: row["created_at_ms"] as number,
+    updatedAtMs: row["updated_at_ms"] as number,
+  };
+}
+
 export function toDocVersionRecord(row: Row): DocVersionRecord {
   return {
     projectId: row.project_id as ProjectId,
