@@ -4,10 +4,10 @@
  * 走 5273 的编辑器页（`?doc=` 内联快照），因为这一刀要验的是「意图 → 命令 → doc → 轴重绘」
  * 整条链路，不是意图本身（意图在 `intent-commands.test.ts` 已穷举）。
  *
- * 一条已知边界写在这里，免得后来人以为漏了用例：**音频块目前只有「拖整体」（move），
- * 没有左右缘 trim 手柄**——`Timeline.tsx` 的 `timeline-trim` 手柄只发给场景块。
- * 所以 `audio.trim` / trim-start 这两条命令现在是"映射层与命令层已通、UI 手势未开"，
- * 本 spec 不假装能拖右缘。补手柄属于下一刀（同时替元素块也补上）。
+ * 本 spec 只覆盖「拖整体 + 右键删」。左右缘 trim **不是**缺口：`Timeline.tsx` 给所有
+ * `draggable` 块（元素 / 音频）都挂了 `timeline-trim` 手柄，`TML-10c` 当初据
+ * 「手柄只发场景块」判断"trim 手势未开"是读错了代码（`timeline-trim` 计数里本就含元素与音频）。
+ * trim 的两条路径由 `tml10c2-trim.spec.ts` 承接。
  */
 import { expect, test } from "@playwright/test";
 
