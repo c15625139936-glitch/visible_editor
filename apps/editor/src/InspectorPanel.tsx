@@ -8,10 +8,14 @@
  * 关键帧区只在「选中的帧属于当前场景」时出现：选中态跨场景留着会让右栏显示
  * 一条画布之外的轨，比不显示更糟。命中不了（帧已被删/已移动）时 `readKeyframeValue`
  * 返回 null，同样整块收起。
+ *
+ * 音频区（TML-10b2）同理：只在选中音频条仍属当前场景时出现；四项音量 / 循环 /
+ * 淡入 / 淡出都走 `audio.patch`，一次改动一条命令。
  */
 import type { CSSProperties, ReactNode } from "react";
 import {
   Inspector,
+  audioPatchCommand,
   keyframeSetEasingCommand,
   keyframeSetValueCommand,
   readKeyframeEasing,
@@ -85,6 +89,8 @@ export function InspectorPanel(): ReactNode {
     doc,
     selectedSceneId,
     selectedKeyframe,
+    selectedAudioId,
+    selectAudio,
     applyDocCommands,
     reportCommandError,
     selectedElement,
@@ -97,6 +103,116 @@ export function InspectorPanel(): ReactNode {
       : null;
   const keyframeValue = keyframe === null ? null : readKeyframeValue(doc, keyframe);
   const keyframeEasing = keyframe === null ? null : readKeyframeEasing(doc, keyframe);
+
+
+  const audioTarget =
+    selectedAudioId === null ? null : { sceneId: selectedSceneId, audioId: selectedAudioId };
+  const cue =
+    audioTarget === null
+      ? undefined
+      : doc.scenes.find((item) => item.id === audioTarget.sceneId)?.audio.find(
+          (item) => item.id === audioTarget.audioId,
+        );
+
+  const patchCue = (path: string, value: unknown): void => {
+    if (audioTarget === null) return;
+    const mapped = audioPatchCommand(doc, audioTarget, path, value);
+    if (!mapped.ok) {
+      reportCommandError("改音频属性", mapped.reason);
+      return;
+    }
+    if (mapped.commands.length === 0) return;
+    applyDocCommands(mapped.commands, "改音频属性");
+  };
+
+  const audioEditor =
+    audioTarget === null || cue === undefined ? null : (
+      <section data-role="audio-editor" style={SECTION_STYLE}>
+        <h3 style={TITLE_STYLE}>
+          音频 · {cue.id} · {String(cue.start)}–{String(cue.start + cue.duration)}ms
+        </h3>
+        <div style={FIELD_STYLE}>
+          <label htmlFor="audio-volume">音量</label>
+          <input
+            id="audio-volume"
+            data-role="audio-volume"
+            key={`vol:${cue.id}:${String(cue.volume)}`}
+            type="number"
+            min="0"
+            max="1"
+            step="0.05"
+            defaultValue={String(cue.volume)}
+            style={INPUT_STYLE}
+            onBlur={(event) => {
+              patchCue("volume", Number(event.target.value));
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+          />
+        </div>
+        <div style={FIELD_STYLE}>
+          <label htmlFor="audio-loop">循环</label>
+          <input
+            id="audio-loop"
+            data-role="audio-loop"
+            type="checkbox"
+            checked={cue.loop}
+            onChange={(event) => {
+              patchCue("loop", event.target.checked);
+            }}
+          />
+        </div>
+        <div style={FIELD_STYLE}>
+          <label htmlFor="audio-fade-in">淡入 ms</label>
+          <input
+            id="audio-fade-in"
+            data-role="audio-fade-in"
+            key={`fi:${cue.id}:${String(cue.fadeIn)}`}
+            type="number"
+            min="0"
+            step="10"
+            defaultValue={String(cue.fadeIn)}
+            style={INPUT_STYLE}
+            onBlur={(event) => {
+              patchCue("fadeIn", Number(event.target.value));
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+          />
+        </div>
+        <div style={FIELD_STYLE}>
+          <label htmlFor="audio-fade-out">淡出 ms</label>
+          <input
+            id="audio-fade-out"
+            data-role="audio-fade-out"
+            key={`fo:${cue.id}:${String(cue.fadeOut)}`}
+            type="number"
+            min="0"
+            step="10"
+            defaultValue={String(cue.fadeOut)}
+            style={INPUT_STYLE}
+            onBlur={(event) => {
+              patchCue("fadeOut", Number(event.target.value));
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+          />
+        </div>
+        <button
+          type="button"
+          data-role="audio-deselect"
+          style={INPUT_STYLE}
+          onClick={() => {
+            selectAudio(null);
+          }}
+        >
+          取消选中音频
+        </button>
+      </section>
+    );
 
   const keyframeEditor =
     keyframe === null || keyframeValue === null ? null : (
@@ -166,7 +282,8 @@ export function InspectorPanel(): ReactNode {
     return (
       <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
         {keyframeEditor}
-        {keyframeEditor === null ? (
+        {audioEditor}
+        {keyframeEditor === null && audioEditor === null ? (
           <div data-role="editor-inspector-empty" style={EMPTY_STYLE}>
             未选中元素
           </div>
@@ -179,6 +296,7 @@ export function InspectorPanel(): ReactNode {
   return (
     <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
       {keyframeEditor}
+      {audioEditor}
       <Inspector
         element={selectedElement}
         type={selectedElement.type}

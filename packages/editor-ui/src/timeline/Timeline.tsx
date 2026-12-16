@@ -70,6 +70,8 @@ export interface TimelineProps {
   readonly onKeyframeSelect?: ((target: KeyframeRemoveTarget) => void) | undefined;
   /** 右键音频条删除（TML-10b）；不给回调则右键为浏览器默认行为 */
   readonly onAudioRemove?: ((target: AudioRemoveTarget) => void) | undefined;
+  /** 单击音频条选中它（TML-10b2 右栏改属性）；不给回调则单击仍是空操作 */
+  readonly onAudioSelect?: ((target: AudioRemoveTarget) => void) | undefined;
 }
 
 const LANE_COLUMN_PX = 120;
@@ -303,6 +305,7 @@ export function Timeline(props: TimelineProps): ReactNode {
     onKeyframeAdd,
     onKeyframeRemove,
     onAudioRemove,
+    onAudioSelect,
   } = props;
   const pxPerMs = clampPxPerMs(props.pxPerMs ?? DEFAULT_PX_PER_MS);
 
@@ -716,6 +719,16 @@ export function Timeline(props: TimelineProps): ReactNode {
                 data-audio-id={entry.block.audioId}
                 title={entry.block.label}
                 onClick={() => {
+                  // TML-10b2：音频块单击 → 右栏属性（先于场景选中，音频不属于任何元素）
+                  if (
+                    entry.block.kind === "audio" &&
+                    entry.block.audioId !== undefined &&
+                    entry.block.sceneId !== undefined &&
+                    onAudioSelect !== undefined
+                  ) {
+                    onAudioSelect({ sceneId: entry.block.sceneId, audioId: entry.block.audioId });
+                    return;
+                  }
                   const picked = keyframeRemoveTargetOf(entry.block);
                   if (picked !== null && props.onKeyframeSelect !== undefined) {
                     props.onKeyframeSelect(picked);
