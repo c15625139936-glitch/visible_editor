@@ -5,7 +5,7 @@
  * 明确不做：接 T24 自动保存、显示假的"已保存 HH:MM"——保存链路还没开工，
  * 这里出现任何"看起来已保存"的信息都是骗人。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { applyTheme, readTheme, themeNames, type ThemeName } from "@repo/ui";
 import { useEditor } from "./app-provider.tsx";
@@ -20,8 +20,9 @@ import {
   shareModeOf,
   shareUrl,
 } from "./share-flow.ts";
-import type { DocCommand } from "@repo/editor-core";
+import type { DocCommand, LayerOp } from "@repo/editor-core";
 import { filterUnchanged, planAlign, type AlignAction } from "./align-actions.ts";
+import { LAYER_ACTIONS, layerCommands } from "./layer-commands.ts";
 
 const BAR_STYLE: CSSProperties = {
   display: "flex",
@@ -246,6 +247,27 @@ export function TopBar(props: TopBarProps): ReactNode {
     );
   };
 
+  /**
+   * 层级（T15-a）：四条操作都编译成一条或多条 `element.reorder`，塞进一次 `applyDocCommands`
+   * —— 一次点击 = 一条历史。No-op（全选 / 已在顶 / 已在底）时 `layerCommands` 返回空数组，
+   * 这里直接不发命令，按钮那边也据此置灰。
+   */
+  const layerIds = scene.elements.map((element) => element.id);
+  const selectedIds = selectedElements.map((element) => element.id);
+  const layerDisabled = useMemo(() => {
+    const disabled: Record<string, boolean> = {};
+    for (const item of LAYER_ACTIONS) {
+      disabled[item.op] = layerCommands(scene.id, layerIds, selectedIds, item.op).length === 0;
+    }
+    return disabled;
+  }, [scene.id, layerIds, selectedIds]);
+
+  const handleLayer = (op: LayerOp): void => {
+    const commands = layerCommands(scene.id, layerIds, selectedIds, op);
+    if (commands.length === 0) return;
+    applyDocCommands(commands, "layer " + op);
+  };
+
   return (
     <header data-role="editor-topbar" style={BAR_STYLE}>
       {props.onNew === undefined ? null : (
@@ -356,6 +378,25 @@ export function TopBar(props: TopBarProps): ReactNode {
               opacity: selectedElements.length < item.min ? 0.4 : 1,
             }}
             onClick={() => { handleAlign(item.action); }}
+          >
+            {item.label}
+          </button>
+        ))}
+      </span>
+      <span data-role="editor-layer-group" style={ALIGN_GROUP_STYLE}>
+        {LAYER_ACTIONS.map((item) => (
+          <button
+            key={item.op}
+            type="button"
+            data-role={item.role}
+            disabled={layerDisabled[item.op]}
+            style={{
+              ...ALIGN_BUTTON_STYLE,
+              ...MUTED_STYLE,
+              cursor: layerDisabled[item.op] ? "default" : "pointer",
+              opacity: layerDisabled[item.op] ? 0.4 : 1,
+            }}
+            onClick={() => { handleLayer(item.op); }}
           >
             {item.label}
           </button>
