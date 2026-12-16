@@ -20,7 +20,7 @@ index ac8c5c6..ea06b5b 100644
  /**
   * 真编码成本（T40-c）。
 diff --git a/e2e/t40-encode-budget.spec.ts b/e2e/t40-encode-budget.spec.ts
-index 58ff91f..55808b2 100644
+index 58ff91f..c889b0c 100644
 --- a/e2e/t40-encode-budget.spec.ts
 +++ b/e2e/t40-encode-budget.spec.ts
 @@ -11,6 +11,14 @@
@@ -38,8 +38,18 @@ index 58ff91f..55808b2 100644
   */
  import { expect, test } from "@playwright/test";
  
-@@ -28,6 +36,12 @@ const DISTINCT = 12;
+@@ -26,8 +34,22 @@ const BITRATE = 2_000_000;
+ const COUNT = 90;
+ const DISTINCT = 12;
  const ROUNDS = 3;
++/**
++ * 720p 也跑 3 轮（首版只跑 1 轮，是本线首跑红的直接原因）。
++ *
++ * 拿「1080p 三轮中位」去比「720p 单轮」，是**热态比冷态**：单轮里含 codec 初始化 + 首关键帧，
++ * 本来就更贵。首跑读数 ratio=1.47（期望 2.0–3.0）不是在报性能问题，是在报口径错配。
++ * 两边都取三轮中位，比值才对得上像素比。
++ */
++const WIDE_ROUNDS = 3;
  /** 与播放页 `EXPORT_BITRATE` / `EXPORT_FPS` 同值：这里量的是真导出那条路 */
  const ELEMENT_COUNT = Number(process.env["FRAME_BUDGET_ELEMENTS"] ?? 60);
 +const FRAME_BUDGET_MS = 1000 / FPS;
@@ -51,37 +61,89 @@ index 58ff91f..55808b2 100644
  
  interface EncodeRound {
    readonly frames: number;
-@@ -143,7 +157,31 @@ test.describe("编码预算（T40-c 真编码采样）", () => {
+@@ -71,6 +93,7 @@ test.describe("编码预算（T40-c 真编码采样）", () => {
+         count: number;
+         distinct: number;
+         rounds: number;
++        wideRounds: number;
+       }): Promise<{ rounds1080: EncodeRound[]; rounds720: EncodeRound[] }> => {
+         const api = (window as unknown as {
+           __frameHarness?: {
+@@ -101,7 +124,7 @@ test.describe("编码预算（T40-c 真编码采样）", () => {
+         };
+         return {
+           rounds1080: await run(input.width, input.height, input.rounds),
+-          rounds720: await run(input.wideWidth, input.wideHeight, 1),
++          rounds720: await run(input.wideWidth, input.wideHeight, input.wideRounds),
+         };
+       },
+       {
+@@ -115,13 +138,16 @@ test.describe("编码预算（T40-c 真编码采样）", () => {
+         count: COUNT,
+         distinct: DISTINCT,
+         rounds: ROUNDS,
++        wideRounds: WIDE_ROUNDS,
+       },
+     );
+ 
+     const p1080 = result.rounds1080.map((row) => row.perFrameMs);
+     const middle = median(p1080);
+     const first = result.rounds1080[0];
+-    const p720 = result.rounds720[0];
++    const p720 = result.rounds720.map((row) => row.perFrameMs);
++    const middle720 = median(p720);
++    const first720 = result.rounds720[0];
+ 
+     console.log(
+       `[T40-encode] ${String(ELEMENT_COUNT)} 元素 ${String(WIDTH)}x${String(HEIGHT)} vp8@${String(BITRATE)} ` +
+@@ -130,20 +156,42 @@ test.describe("编码预算（T40-c 真编码采样）", () => {
+         `chunks=${String(first?.chunks ?? 0)}/${String(COUNT)} ` +
+         `bytes/frame=${((first?.bytes ?? 0) / COUNT / 1024).toFixed(1)}KiB queuePeak=${String(first?.queuePeak ?? 0)}`,
+     );
+-    if (p720 !== undefined) {
+-      console.log(
+-        `[T40-encode-720] perFrame=${p720.perFrameMs.toFixed(2)}ms ` +
+-          `bytes/frame=${(p720.bytes / COUNT / 1024).toFixed(1)}KiB queuePeak=${String(p720.queuePeak)}`,
+-      );
+-    }
++    console.log(
++      `[T40-encode-720] perFrame=${p720.map((value) => value.toFixed(2)).join("/")} 中位=${middle720.toFixed(2)}ms ` +
++        `帧预算占位=${((middle720 / FRAME_BUDGET_MS) * 100).toFixed(0)}% ` +
++        `bytes/frame=${((first720?.bytes ?? 0) / COUNT / 1024).toFixed(1)}KiB queuePeak=${String(first720?.queuePeak ?? 0)}`,
++    );
+ 
+     expect(result.rounds1080).toHaveLength(ROUNDS);
+     expect(result.rounds1080.every((row) => row.frames === COUNT), "帧数没跑满：采样没真跑").toBe(true);
+     expect(result.rounds1080.every((row) => row.chunks > 0 && row.bytes > 0), "编码器没吐数据").toBe(true);
      expect(result.rounds1080.every((row) => row.perFrameMs > 0), "某轮单帧成本为 0：计时单位不对").toBe(true);
++    expect(result.rounds720).toHaveLength(WIDE_ROUNDS);
++    expect(result.rounds720.every((row) => row.frames === COUNT), "720p 帧数没跑满：对照没真跑").toBe(true);
++    expect(
++      middle,
++      "单帧编码成本超过整帧预算 33.3ms——这是采样失效的护栏（编码器根本没跑）",
++    ).toBeLessThanOrEqual(FRAME_BUDGET_MS);
++
++    console.log(
++      `[T40-encode-cold] 1080p 首轮 ${(first?.perFrameMs ?? 0).toFixed(2)}ms / ` +
++        `720p 首轮 ${(first720?.perFrameMs ?? 0).toFixed(2)}ms（含 codec 初始化，不进判据，只留读数）`,
++    );
++
++    // T40-d 判据：热态中位 ≤ 帧预算一半。读数 5.55ms（17%）留 3 倍余量——它不负责"卡住现在的性能"，
++    // 负责在回归里抓「编码路径突然变慢」。
      expect(
        middle,
 -      "单帧编码成本超过整帧预算 33.3ms——这不是判据，是采样本身失效的护栏（编码器根本没跑）",
 -    ).toBeLessThanOrEqual(1000 / FPS);
-+      "单帧编码成本超过整帧预算 33.3ms——这是采样失效的护栏（编码器根本没跑）",
-+    ).toBeLessThanOrEqual(FRAME_BUDGET_MS);
-+
-+    if (first !== undefined) {
-+      console.log(
-+        `[T40-encode-cold] 首轮 ${first.perFrameMs.toFixed(2)}ms = 帧预算的 ` +
-+          `${((first.perFrameMs / FRAME_BUDGET_MS) * 100).toFixed(0)}%（不进判据，只留读数）`,
-+      );
-+    }
-+
-+    // T40-d 判据：热态中位 ≤ 帧预算一半。读数 5.55ms（17%）留 3 倍余量——它不负责"卡住现在的性能"，
-+    // 负责在回归里抓「编码路径突然变慢」。
-+    expect(
-+      middle,
 +      `热态单帧编码 ${middle.toFixed(2)}ms 超过帧预算一半 ${HOT_MEDIAN_LIMIT_MS.toFixed(1)}ms（T40-d 判据）`,
 +    ).toBeLessThanOrEqual(HOT_MEDIAN_LIMIT_MS);
 +
-+    // 采样可信度：单帧成本比应贴着像素比。偏了说明采样被别的负载干扰，或分辨率没真生效
-+    if (p720 !== undefined) {
-+      const ratio = middle / p720.perFrameMs;
-+      expect(
-+        ratio,
-+        `1080p/720p 单帧成本比 ${ratio.toFixed(2)} 偏离像素比 2.25（采样被干扰或分辨率没生效）`,
-+      ).toBeGreaterThan(RESOLUTION_RATIO_MIN);
-+      expect(ratio).toBeLessThan(RESOLUTION_RATIO_MAX);
-+    }
++    // 可信度护栏：**热态中位比热态中位**（两边都是三轮），成本比应贴着像素比 2.25。
++    // 偏了说明采样被别的负载干扰、分辨率没真生效，或者两边又退化成一冷一热。
++    const ratio = middle / middle720;
++    expect(
++      ratio,
++      `1080p/720p 热态中位成本比 ${ratio.toFixed(2)} 偏离像素比 2.25（采样被干扰或分辨率没生效）`,
++    ).toBeGreaterThan(RESOLUTION_RATIO_MIN);
++    expect(ratio).toBeLessThan(RESOLUTION_RATIO_MAX);
    });
  });
