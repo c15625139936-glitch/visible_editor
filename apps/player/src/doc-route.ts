@@ -14,7 +14,11 @@
  *
  * 同时把「有没有忽略 doc 参数」如实告诉调用方：静默丢弃一个用户写进 URL 的参数，
  * 排查时会变成"页面不听话"这种无法定位的现象。
+ *
+ * `#doc=`（T40-e）与 `?doc=` 是同一种"客户端自带快照"，因此**同样让位于令牌**：
+ * 撤回语义不看参数藏在哪个容器里，只看它是不是客户端自带的。
  */
+import { readDocParam } from "./doc-source.ts";
 import { readShareToken } from "./share-doc.ts";
 
 export type PlayerSource =
@@ -26,10 +30,9 @@ export type PlayerSource =
     }
   | { readonly kind: "doc" };
 
-export function resolvePlayerSource(search: string): PlayerSource {
+export function resolvePlayerSource(search: string, hash = ""): PlayerSource {
   // 复用 readShareToken：空白 `?s=` 当没写（判定与令牌长度校验只能有一套）
   const token = readShareToken(search);
   if (token === null) return { kind: "doc" };
-  const docParam = (new URLSearchParams(search).get("doc") ?? "").trim();
-  return { kind: "share", token, ignoredDocParam: docParam !== "" };
+  return { kind: "share", token, ignoredDocParam: readDocParam(search, hash) !== "" };
 }

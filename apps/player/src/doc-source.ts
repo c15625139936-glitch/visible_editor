@@ -1,5 +1,5 @@
 /**
- * 播放页的文档来源：只认 URL 里的 `?doc=`（T33 §1.4）。
+ * 播放页的文档来源：`?doc=` 与 `#doc=` 两个容器（T33 §1.4 / T40-e）。
  *
  * 编码器在 `apps/editor/src/share-link.ts` 一处、解码器在本文件一处——**没有第三份**。
  * 播放页不许 import 编辑器的源码（app 依赖 app 会让 vite 跨包构建断），也不许自带
@@ -25,10 +25,25 @@ function base64UrlToBytes(value: string): Uint8Array {
   return bytes;
 }
 
-export function parseDocFromSearch(search: string): Doc {
-  const raw = new URLSearchParams(search).get("doc");
-  if (raw === null || raw === "") {
-    throw new Error("缺少 ?doc= 参数：播放页只播 URL 带过来的文档，不内置任何一份");
+/**
+ * 取出文档参数：先看查询串，再看片段。
+ *
+ * 两个容器承载同一份东西，优先级**查询串在前**——旧链接（`?doc=`）行为不变，
+ * 片段是新入口：fragment 不会进入请求行，所以不受 dev server 16KB 请求行上限的约束
+ * （`?doc=` 在 45798 字符时回 431，见 e2e/t40-frame-budget 的读数）。
+ * 只取一处，不做"合并/拼接"：两份参数拼在一起只会得到一份谁都不认识的 base64。
+ */
+export function readDocParam(search: string, hash = ""): string {
+  const fromQuery = (new URLSearchParams(search).get("doc") ?? "").trim();
+  if (fromQuery !== "") return fromQuery;
+  const fromFragment = (new URLSearchParams(hash.replace(/^#/u, "")).get("doc") ?? "").trim();
+  return fromFragment;
+}
+
+export function parseDocFromSearch(search: string, hash = ""): Doc {
+  const raw = readDocParam(search, hash);
+  if (raw === "") {
+    throw new Error("缺少 ?doc=（或 #doc=）参数：播放页只播 URL 带过来的文档，不内置任何一份");
   }
 
   let decoded = "";
@@ -60,9 +75,9 @@ export function readStartMs(search: string): number {
   return Number.isInteger(value) && value >= 0 ? value : 0;
 }
 
-export function readDocResult(search: string): DocResult {
+export function readDocResult(search: string, hash = ""): DocResult {
   try {
-    return { ok: true, doc: parseDocFromSearch(search) };
+    return { ok: true, doc: parseDocFromSearch(search, hash) };
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) };
   }

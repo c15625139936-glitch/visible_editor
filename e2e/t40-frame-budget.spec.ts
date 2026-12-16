@@ -41,9 +41,10 @@ test.describe("帧预算（T40 显示路径）", () => {
     page.on("pageerror", (err) => {
       console.log(`[pageerror] ${err.message}`);
     });
-    // 180 档的 doc 比 60 档长约 3 倍：先把 URL 长度打出来，再看 goto 能不能过
-    console.log(`[url-len] ${String(DOC_PARAM.length)}`);
-    const response = await page.goto(`${PLAYER_URL}/?doc=${DOC_PARAM}`, { waitUntil: "domcontentloaded" });
+    // 180 档的 doc 长约 45.8KB：`?doc=` 会撞 dev server 的 16KB 请求行上限（431），
+    // 所以走 `#doc=` —— fragment 不进请求行。先把长度打出来，读数比断言先说话。
+    console.log(`[frag-len] ${String(DOC_PARAM.length)}`);
+    const response = await page.goto(`${PLAYER_URL}/#doc=${DOC_PARAM}`, { waitUntil: "domcontentloaded" });
     console.log(`[goto] status=${String(response?.status() ?? "null")}`);
 
     const body = await page.evaluate(() => document.body.innerText);

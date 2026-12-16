@@ -134,3 +134,29 @@ describe("?t= 起始定位（判据输入，不是进度条）", () => {
     expect(readStartMs("?t=abc")).toBe(0);
   });
 });
+
+describe("T40-e：`#doc=` 片段承载超长文档", () => {
+  it("只有 #doc= 也能解析出文档", () => {
+    const doc = parseDocFromSearch("", `#doc=${toParam(MINI)}`);
+    expect(doc.id).toBe("doc-player-test");
+  });
+
+  it("?doc= 与 #doc= 同现：查询串优先，片段不参与", () => {
+    // 片段故意给非法 base64：若被读到就会抛错，绿了就证明优先级生效
+    const doc = parseDocFromSearch(`?doc=${toParam(MINI)}`, "#doc=!!!not-base64!!!");
+    expect(doc.id).toBe("doc-player-test");
+  });
+
+  it("两者都没有时报错文案同时点名 ?doc= 与 #doc=", () => {
+    expect(() => parseDocFromSearch("", "")).toThrow(/#doc=/u);
+    expect(() => parseDocFromSearch("", "#t=0")).toThrow(/#doc=/u);
+  });
+
+  it("readDocResult 同样认片段，失败转 message 不抛", () => {
+    expect(readDocResult("", `#doc=${toParam(MINI)}`).ok).toBe(true);
+    const bad = readDocResult("", "#doc=%%%");
+    expect(bad.ok).toBe(false);
+    if (bad.ok) return;
+    expect(bad.message).toContain("base64url");
+  });
+});

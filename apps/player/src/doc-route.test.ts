@@ -43,3 +43,17 @@ describe("resolvePlayerSource", () => {
     expect(resolvePlayerSource("")).toEqual({ kind: "doc" });
   });
 });
+
+describe("T40-e：`#doc=` 同样让位于令牌", () => {
+  it("?s= 与 #doc= 同现：令牌胜出，并上报忽略了 doc 参数", () => {
+    const source = resolvePlayerSource(`?s=${TOKEN}`, `#doc=${DOC}`);
+    expect(source.kind).toBe("share");
+    if (source.kind !== "share") throw new Error("应为 share");
+    expect(source.ignoredDocParam).toBe(true);
+  });
+
+  it("只有 #doc=：走 doc 分支", () => {
+    const source = resolvePlayerSource("", `#doc=${DOC}`);
+    expect(source.kind).toBe("doc");
+  });
+});
