@@ -1,8 +1,9 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
+import { resolvePlayerSource } from "./doc-route.ts";
 import { readDocResult, readStartMs, type DocResult } from "./doc-source.ts";
-import { fetchSharedDoc, readShareToken } from "./share-doc.ts";
+import { fetchSharedDoc } from "./share-doc.ts";
 
 const container = document.getElementById("root");
 if (container === null) throw new Error("index.html 缺少 #root 容器");
@@ -13,6 +14,8 @@ const startMs = readStartMs(search);
 
 const rawEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
 const SUPABASE_URL = rawEnv["VITE_SUPABASE_URL"] ?? "";
+/** 公开 anon key：网关校验 API key 用，不是密钥（见 share-doc.ts 的 ShareDocConfig） */
+const SUPABASE_ANON_KEY = rawEnv["VITE_SUPABASE_ANON_KEY"] ?? "";
 
 function render(docResult: DocResult): void {
   root.render(
@@ -22,12 +25,17 @@ function render(docResult: DocResult): void {
   );
 }
 
-// 两条入口互斥：`?doc=` 同步就有结果；`?s=` 要等一次网络往返，所以先给占位再换真内容。
+// 两条入口互斥，**裁决在 doc-route 里写死**（T36-d）：`?s=` 优先、`?doc=` 让位给撤回语义。
+// `?doc=` 同步就有结果；`?s=` 要等一次网络往返，所以先给占位再换真内容——
 // 占位不是好看：白屏期间「打不开」与「正在开」在界面上无法区分。
-const token = readShareToken(search);
-if (token === null) {
+const source = resolvePlayerSource(search);
+if (source.kind === "doc") {
   render(readDocResult(search));
 } else {
+  if (source.ignoredDocParam) {
+    // 被忽略的参数不静默丢：URL 里明明写着 doc，却播了令牌那份，必须留一条可查的痕迹
+    console.info("[player] ?s= 优先，已忽略 URL 里的 ?doc=");
+  }
   root.render(
     <StrictMode>
       <div data-role="player-loading" style={{ padding: 16, fontFamily: "system-ui, sans-serif" }}>
@@ -35,7 +43,7 @@ if (token === null) {
       </div>
     </StrictMode>,
   );
-  void fetchSharedDoc(token, SUPABASE_URL).then((result) => {
+  void fetchSharedDoc(source.token, { url: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY }).then((result) => {
     // ShareDocResult 与 DocResult 同构（多一个 version）：App 只吃 doc/message 两态
     render(result);
   });

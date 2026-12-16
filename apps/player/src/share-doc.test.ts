@@ -10,6 +10,8 @@ import { SHARE_NOT_FOUND_MESSAGE, fetchSharedDoc, readShareToken, shareDocEndpoi
 
 const TOKEN = "a".repeat(64);
 const BASE = "http://127.0.0.1:54321";
+const ANON = "anon-key-for-tests";
+const CFG = { url: BASE, anonKey: ANON };
 
 const DOC_JSON = {
   version: 1,
@@ -58,37 +60,37 @@ describe("fetchSharedDoc 的状态翻译", () => {
       called += 1;
       return Promise.resolve(new Response("{}"));
     }) as unknown as typeof fetch;
-    const result = await fetchSharedDoc("short", BASE, spy);
+    const result = await fetchSharedDoc("short", CFG, spy);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.message).toContain("长度不合法");
     expect(called).toBe(0);
   });
 
   it("缺 VITE_SUPABASE_URL 时说清楚缺什么", async () => {
-    const result = await fetchSharedDoc(TOKEN, "", fakeFetch(200, {}));
+    const result = await fetchSharedDoc(TOKEN, { url: "", anonKey: ANON }, fakeFetch(200, {}));
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.message).toContain("VITE_SUPABASE_URL");
   });
 
   it("404 → 与后端同一句话，不区分「不存在/已撤/已过期」", async () => {
-    const result = await fetchSharedDoc(TOKEN, BASE, fakeFetch(404, { error: "share_not_found" }));
+    const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(404, { error: "share_not_found" }));
     expect(result).toEqual({ ok: false, message: SHARE_NOT_FOUND_MESSAGE });
   });
 
   it("400 → 令牌本身不合法", async () => {
-    const result = await fetchSharedDoc(TOKEN, BASE, fakeFetch(400, { error: "invalid_token" }));
+    const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(400, { error: "invalid_token" }));
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.message).toContain("不是合法的分享令牌");
   });
 
   it("其它非 2xx 带上状态码，便于对着服务端日志查", async () => {
-    const result = await fetchSharedDoc(TOKEN, BASE, fakeFetch(500, { error: "lookup_failed" }));
+    const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(500, { error: "lookup_failed" }));
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.message).toContain("HTTP 500");
   });
 
   it("200 → parseDoc 出文档，version 一并带回", async () => {
-    const result = await fetchSharedDoc(TOKEN, BASE, fakeFetch(200, { doc: DOC_JSON, version: 1 }));
+    const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(200, { doc: DOC_JSON, version: 1 }));
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect((result.doc as Doc).id).toBe("doc_seed");
@@ -96,8 +98,42 @@ describe("fetchSharedDoc 的状态翻译", () => {
     }
   });
 
+  it("缺 VITE_SUPABASE_ANON_KEY 时说清楚缺什么：网关校验 API key，裸请求会 401", async () => {
+    let called = 0;
+    const spy = (() => {
+      called += 1;
+      return Promise.resolve(new Response("{}"));
+    }) as unknown as typeof fetch;
+    const result = await fetchSharedDoc(TOKEN, { url: BASE, anonKey: "" }, spy);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toContain("VITE_SUPABASE_ANON_KEY");
+    expect(called).toBe(0);
+  });
+
+  it("请求带 apikey 与 Authorization: Bearer <anonKey>（网关靠它们放行，不是靠令牌）", async () => {
+    // 用数组而不是 `let seen: Headers | null`：TS 不跨回调追踪赋值，
+    // 声明后立刻被赋 null 的变量在回调之后仍按 `null` 收窄，`seen?.get` 会退化成 `never`。
+    const seen: Headers[] = [];
+    const spy = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push(new Headers(init?.headers));
+      return Promise.resolve(
+        new Response(JSON.stringify({ doc: DOC_JSON, version: 1 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    }) as unknown as typeof fetch;
+    const result = await fetchSharedDoc(TOKEN, CFG, spy);
+    expect(result.ok).toBe(true);
+    expect(seen.length).toBe(1);
+    const first = seen[0];
+    expect(first?.get("apikey")).toBe(ANON);
+    expect(first?.get("authorization")).toBe(`Bearer ${ANON}`);
+    expect(first?.get("accept")).toBe("application/json");
+  });
+
   it("200 但 doc 不合法 → 报「文档不合法」，不当可用文档播", async () => {
-    const result = await fetchSharedDoc(TOKEN, BASE, fakeFetch(200, { doc: { nope: true }, version: 1 }));
+    const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(200, { doc: { nope: true }, version: 1 }));
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.message).toContain("文档不合法");
   });
