@@ -91,7 +91,7 @@ index 0000000..bfe0c32
 +  return { kind: "share", token, ignoredDocParam: docParam !== "" };
 +}
 diff --git a/apps/player/src/main.tsx b/apps/player/src/main.tsx
-index 9fceef7..2ff0fd8 100644
+index 9fceef7..308830c 100644
 --- a/apps/player/src/main.tsx
 +++ b/apps/player/src/main.tsx
 @@ -1,8 +1,9 @@
@@ -105,7 +105,16 @@ index 9fceef7..2ff0fd8 100644
  
  const container = document.getElementById("root");
  if (container === null) throw new Error("index.html 缺少 #root 容器");
-@@ -22,12 +23,17 @@ function render(docResult: DocResult): void {
+@@ -13,6 +14,8 @@ const startMs = readStartMs(search);
+ 
+ const rawEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+ const SUPABASE_URL = rawEnv["VITE_SUPABASE_URL"] ?? "";
++/** 公开 anon key：网关校验 API key 用，不是密钥（见 share-doc.ts 的 ShareDocConfig） */
++const SUPABASE_ANON_KEY = rawEnv["VITE_SUPABASE_ANON_KEY"] ?? "";
+ 
+ function render(docResult: DocResult): void {
+   root.render(
+@@ -22,12 +25,17 @@ function render(docResult: DocResult): void {
    );
  }
  
@@ -126,15 +135,183 @@ index 9fceef7..2ff0fd8 100644
    root.render(
      <StrictMode>
        <div data-role="player-loading" style={{ padding: 16, fontFamily: "system-ui, sans-serif" }}>
-@@ -35,7 +41,7 @@ if (token === null) {
+@@ -35,7 +43,7 @@ if (token === null) {
        </div>
      </StrictMode>,
    );
 -  void fetchSharedDoc(token, SUPABASE_URL).then((result) => {
-+  void fetchSharedDoc(source.token, SUPABASE_URL).then((result) => {
++  void fetchSharedDoc(source.token, { url: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY }).then((result) => {
      // ShareDocResult 与 DocResult 同构（多一个 version）：App 只吃 doc/message 两态
      render(result);
    });
+diff --git a/apps/player/src/share-doc.test.ts b/apps/player/src/share-doc.test.ts
+index ff0f236..f73b41a 100644
+--- a/apps/player/src/share-doc.test.ts
++++ b/apps/player/src/share-doc.test.ts
+@@ -10,6 +10,8 @@ import { SHARE_NOT_FOUND_MESSAGE, fetchSharedDoc, readShareToken, shareDocEndpoi
+ 
+ const TOKEN = "a".repeat(64);
+ const BASE = "http://127.0.0.1:54321";
++const ANON = "anon-key-for-tests";
++const CFG = { url: BASE, anonKey: ANON };
+ 
+ const DOC_JSON = {
+   version: 1,
+@@ -58,37 +60,37 @@ describe("fetchSharedDoc 的状态翻译", () => {
+       called += 1;
+       return Promise.resolve(new Response("{}"));
+     }) as unknown as typeof fetch;
+-    const result = await fetchSharedDoc("short", BASE, spy);
++    const result = await fetchSharedDoc("short", CFG, spy);
+     expect(result.ok).toBe(false);
+     if (!result.ok) expect(result.message).toContain("长度不合法");
+     expect(called).toBe(0);
+   });
+ 
+   it("缺 VITE_SUPABASE_URL 时说清楚缺什么", async () => {
+-    const result = await fetchSharedDoc(TOKEN, "", fakeFetch(200, {}));
++    const result = await fetchSharedDoc(TOKEN, { url: "", anonKey: ANON }, fakeFetch(200, {}));
+     expect(result.ok).toBe(false);
+     if (!result.ok) expect(result.message).toContain("VITE_SUPABASE_URL");
+   });
+ 
+   it("404 → 与后端同一句话，不区分「不存在/已撤/已过期」", async () => {
+-    const result = await fetchSharedDoc(TOKEN, BASE, fakeFetch(404, { error: "share_not_found" }));
++    const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(404, { error: "share_not_found" }));
+     expect(result).toEqual({ ok: false, message: SHARE_NOT_FOUND_MESSAGE });
+   });
+ 
+   it("400 → 令牌本身不合法", async () => {
+-    const result = await fetchSharedDoc(TOKEN, BASE, fakeFetch(400, { error: "invalid_token" }));
++    const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(400, { error: "invalid_token" }));
+     expect(result.ok).toBe(false);
+     if (!result.ok) expect(result.message).toContain("不是合法的分享令牌");
+   });
+ 
+   it("其它非 2xx 带上状态码，便于对着服务端日志查", async () => {
+-    const result = await fetchSharedDoc(TOKEN, BASE, fakeFetch(500, { error: "lookup_failed" }));
++    const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(500, { error: "lookup_failed" }));
+     expect(result.ok).toBe(false);
+     if (!result.ok) expect(result.message).toContain("HTTP 500");
+   });
+ 
+   it("200 → parseDoc 出文档，version 一并带回", async () => {
+-    const result = await fetchSharedDoc(TOKEN, BASE, fakeFetch(200, { doc: DOC_JSON, version: 1 }));
++    const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(200, { doc: DOC_JSON, version: 1 }));
+     expect(result.ok).toBe(true);
+     if (result.ok) {
+       expect((result.doc as Doc).id).toBe("doc_seed");
+@@ -96,8 +98,38 @@ describe("fetchSharedDoc 的状态翻译", () => {
+     }
+   });
+ 
++  it("缺 VITE_SUPABASE_ANON_KEY 时说清楚缺什么：网关校验 API key，裸请求会 401", async () => {
++    let called = 0;
++    const spy = (() => {
++      called += 1;
++      return Promise.resolve(new Response("{}"));
++    }) as unknown as typeof fetch;
++    const result = await fetchSharedDoc(TOKEN, { url: BASE, anonKey: "" }, spy);
++    expect(result.ok).toBe(false);
++    if (!result.ok) expect(result.message).toContain("VITE_SUPABASE_ANON_KEY");
++    expect(called).toBe(0);
++  });
++
++  it("请求带 apikey 与 Authorization: Bearer <anonKey>（网关靠它们放行，不是靠令牌）", async () => {
++    let seen: Headers | null = null;
++    const spy = ((_input: RequestInfo | URL, init?: RequestInit) => {
++      seen = new Headers(init?.headers);
++      return Promise.resolve(
++        new Response(JSON.stringify({ doc: DOC_JSON, version: 1 }), {
++          status: 200,
++          headers: { "content-type": "application/json" },
++        }),
++      );
++    }) as unknown as typeof fetch;
++    const result = await fetchSharedDoc(TOKEN, CFG, spy);
++    expect(result.ok).toBe(true);
++    expect(seen?.get("apikey")).toBe(ANON);
++    expect(seen?.get("authorization")).toBe(`Bearer ${ANON}`);
++    expect(seen?.get("accept")).toBe("application/json");
++  });
++
+   it("200 但 doc 不合法 → 报「文档不合法」，不当可用文档播", async () => {
+-    const result = await fetchSharedDoc(TOKEN, BASE, fakeFetch(200, { doc: { nope: true }, version: 1 }));
++    const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(200, { doc: { nope: true }, version: 1 }));
+     expect(result.ok).toBe(false);
+     if (!result.ok) expect(result.message).toContain("文档不合法");
+   });
+diff --git a/apps/player/src/share-doc.ts b/apps/player/src/share-doc.ts
+index 13d3911..876f516 100644
+--- a/apps/player/src/share-doc.ts
++++ b/apps/player/src/share-doc.ts
+@@ -10,6 +10,8 @@
+  * ② 404 一律同一句文案：服务端刻意不区分「不存在 / 已撤 / 已过期 / 项目已回收」，
+  *    客户端也不许替它区分——一区分就等于把枚举做成 UI 能力；
+  * ③ 200 的 body 必须过 parseDoc：链接是外部输入，不能当可信 doc 直接用。
++ * ④ 请求必须带 Supabase 的**公开** anon key（`apikey` + `Authorization: Bearer`）：
++ *    网关默认校验 API key，裸请求是 401——第一次真栈 e2e 就撞在这条上。
+  */
+ import { parseDoc } from "@repo/schema";
+ import type { Doc } from "@repo/schema";
+@@ -21,6 +23,20 @@ export type ShareDocResult =
+ const TOKEN_MIN = 32;
+ const TOKEN_MAX = 128;
+ 
++/**
++ * 分享接口的调用配置。
++ *
++ * `anonKey` 是 Supabase 的**公开** anon key：每个 Supabase web 应用都会把它打进前端包，
++ * 它不是密钥——真正的凭据是分享令牌本身，service role 只在 Deno 侧。
++ * 但 Edge Function 网关默认校验 API key（`apikey` 头或 `Authorization: Bearer <key>`），
++ * 裸请求直接 401。所以这一层必须带它，并且**缺了就早退**：
++ * 让 401 以「HTTP 401」这种无名形式出现在播放页上，排查会从"缺配置"漂到"服务端挂了"。
++ */
++export interface ShareDocConfig {
++  readonly url: string;
++  readonly anonKey: string;
++}
++
+ export const SHARE_NOT_FOUND_MESSAGE = "分享链接已失效或已被撤回";
+ 
+ /** `?s=` 令牌；没有或空白一律 null（空白当没写，不当「长度非法的令牌」） */
+@@ -37,12 +53,18 @@ export function shareDocEndpoint(baseUrl: string, token: string): string {
+ 
+ export async function fetchSharedDoc(
+   token: string,
+-  baseUrl: string,
++  config: ShareDocConfig,
+   fetchImpl: typeof fetch = fetch,
+ ): Promise<ShareDocResult> {
+-  if (baseUrl === "") {
++  if (config.url === "") {
+     return { ok: false, message: "缺少 VITE_SUPABASE_URL：播放页无法解析分享令牌" };
+   }
++  if (config.anonKey === "") {
++    return {
++      ok: false,
++      message: "缺少 VITE_SUPABASE_ANON_KEY：Edge Function 网关校验 API key，裸请求会 401",
++    };
++  }
+   if (token.length < TOKEN_MIN || token.length > TOKEN_MAX) {
+     return {
+       ok: false,
+@@ -52,8 +74,13 @@ export async function fetchSharedDoc(
+ 
+   let response: Response;
+   try {
+-    response = await fetchImpl(shareDocEndpoint(baseUrl, token), {
+-      headers: { accept: "application/json" },
++    response = await fetchImpl(shareDocEndpoint(config.url, token), {
++      // 两个头都带：网关接受 `apikey` 或 `Authorization`，而 supabase-js 自己也是这么发的
++      headers: {
++        accept: "application/json",
++        apikey: config.anonKey,
++        authorization: `Bearer ${config.anonKey}`,
++      },
+     });
+   } catch (error) {
+     return { ok: false, message: `解析分享令牌失败：${error instanceof Error ? error.message : String(error)}` };
 diff --git a/e2e/t36d-share-flow.spec.ts b/e2e/t36d-share-flow.spec.ts
 new file mode 100644
 index 0000000..4d14883
