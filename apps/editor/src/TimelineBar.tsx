@@ -37,8 +37,16 @@ import { useEditor } from "./app-provider.tsx";
 const WRAP_STYLE: CSSProperties = { width: "100%", height: "100%", minWidth: 0 };
 
 export function TimelineBar(): ReactNode {
-  const { doc, selectedSceneId, playheadMs, seekTo, applyDocCommands, reportCommandError, selectKeyframe } =
-    useEditor();
+  const {
+    doc,
+    selectedSceneId,
+    playheadMs,
+    seekTo,
+    applyDocCommands,
+    reportCommandError,
+    selectKeyframe,
+    selectAudio,
+  } = useEditor();
   const sceneId = selectedSceneId;
 
   const onBlockMove = useCallback(
@@ -99,6 +107,7 @@ export function TimelineBar(): ReactNode {
         onKeyframeRemove={onKeyframeRemove}
         onKeyframeSelect={selectKeyframe}
         onAudioRemove={onAudioRemove}
+        onAudioSelect={selectAudio}
       />
     </div>
   );

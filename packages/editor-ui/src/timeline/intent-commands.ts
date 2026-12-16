@@ -43,6 +43,60 @@ export function sceneStartOf(doc: Doc, sceneId: string): number | null {
   return sceneStarts(doc.scenes)[index] ?? null;
 }
 
+/** 音频属性补丁：右栏 Inspector 用，只开放 4 个可视化字段（`src` 归素材库） */
+export interface AudioPatchTarget {
+  readonly sceneId: string;
+  readonly audioId: string;
+}
+
+const AUDIO_PANEL_PATHS = new Set(["volume", "loop", "fadeIn", "fadeOut"]);
+
+/**
+ * 右栏改音频属性 → `audio.patch`。
+ *
+ * 值域在这里先拦一次（音量 0–1、淡入淡出非负整数且不超场景时长），
+ * 因为 `audio.patch` 的失败只会说"场景校验失败"，界面上看不出该改哪一项。
+ * 与当前值相同返回空命令（不 produce 空历史）。
+ */
+export function audioPatchCommand(
+  doc: Doc,
+  target: AudioPatchTarget,
+  path: string,
+  value: unknown,
+): IntentCommandResult {
+  if (!AUDIO_PANEL_PATHS.has(path)) {
+    return { ok: false, reason: `右栏不开放该字段：${path}` };
+  }
+  const scene = doc.scenes.find((item) => item.id === target.sceneId);
+  if (scene === undefined) return { ok: false, reason: `场景不存在：${target.sceneId}` };
+  const cue = scene.audio.find((item) => item.id === target.audioId);
+  if (cue === undefined) return { ok: false, reason: `音频条不存在：${target.audioId}` };
+
+  if (path === "volume") {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
+      return { ok: false, reason: `音量须在 0–1 之间：${String(value)}` };
+    }
+  }
+  if (path === "loop") {
+    if (typeof value !== "boolean") return { ok: false, reason: "循环只能是开 / 关" };
+  }
+  if (path === "fadeIn" || path === "fadeOut") {
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+      return { ok: false, reason: `淡入淡出须是非负整数毫秒：${String(value)}` };
+    }
+    if (value > scene.duration) {
+      return { ok: false, reason: `淡入淡出不能超过场景时长 ${scene.duration}ms：${String(value)}ms` };
+    }
+  }
+
+  const current = (cue as unknown as Record<string, unknown>)[path];
+  if (current === value) return { ok: true, commands: [] };
+  return {
+    ok: true,
+    commands: [{ kind: "audio.patch", sceneId: target.sceneId, cueId: target.audioId, path, value }],
+  };
+}
+
 /** 音频条删除目标：只认 (场景, cue id)，不认下标——下标会随删除漂移 */
 export interface AudioRemoveTarget {
   readonly sceneId: string;

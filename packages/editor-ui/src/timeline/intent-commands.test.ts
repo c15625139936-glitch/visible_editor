@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { safeParseDoc } from "@repo/schema";
 import type { Doc } from "@repo/schema";
-import { audioRemoveCommand, audioTrimStartCommands, moveIntentToCommands } from "./intent-commands";
+import { audioPatchCommand, audioRemoveCommand, audioTrimStartCommands, moveIntentToCommands } from "./intent-commands";
 import type { BlockMoveIntent } from "./interaction";
 
 /** 两个场景：s1 占 0–5000，s2 从 5000 起；s2 里有一个元素、一条音频、一条关键帧轨 */
@@ -432,5 +432,66 @@ describe("音频条可写回（TML-10b）", () => {
       commands: [{ kind: "audio.remove", sceneId: "s2", cueId: "cue" }],
     });
     expect(audioRemoveCommand({ sceneId: "s2", audioId: "" }).ok).toBe(false);
+  });
+});
+
+describe("audioPatchCommand（TML-10b2 右栏）", () => {
+  const target = { sceneId: "s2", audioId: "cue" };
+
+  it("四个字段各出一条 audio.patch", () => {
+    const doc = makeDoc();
+    for (const [path, value] of [["volume", 0.35], ["loop", true], ["fadeIn", 120], ["fadeOut", 400]] as const) {
+      const mapped = audioPatchCommand(doc, target, path, value);
+      expect(mapped.ok).toBe(true);
+      if (!mapped.ok) return;
+      expect(mapped.commands).toEqual([{ kind: "audio.patch", sceneId: "s2", cueId: "cue", path, value }]);
+    }
+  });
+
+  it("与原值相同 → 空命令（不产生空历史）", () => {
+    const doc = makeDoc();
+    const mapped = audioPatchCommand(doc, target, "volume", 1);
+    expect(mapped.ok).toBe(true);
+    if (!mapped.ok) return;
+    expect(mapped.commands).toHaveLength(0);
+  });
+
+  it("右栏不开放 src / start / duration / id", () => {
+    const doc = makeDoc();
+    for (const path of ["src", "start", "duration", "id"]) {
+      const mapped = audioPatchCommand(doc, target, path, 1);
+      expect(mapped.ok).toBe(false);
+      if (mapped.ok) return;
+      expect(mapped.reason).toContain("右栏不开放该字段");
+    }
+  });
+
+  it("音量越界、淡入超场景时长、类型不对都给中文原因", () => {
+    const doc = makeDoc();
+    const cases: Array<[string, unknown, string]> = [
+      ["volume", 1.5, "音量须在 0–1"],
+      ["volume", -0.1, "音量须在 0–1"],
+      ["loop", "yes", "循环只能是开 / 关"],
+      ["fadeIn", 10.5, "非负整数毫秒"],
+      ["fadeOut", 5000, "不能超过场景时长"],
+    ];
+    for (const [path, value, expected] of cases) {
+      const mapped = audioPatchCommand(doc, target, path, value);
+      expect(mapped.ok).toBe(false);
+      if (mapped.ok) return;
+      expect(mapped.reason).toContain(expected);
+    }
+  });
+
+  it("场景或 cue 不存在 → 中文 NOT_FOUND 口径", () => {
+    const doc = makeDoc();
+    const noScene = audioPatchCommand(doc, { sceneId: "s9", audioId: "cue" }, "volume", 0.5);
+    expect(noScene.ok).toBe(false);
+    if (noScene.ok) return;
+    expect(noScene.reason).toContain("场景不存在");
+    const noCue = audioPatchCommand(doc, { sceneId: "s2", audioId: "ghost" }, "volume", 0.5);
+    expect(noCue.ok).toBe(false);
+    if (noCue.ok) return;
+    expect(noCue.reason).toContain("音频条不存在");
   });
 });

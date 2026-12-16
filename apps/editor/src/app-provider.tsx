@@ -81,6 +81,10 @@ export interface EditorContextValue {
   selectedKeyframe: KeyframeSelection | null;
   /** 选中 / 取消选中一条关键帧（单击时间轴圆点触发） */
   selectKeyframe: (target: KeyframeSelection | null) => void;
+  /** TML-10b2 选中的音频条 id；null 表示未选（右栏不显示音频区） */
+  selectedAudioId: string | null;
+  /** 选中 / 取消选中一条音频条（单击时间轴音频块触发） */
+  selectAudio: (target: { readonly sceneId: string; readonly audioId: string } | null) => void;
   /** T33-c 2a 保存状态；未注入 saveTarget 时为 null（界面不展示保存徽标） */
   saveStatus: AutosaveStatus | null;
   /** T33-c 2b 冲突时服务器版本号；无冲突为 null */
@@ -190,6 +194,11 @@ export function EditorProvider({
     initialSelectedId === null ? [] : [initialSelectedId],
   );
   const [selectedKeyframe, setSelectedKeyframe] = useState<KeyframeSelection | null>(null);
+  /** TML-10b2：选中的音频条（只存 id，本体每次从 doc 查，避免持有副本） */
+  const [selectedAudio, setSelectedAudio] = useState<{
+    readonly sceneId: string;
+    readonly audioId: string;
+  } | null>(null);
   const [selectedSceneId, setSelectedSceneId] = useState<string>(() =>
     firstSceneIdOf(store.getDoc()),
   );
@@ -225,6 +234,14 @@ export function EditorProvider({
     if (alive.length === selectedElementIds.length) return;
     setSelectedElementIds(alive);
   }, [scene, selectedElementIds]);
+
+  // TML-10b2：选中的音频条被删（或换场景 / 换文档）时清掉，否则右栏会改一条不存在的 cue
+  useEffect(() => {
+    if (selectedAudio === null) return;
+    const owner = doc.scenes.find((item) => item.id === selectedAudio.sceneId);
+    if (owner !== undefined && owner.audio.some((cue) => cue.id === selectedAudio.audioId)) return;
+    setSelectedAudio(null);
+  }, [doc, selectedAudio]);
 
   // store 是文档与历史深度的唯一通知源；卸载时退订
   useEffect(
@@ -574,6 +591,13 @@ export function EditorProvider({
     setSelectedKeyframe(target);
   }, []);
 
+  const selectAudio = useCallback(
+    (target: { readonly sceneId: string; readonly audioId: string } | null): void => {
+      setSelectedAudio(target);
+    },
+    [],
+  );
+
   const value = useMemo<EditorContextValue>(
     () => ({
       doc,
@@ -592,6 +616,8 @@ export function EditorProvider({
       selectMany,
       selectedKeyframe,
       selectKeyframe,
+      selectedAudioId: selectedAudio === null ? null : selectedAudio.audioId,
+      selectAudio,
       saveStatus,
       saveConflict,
       saveDraftOffer,
@@ -626,6 +652,8 @@ export function EditorProvider({
       selectMany,
       selectedKeyframe,
       selectKeyframe,
+      selectedAudio,
+      selectAudio,
       saveStatus,
       saveConflict,
       saveDraftOffer,
