@@ -1,0 +1,181 @@
+diff --git a/apps/player/src/doc-route.test.ts b/apps/player/src/doc-route.test.ts
+index 6c8c48e..f9a5457 100644
+--- a/apps/player/src/doc-route.test.ts
++++ b/apps/player/src/doc-route.test.ts
+@@ -43,3 +43,17 @@ describe("resolvePlayerSource", () => {
+     expect(resolvePlayerSource("")).toEqual({ kind: "doc" });
+   });
+ });
++
++describe("T40-e：`#doc=` 同样让位于令牌", () => {
++  it("?s= 与 #doc= 同现：令牌胜出，并上报忽略了 doc 参数", () => {
++    const source = resolvePlayerSource(`?s=${TOKEN}`, `#doc=${DOC}`);
++    expect(source.kind).toBe("share");
++    if (source.kind !== "share") throw new Error("应为 share");
++    expect(source.ignoredDocParam).toBe(true);
++  });
++
++  it("只有 #doc=：走 doc 分支", () => {
++    const source = resolvePlayerSource("", `#doc=${DOC}`);
++    expect(source.kind).toBe("doc");
++  });
++});
+diff --git a/apps/player/src/doc-route.ts b/apps/player/src/doc-route.ts
+index bfe0c32..cf88d14 100644
+--- a/apps/player/src/doc-route.ts
++++ b/apps/player/src/doc-route.ts
+@@ -14,7 +14,11 @@
+  *
+  * 同时把「有没有忽略 doc 参数」如实告诉调用方：静默丢弃一个用户写进 URL 的参数，
+  * 排查时会变成"页面不听话"这种无法定位的现象。
++ *
++ * `#doc=`（T40-e）与 `?doc=` 是同一种"客户端自带快照"，因此**同样让位于令牌**：
++ * 撤回语义不看参数藏在哪个容器里，只看它是不是客户端自带的。
+  */
++import { readDocParam } from "./doc-source.ts";
+ import { readShareToken } from "./share-doc.ts";
+ 
+ export type PlayerSource =
+@@ -26,10 +30,9 @@ export type PlayerSource =
+     }
+   | { readonly kind: "doc" };
+ 
+-export function resolvePlayerSource(search: string): PlayerSource {
++export function resolvePlayerSource(search: string, hash = ""): PlayerSource {
+   // 复用 readShareToken：空白 `?s=` 当没写（判定与令牌长度校验只能有一套）
+   const token = readShareToken(search);
+   if (token === null) return { kind: "doc" };
+-  const docParam = (new URLSearchParams(search).get("doc") ?? "").trim();
+-  return { kind: "share", token, ignoredDocParam: docParam !== "" };
++  return { kind: "share", token, ignoredDocParam: readDocParam(search, hash) !== "" };
+ }
+diff --git a/apps/player/src/doc-source.test.ts b/apps/player/src/doc-source.test.ts
+index 4a7635e..cad058b 100644
+--- a/apps/player/src/doc-source.test.ts
++++ b/apps/player/src/doc-source.test.ts
+@@ -134,3 +134,29 @@ describe("?t= 起始定位（判据输入，不是进度条）", () => {
+     expect(readStartMs("?t=abc")).toBe(0);
+   });
+ });
++
++describe("T40-e：`#doc=` 片段承载超长文档", () => {
++  it("只有 #doc= 也能解析出文档", () => {
++    const doc = parseDocFromSearch("", `#doc=${toParam(MINI)}`);
++    expect(doc.id).toBe("doc-player-test");
++  });
++
++  it("?doc= 与 #doc= 同现：查询串优先，片段不参与", () => {
++    // 片段故意给非法 base64：若被读到就会抛错，绿了就证明优先级生效
++    const doc = parseDocFromSearch(`?doc=${toParam(MINI)}`, "#doc=!!!not-base64!!!");
++    expect(doc.id).toBe("doc-player-test");
++  });
++
++  it("两者都没有时报错文案同时点名 ?doc= 与 #doc=", () => {
++    expect(() => parseDocFromSearch("", "")).toThrow(/#doc=/u);
++    expect(() => parseDocFromSearch("", "#t=0")).toThrow(/#doc=/u);
++  });
++
++  it("readDocResult 同样认片段，失败转 message 不抛", () => {
++    expect(readDocResult("", `#doc=${toParam(MINI)}`).ok).toBe(true);
++    const bad = readDocResult("", "#doc=%%%");
++    expect(bad.ok).toBe(false);
++    if (bad.ok) return;
++    expect(bad.message).toContain("base64url");
++  });
++});
+diff --git a/apps/player/src/doc-source.ts b/apps/player/src/doc-source.ts
+index 100b20e..c8d9ec6 100644
+--- a/apps/player/src/doc-source.ts
++++ b/apps/player/src/doc-source.ts
+@@ -1,5 +1,5 @@
+ /**
+- * 播放页的文档来源：只认 URL 里的 `?doc=`（T33 §1.4）。
++ * 播放页的文档来源：`?doc=` 与 `#doc=` 两个容器（T33 §1.4 / T40-e）。
+  *
+  * 编码器在 `apps/editor/src/share-link.ts` 一处、解码器在本文件一处——**没有第三份**。
+  * 播放页不许 import 编辑器的源码（app 依赖 app 会让 vite 跨包构建断），也不许自带
+@@ -25,10 +25,25 @@ function base64UrlToBytes(value: string): Uint8Array {
+   return bytes;
+ }
+ 
+-export function parseDocFromSearch(search: string): Doc {
+-  const raw = new URLSearchParams(search).get("doc");
+-  if (raw === null || raw === "") {
+-    throw new Error("缺少 ?doc= 参数：播放页只播 URL 带过来的文档，不内置任何一份");
++/**
++ * 取出文档参数：先看查询串，再看片段。
++ *
++ * 两个容器承载同一份东西，优先级**查询串在前**——旧链接（`?doc=`）行为不变，
++ * 片段是新入口：fragment 不会进入请求行，所以不受 dev server 16KB 请求行上限的约束
++ * （`?doc=` 在 45798 字符时回 431，见 e2e/t40-frame-budget 的读数）。
++ * 只取一处，不做"合并/拼接"：两份参数拼在一起只会得到一份谁都不认识的 base64。
++ */
++export function readDocParam(search: string, hash = ""): string {
++  const fromQuery = (new URLSearchParams(search).get("doc") ?? "").trim();
++  if (fromQuery !== "") return fromQuery;
++  const fromFragment = (new URLSearchParams(hash.replace(/^#/u, "")).get("doc") ?? "").trim();
++  return fromFragment;
++}
++
++export function parseDocFromSearch(search: string, hash = ""): Doc {
++  const raw = readDocParam(search, hash);
++  if (raw === "") {
++    throw new Error("缺少 ?doc=（或 #doc=）参数：播放页只播 URL 带过来的文档，不内置任何一份");
+   }
+ 
+   let decoded = "";
+@@ -60,9 +75,9 @@ export function readStartMs(search: string): number {
+   return Number.isInteger(value) && value >= 0 ? value : 0;
+ }
+ 
+-export function readDocResult(search: string): DocResult {
++export function readDocResult(search: string, hash = ""): DocResult {
+   try {
+-    return { ok: true, doc: parseDocFromSearch(search) };
++    return { ok: true, doc: parseDocFromSearch(search, hash) };
+   } catch (error) {
+     return { ok: false, message: error instanceof Error ? error.message : String(error) };
+   }
+diff --git a/apps/player/src/main.tsx b/apps/player/src/main.tsx
+index 308830c..9adc7e1 100644
+--- a/apps/player/src/main.tsx
++++ b/apps/player/src/main.tsx
+@@ -10,6 +10,8 @@ if (container === null) throw new Error("index.html 缺少 #root 容器");
+ 
+ const root = createRoot(container);
+ const search = window.location.search;
++/** `#doc=` 承载超长文档：fragment 不进请求行，绕开 dev server 的 16KB 请求行上限（T40-e） */
++const hash = window.location.hash;
+ const startMs = readStartMs(search);
+ 
+ const rawEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+@@ -28,9 +30,9 @@ function render(docResult: DocResult): void {
+ // 两条入口互斥，**裁决在 doc-route 里写死**（T36-d）：`?s=` 优先、`?doc=` 让位给撤回语义。
+ // `?doc=` 同步就有结果；`?s=` 要等一次网络往返，所以先给占位再换真内容——
+ // 占位不是好看：白屏期间「打不开」与「正在开」在界面上无法区分。
+-const source = resolvePlayerSource(search);
++const source = resolvePlayerSource(search, hash);
+ if (source.kind === "doc") {
+-  render(readDocResult(search));
++  render(readDocResult(search, hash));
+ } else {
+   if (source.ignoredDocParam) {
+     // 被忽略的参数不静默丢：URL 里明明写着 doc，却播了令牌那份，必须留一条可查的痕迹
+diff --git a/e2e/t40-frame-budget.spec.ts b/e2e/t40-frame-budget.spec.ts
+index b98184b..5fc097c 100644
+--- a/e2e/t40-frame-budget.spec.ts
++++ b/e2e/t40-frame-budget.spec.ts
+@@ -41,9 +41,10 @@ test.describe("帧预算（T40 显示路径）", () => {
+     page.on("pageerror", (err) => {
+       console.log(`[pageerror] ${err.message}`);
+     });
+-    // 180 档的 doc 比 60 档长约 3 倍：先把 URL 长度打出来，再看 goto 能不能过
+-    console.log(`[url-len] ${String(DOC_PARAM.length)}`);
+-    const response = await page.goto(`${PLAYER_URL}/?doc=${DOC_PARAM}`, { waitUntil: "domcontentloaded" });
++    // 180 档的 doc 长约 45.8KB：`?doc=` 会撞 dev server 的 16KB 请求行上限（431），
++    // 所以走 `#doc=` —— fragment 不进请求行。先把长度打出来，读数比断言先说话。
++    console.log(`[frag-len] ${String(DOC_PARAM.length)}`);
++    const response = await page.goto(`${PLAYER_URL}/#doc=${DOC_PARAM}`, { waitUntil: "domcontentloaded" });
+     console.log(`[goto] status=${String(response?.status() ?? "null")}`);
+ 
+     const body = await page.evaluate(() => document.body.innerText);
