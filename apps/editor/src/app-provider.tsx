@@ -96,6 +96,8 @@ export interface EditorContextValue {
   /** T41-b 版本历史入口；未注入 `saveTarget.versions` 时为 null（顶栏不出现「历史」按钮） */
   versionHistory: VersionHistorySource | null;
   trash: TrashSource | null;
+  /** T36-c 分享入口；未注入 `saveTarget.share` 时为 null（顶栏只能复制本地预览链接） */
+  share: ShareSource | null;
   /** 面板单字段写回（落元素本体） */
   patchField: (elementId: string, path: string, value: unknown) => void;
   /** 批量写回：同一元素的多条路径合并成一次 doc 变更（拖动落地用） */
@@ -137,6 +139,19 @@ export type VersionHistorySource = {
   readonly list: (limit?: number) => Promise<DataResult<DocVersionSummary[]>>;
   readonly rollback: (targetVersion: number) => Promise<DataResult<{ readonly version: number }>>;
   readonly currentVersion: () => number;
+};
+
+/**
+ * T36-c 分享来源。
+ *
+ * `currentVersion` 暴露给界面是为了**先判后调**：版本为 0（云端还没建行）或
+ * 正处在 pending/saving 时，界面必须在发请求之前就拦住并给出人话原因，
+ * 否则会建出一条钉在旧版本的令牌——链接能打开，但内容是上一版，这比失败更难发现。
+ */
+export type ShareSource = {
+  /** 当前会话基线版本（0 = 云端尚未建行） */
+  readonly currentVersion: () => number;
+  readonly create: () => Promise<DataResult<{ readonly token: string; readonly version: number }>>;
 };
 
 const EditorContext = createContext<EditorContextValue | null>(null);
@@ -322,6 +337,28 @@ export function EditorProvider({
       },
     };
   }, [saveTarget, store]);
+
+  /** T36-c：分享令牌。版本号在**调用那一刻**从会话基线取，界面拿不到可缓存的旧值。 */
+  const share = useMemo<ShareSource | null>(() => {
+    const target = saveTarget;
+    const ops = target?.share;
+    if (target === undefined || ops === undefined) return null;
+    return {
+      currentVersion: () => saveRef.current?.version() ?? 0,
+      create: async () => {
+        const docVersion = saveRef.current?.version() ?? 0;
+        if (docVersion <= 0) {
+          return {
+            ok: false as const,
+            error: { code: "VALIDATION" as const, message: "作品尚未保存到云端，无法生成分享链接" },
+          };
+        }
+        const res = await ops.create(target.projectId, docVersion);
+        if (!res.ok) return res;
+        return { ok: true as const, data: { token: res.data.token, version: res.data.docVersion } };
+      },
+    };
+  }, [saveTarget]);
 
   /** T42-b：回收站三个动作。恢复与删除都只回传「成功与否」，界面不解析库行。 */
   const trash = useMemo<TrashSource | null>(() => {
@@ -553,6 +590,7 @@ export function EditorProvider({
       reportCommandError,
       versionHistory,
       trash,
+      share,
     }),
     [
       doc,
@@ -586,6 +624,7 @@ export function EditorProvider({
       reportCommandError,
       versionHistory,
       trash,
+      share,
     ],
   );
 

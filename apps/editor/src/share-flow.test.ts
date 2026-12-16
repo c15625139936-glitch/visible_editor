@@ -1,0 +1,67 @@
+/**
+ * T36-c 分享两条路的纯逻辑。只钉「文案与 URL 不许把两种链接混成一种」，
+ * 真正的建令牌请求在 share-token.test.tsx 里钉接线。
+ */
+import { describe, expect, it } from "vitest";
+import type { AutosaveStatus } from "@repo/data";
+import {
+  SHARE_LABEL,
+  SHARE_LOCAL_LABEL,
+  localPreviewUrl,
+  shareBlocker,
+  shareButtonLabel,
+  shareUrl,
+} from "./share-flow.ts";
+
+function status(state: AutosaveStatus["state"]): AutosaveStatus {
+  return { state };
+}
+
+describe("shareUrl / localPreviewUrl", () => {
+  it("令牌链接用 ?s=，且不夹带 ?doc=", () => {
+    const url = shareUrl("http://localhost:5174/", "abc-DEF_123");
+    expect(url).toBe("http://localhost:5174/?s=abc-DEF_123");
+    expect(url).not.toContain("doc=");
+  });
+
+  it("本地预览链接用 ?doc=，且不夹带 ?s=", () => {
+    const url = localPreviewUrl("http://localhost:5174", "QUJD");
+    expect(url).toBe("http://localhost:5174/?doc=QUJD");
+    expect(url).not.toContain("s=");
+  });
+
+  it("两句话必须肉眼可分（回落态不能冒充分享链接）", () => {
+    expect(shareButtonLabel("token")).toBe(SHARE_LABEL);
+    expect(shareButtonLabel("local")).toBe(SHARE_LOCAL_LABEL);
+    expect(SHARE_LOCAL_LABEL).toContain("未分享");
+    expect(SHARE_LOCAL_LABEL).not.toBe(SHARE_LABEL);
+  });
+});
+
+describe("shareBlocker", () => {
+  it("saved + 已有版本：放行", () => {
+    expect(shareBlocker(status("saved"), 3)).toBeNull();
+  });
+
+  it("idle + 已有版本：也放行（打开文档还没改过，基线是 hydrate 拿到的）", () => {
+    expect(shareBlocker(status("idle"), 3)).toBeNull();
+  });
+
+  it("版本为 0：先拦住，别建一条钉在空版本的令牌", () => {
+    expect(shareBlocker(status("saved"), 0)).toContain("还没在云端建行");
+  });
+
+  it("pending / saving：等这次保存完成，不许拷上一版", () => {
+    expect(shareBlocker(status("pending"), 3)).toContain("等这次保存完成");
+    expect(shareBlocker(status("saving"), 3)).toContain("等这次保存完成");
+  });
+
+  it("冲突与离线优先于「等保存」：它们不会自己好", () => {
+    expect(shareBlocker(status("conflict"), 3)).toContain("保存冲突");
+    expect(shareBlocker(status("offline"), 3)).toContain("离线");
+  });
+
+  it("没有保存会话：明说只能走本地预览", () => {
+    expect(shareBlocker(null, 0)).toContain("本地预览链接");
+  });
+});

@@ -11,6 +11,7 @@ import type {
   DocRecord,
   DocVersionSummary,
   Project,
+  ShareTokenRecord,
   StorageLike,
   TrashedProjectSummary,
 } from "@repo/data";
@@ -30,6 +31,16 @@ export interface VersionHistoryOps {
   ) => Promise<DataResult<DocRecord>>;
 }
 
+/**
+ * T36-c 分享令牌注入形状：只给「按指定版本建一条令牌」。
+ *
+ * 不导出 `revokeShareToken`：撤回的难点不在调接口，而在「哪一条令牌归谁」的界面归属，
+ * 那要单独一刀（T36-e）。现在导出撤回只会得到一个没有消费者的能力。
+ */
+export interface ShareOps {
+  readonly create: (projectId: string, docVersion: number) => Promise<DataResult<ShareTokenRecord>>;
+}
+
 /** T42-b 回收站注入形状。三个动作对应 data 层三个方法，界面不拼 SQL、不猜状态。 */
 export interface TrashOps {
   readonly list: () => Promise<DataResult<TrashedProjectSummary[]>>;
@@ -45,6 +56,8 @@ export interface SaveTarget {
   readonly versions?: VersionHistoryOps | undefined;
   /** 缺省则界面不提供「回收站」与「移到回收站」入口 */
   readonly trash?: TrashOps | undefined;
+  /** 缺省则顶栏只能复制本地预览链接（整份 doc 塞进 URL），按钮文案会明说「未分享」 */
+  readonly share?: ShareOps | undefined;
 }
 
 function memoryStorage(): StorageLike {
