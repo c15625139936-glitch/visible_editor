@@ -1,0 +1,141 @@
+diff --git a/apps/player/src/App.tsx b/apps/player/src/App.tsx
+index 300440b..e76b306 100644
+--- a/apps/player/src/App.tsx
++++ b/apps/player/src/App.tsx
+@@ -19,6 +19,7 @@ import type { Doc } from "@repo/schema";
+ import type { AudioAdapter, ExportProgress } from "@repo/renderer";
+ import { createAudioAdapter, SceneRenderer, ExportCancelledError, exportVideo, planFrames } from "@repo/renderer";
+ import type { DocResult } from "./doc-source.ts";
++import { exportProgressText } from "./export-status.ts";
+ 
+ type Mode = "present" | "film";
+ 
+@@ -314,7 +315,7 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number
+       </div>
+       <div data-role="player-audio" ref={audioLineRef} style={BAR_STYLE}>audio=idle</div>
+       <div data-role="player-export-progress" style={BAR_STYLE}>
+-        {progress === null ? `export=${exporting ? "starting" : "idle"}` : `export=${progress.phase} ${String(progress.framesEncoded)}/${String(progress.framesTotal)} ${String(progress.elapsedMs)}ms`}
++        {exportProgressText(progress, exporting)}
+       </div>
+       {exportLine === "" ? null : <div data-role="player-export-line" style={BAR_STYLE}>{exportLine}</div>}
+       <div data-role="player-stage" style={STAGE_STYLE}>
+diff --git a/apps/player/src/export-status.test.ts b/apps/player/src/export-status.test.ts
+new file mode 100644
+index 0000000..bde13a2
+--- /dev/null
++++ b/apps/player/src/export-status.test.ts
+@@ -0,0 +1,76 @@
++/**
++ * exportProgressText 用例（T37-c）。只钉文案口径：
++ * idle/starting 保持原样（旧断言依赖它）、pct 四舍五入、framesTotal=0 不产出 NaN、
++ * reason 只在非 null 时出现。
++ */
++import { describe, expect, it } from "vitest";
++
++import type { ExportProgress } from "@repo/renderer";
++
++import { exportProgressPercent, exportProgressText } from "./export-status";
++
++function progress(overrides: Partial<ExportProgress> = {}): ExportProgress {
++  return {
++    phase: "encoding",
++    framesTotal: 90,
++    framesEncoded: 12,
++    framesDropped: 0,
++    elapsedMs: 1200,
++    reason: null,
++    ...overrides,
++  };
++}
++
++describe("exportProgressText", () => {
++  it("未开始且未导出 → idle（与旧文案逐字一致）", () => {
++    expect(exportProgressText(null, false)).toBe("export=idle");
++  });
++
++  it("已按下导出但还没有进度 → starting（与旧文案逐字一致）", () => {
++    expect(exportProgressText(null, true)).toBe("export=starting");
++  });
++
++  it("编码中：phase 原文 + 帧数 + 耗时 + pct + dropped", () => {
++    expect(exportProgressText(progress(), false)).toBe(
++      "export=encoding 12/90 1200ms pct=13 dropped=0",
++    );
++  });
++
++  it("丢帧可见", () => {
++    const text = exportProgressText(progress({ framesDropped: 3, framesEncoded: 9 }), true);
++    expect(text).toContain("9/90");
++    expect(text).toContain("dropped=3");
++    expect(text).toContain("pct=10");
++  });
++
++  it("完成：pct=100", () => {
++    const text = exportProgressText(progress({ phase: "done", framesEncoded: 90 }), true);
++    expect(text).toBe("export=done 90/90 1200ms pct=100 dropped=0");
++  });
++
++  it("失败带 reason", () => {
++    const text = exportProgressText(
++      progress({ phase: "failed", reason: "muxer:closed" }),
++      true,
++    );
++    expect(text).toBe("export=failed 12/90 1200ms pct=13 dropped=0 reason=muxer:closed");
++  });
++
++  it("framesTotal=0 时不产出 NaN", () => {
++    const zero = progress({ phase: "rendering", framesTotal: 0, framesEncoded: 0, elapsedMs: 0 });
++    expect(exportProgressPercent(zero)).toBe(0);
++    expect(exportProgressText(zero, true)).toBe("export=rendering 0/0 0ms pct=0 dropped=0");
++    expect(exportProgressText(zero, true)).not.toContain("NaN");
++  });
++});
++
++describe("exportProgressPercent", () => {
++  it("四舍五入到整数", () => {
++    expect(exportProgressPercent(progress({ framesTotal: 3, framesEncoded: 1 }))).toBe(33);
++    expect(exportProgressPercent(progress({ framesTotal: 3, framesEncoded: 2 }))).toBe(67);
++  });
++
++  it("编码数超过规划数时如实算出 >100（暴露规划算错，不静默夹取）", () => {
++    expect(exportProgressPercent(progress({ framesTotal: 10, framesEncoded: 11 }))).toBe(110);
++  });
++});
+diff --git a/apps/player/src/export-status.ts b/apps/player/src/export-status.ts
+new file mode 100644
+index 0000000..40bd5d1
+--- /dev/null
++++ b/apps/player/src/export-status.ts
+@@ -0,0 +1,32 @@
++/**
++ * 导出进度的可读口径（T37-c）。面板原本把 `phase` 原样打出，
++ * 读者只能看到 `export=encoding`，看不出"进度到哪儿、丢了几帧、为什么停"。
++ *
++ * 三条纪律：
++ * - 前缀 `export=` 永远保留，值仍是 `ExportPhase` 原文——e2e 与截图靠它认阶段；
++ *   可读的部分只追加在后面（`pct` / `dropped` / `reason`），不改已有字段语义；
++ * - `framesTotal <= 0` 时进度按 0 算，不产出 `NaN%`（begin 之前 framesTotal 可能是 0）；
++ * - `reason` 只在非 null 时追加，`reason=none` 这类占位不写进面板。
++ */
++import type { ExportProgress } from "@repo/renderer";
++
++/** 已编码帧占规划帧的百分比，0–100 的整数；规划为 0 时取 0 */
++export function exportProgressPercent(progress: ExportProgress): number {
++  if (progress.framesTotal <= 0) return 0;
++  return Math.round((progress.framesEncoded / progress.framesTotal) * 100);
++}
++
++/** `player-export-progress` 的整行文案 */
++export function exportProgressText(progress: ExportProgress | null, exporting: boolean): string {
++  if (progress === null) return `export=${exporting ? "starting" : "idle"}`;
++
++  const parts = [
++    `export=${progress.phase}`,
++    `${String(progress.framesEncoded)}/${String(progress.framesTotal)}`,
++    `${String(progress.elapsedMs)}ms`,
++    `pct=${String(exportProgressPercent(progress))}`,
++    `dropped=${String(progress.framesDropped)}`,
++  ];
++  if (progress.reason !== null) parts.push(`reason=${progress.reason}`);
++  return parts.join(" ");
++}
