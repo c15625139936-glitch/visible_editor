@@ -42,6 +42,12 @@ void loadEditorDoc({
         saveDoc: (pid, doc, expectedVersion) => api.saveDoc(pid, doc, expectedVersion),
       },
       projectId: loaded.projectId,
+      // T41-b：历史入口与回滚都走 data 层现成的两个方法，不在 app 里另抄一份逻辑。
+      versions: {
+        list: (pid, limit) => api.listDocVersions(pid, limit),
+        restore: (pid, targetVersion, expectedVersion) =>
+          api.restoreDocVersion(pid, targetVersion, expectedVersion),
+      },
     };
   }
 

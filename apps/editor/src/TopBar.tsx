@@ -67,10 +67,12 @@ const ALIGN_BUTTON_STYLE: CSSProperties = {
 export interface TopBarProps {
   /** 顶栏「新建」：打开模板面板由宿主负责，顶栏不认识模板数据（T43-b） */
   readonly onNew?: (() => void) | undefined;
+  /** 顶栏「历史」：打开版本历史面板；是否显示按钮由 context 的 versionHistory 决定（T41-b） */
+  readonly onHistory?: (() => void) | undefined;
 }
 
 export function TopBar(props: TopBarProps): ReactNode {
-  const { doc, scene, canvas, selectedElements, applyDocCommands } = useEditor();
+  const { doc, scene, canvas, selectedElements, applyDocCommands, versionHistory } = useEditor();
   const [copied, setCopied] = useState(false);
 
   const handleShare = (): void => {
@@ -129,6 +131,16 @@ export function TopBar(props: TopBarProps): ReactNode {
           onClick={props.onNew}
         >
           新建
+        </button>
+      )}
+      {props.onHistory === undefined || versionHistory === null ? null : (
+        <button
+          type="button"
+          data-role="version-history-open"
+          style={{ ...MUTED_STYLE, cursor: "pointer" }}
+          onClick={props.onHistory}
+        >
+          历史
         </button>
       )}
       <span data-role="editor-topbar-title" style={TITLE_STYLE}>

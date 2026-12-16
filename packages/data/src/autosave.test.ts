@@ -372,3 +372,67 @@ describe("B10 落盘失败（配额/隐私模式）与网络失败同样降级",
     expect(saveDoc.mock.calls[0]?.[2]).toBe(1);
   });
 });
+
+describe("B11 adopt：外部写入后对齐基线（T41-b）", () => {
+  it("adopt 后 version() 推进，随后的改动以新基线发保存", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const expecteds: number[] = [];
+    const { auto } = newAutosave(
+      async () => okRes(rec(2, mkDoc("srv"))),
+      async (_pid, doc, expected) => {
+        expecteds.push(expected);
+        return okRes(rec(expected + 1, doc));
+      },
+    );
+    await auto.hydrate("p1");
+    expect(auto.version()).toBe(2);
+
+    // 回滚成功：库里刚被写成 v7，界面也换成了那份旧内容。
+    auto.adopt(rec(7, mkDoc("restored")));
+    expect(auto.version()).toBe(7);
+    expect(auto.status().state).toBe("saved");
+
+    auto.onChange(mkDoc("edited"));
+    await vi.advanceTimersByTimeAsync(600);
+    expect(expecteds).toEqual([7]); // 用 adopt 的基线，不是 hydrate 的 2
+  });
+
+  it("adopt 之前排队中的保存被清掉：不会把回滚前的本地内容再推上去", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const expecteds: number[] = [];
+    const { auto } = newAutosave(
+      async () => okRes(rec(2, mkDoc("srv"))),
+      async (_pid, doc, expected) => {
+        expecteds.push(expected);
+        return okRes(rec(expected + 1, doc));
+      },
+    );
+    await auto.hydrate("p1");
+    auto.onChange(mkDoc("local")); // 进入 pending，防抖定时器已排
+    auto.adopt(rec(4, mkDoc("restored")));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(expecteds).toEqual([]); // 一次都没发
+    expect(auto.version()).toBe(4);
+  });
+
+  it("adopt 解除冲突态并清掉本地草稿", async () => {
+    const { auto, storage } = newAutosave(
+      async () => okRes(rec(3, mkDoc("srv"))),
+      async () => {
+        throw new Error("冲突态不该发保存");
+      },
+    );
+    writeDraft(storage, "p1", { doc: mkDoc("draft"), baseVersion: 1, savedAtMs: 900 });
+    const hydrated = await auto.hydrate("p1");
+    expect(hydrated.ok).toBe(true);
+    expect(auto.status().state).toBe("conflict");
+
+    auto.adopt(rec(9, mkDoc("restored")));
+    expect(auto.status().state).toBe("saved");
+    expect(auto.status().conflict).toBeUndefined();
+    expect(auto.version()).toBe(9);
+    expect(readDraft(storage, "p1")).toBeNull();
+  });
+});

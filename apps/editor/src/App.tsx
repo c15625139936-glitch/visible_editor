@@ -6,7 +6,7 @@
  * 撑破容器，1280 宽下横向溢出（A1 最常见的翻车点），中区与右栏都靠这条兜住。
  */
 import type { CSSProperties, ReactNode } from "react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { Doc } from "@repo/schema";
 import type { AutosaveState } from "@repo/data";
 import type { SaveTarget } from "./save-session.ts";
@@ -15,9 +15,9 @@ import { INITIAL_DOC } from "./fixture.ts";
 import type { DocSource, DocSourceReason } from "./doc-source.ts";
 import { describeDocSource } from "./doc-source-notice.ts";
 import type { NoticeTone } from "./doc-source-notice.ts";
-import { TemplateGallery, newDocFromTemplate } from "@repo/editor-ui";
+import { TemplateGallery, VersionHistory, newDocFromTemplate } from "@repo/editor-ui";
 import { planTemplateInsert } from "./template-insert.ts";
-import type { TemplateId } from "@repo/editor-ui";
+import type { TemplateId, VersionHistoryItem } from "@repo/editor-ui";
 import { TopBar } from "./TopBar.tsx";
 import { SceneList } from "./SceneList.tsx";
 import { CanvasArea } from "./CanvasArea.tsx";
@@ -258,6 +258,65 @@ export function SaveStatusBadge(): ReactNode {
   );
 }
 
+interface VersionHistoryHostProps {
+  readonly onClose: () => void;
+}
+
+/**
+ * T41-b 历史面板的宿主壳：`useEditor` 只能在 Provider 内调，回滚要动会话基线。
+ * 面板本身不联网（editor-ui 保持 Node 可测），所有 I/O 都在这里。
+ */
+function VersionHistoryHost(props: VersionHistoryHostProps): ReactNode {
+  const { versionHistory } = useEditor();
+  const [items, setItems] = useState<readonly VersionHistoryItem[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const currentVersion = versionHistory?.currentVersion() ?? 0;
+
+  const load = useCallback(async (): Promise<void> => {
+    if (versionHistory === null) return;
+    const res = await versionHistory.list(50);
+    if (res.ok) setItems(res.data);
+    else setError(res.error.message);
+  }, [versionHistory]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleRollback = useCallback(
+    (version: number): void => {
+      if (versionHistory === null) return;
+      setBusy(true);
+      setError(null);
+      void versionHistory.rollback(version).then((res) => {
+        setBusy(false);
+        if (!res.ok) {
+          // 冲突文案要指路：用户下一步该去处理保存徽标上的冲突，而不是反复点回滚。
+          setError(
+            res.error.code === "CONFLICT" ? "文档已被其他会话修改，请先处理保存冲突" : res.error.message,
+          );
+          return;
+        }
+        void load(); // 回滚本身也是一次写入：刷新后新版本作为"当前"出现在最上面
+      });
+    },
+    [versionHistory, load],
+  );
+
+  if (versionHistory === null) return null;
+  return (
+    <VersionHistory
+      items={items ?? []}
+      currentVersion={currentVersion}
+      busy={busy || items === null}
+      error={error}
+      onRollback={handleRollback}
+      onClose={props.onClose}
+    />
+  );
+}
+
 interface TemplateGalleryHostProps {
   readonly onClose: () => void;
   readonly onPick: (id: TemplateId) => void;
@@ -293,6 +352,7 @@ export function App(props: AppProps): ReactNode {
   );
   const [saveTarget, setSaveTarget] = useState<SaveTarget | undefined>(props.saveTarget);
   const [galleryOpen, setGalleryOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const pickTemplate = useCallback((id: TemplateId): void => {
     setActiveDoc(newDocFromTemplate(id));
@@ -312,6 +372,9 @@ export function App(props: AppProps): ReactNode {
           <TopBar
             onNew={() => {
               setGalleryOpen(true);
+            }}
+            onHistory={() => {
+              setHistoryOpen(true);
             }}
           />
         </div>
@@ -334,6 +397,13 @@ export function App(props: AppProps): ReactNode {
             onPick={pickTemplate}
             onClose={() => {
               setGalleryOpen(false);
+            }}
+          />
+        ) : null}
+        {historyOpen ? (
+          <VersionHistoryHost
+            onClose={() => {
+              setHistoryOpen(false);
             }}
           />
         ) : null}

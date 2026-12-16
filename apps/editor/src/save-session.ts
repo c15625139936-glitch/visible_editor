@@ -5,12 +5,29 @@
  * 具体引擎在 `@repo/data` 的 `createAutosave`（防抖 / maxWait 上限 / 冲突停手 / 草稿落盘），
  * 这里不重复实现任何一条底线，否则两份口径必然漂移。
  */
-import type { DataApi, StorageLike } from "@repo/data";
+import type { DataApi, DataResult, DocRecord, DocVersionSummary, StorageLike } from "@repo/data";
+
+/**
+ * T41-b 版本历史注入形状：只给「列清单」与「回滚」两个动作，不把整张快照表扔给界面。
+ *
+ * `restore` 的 `expectedVersion` 必须由调用方（provider）用**会话基线**填，
+ * 界面不参与：回滚一旦自己猜版本号，就成了绕过乐观锁的后门。
+ */
+export interface VersionHistoryOps {
+  readonly list: (projectId: string, limit?: number) => Promise<DataResult<DocVersionSummary[]>>;
+  readonly restore: (
+    projectId: string,
+    targetVersion: number,
+    expectedVersion: number,
+  ) => Promise<DataResult<DocRecord>>;
+}
 
 export interface SaveTarget {
   readonly api: Pick<DataApi, "getDoc" | "saveDoc">;
   readonly projectId: string;
   readonly storage?: StorageLike | undefined;
+  /** 缺省则界面不提供「历史」入口（fixture / 模板态没有云端项目） */
+  readonly versions?: VersionHistoryOps | undefined;
 }
 
 function memoryStorage(): StorageLike {
