@@ -17,41 +17,22 @@
 import { expect, test } from "@playwright/test";
 
 import { PLAYER_URL } from "./env.ts";
+import { makeFrameBudgetDoc } from "./frame-budget-doc.ts";
 
-const WIDTH = 1920;
-const HEIGHT = 1080;
-const ELEMENT_COUNT = 180;
+const ELEMENT_COUNT = Number(process.env["FRAME_BUDGET_ELEMENTS"] ?? 180);
 const SAMPLE_FRAMES = 150;
-/** 网格行数必须由元素数推导：写死 6 行时 180 元素会把 y 推到 2.85（schema 校验 transform 分量 <=1，本刀实测） */
-const GRID_COLS = 10;
-const GRID_ROWS = Math.ceil(ELEMENT_COUNT / GRID_COLS);
 const MIN_FPS = Number(process.env["FRAME_BUDGET_MIN_FPS"] ?? 50);
 
-/** 场景时长必须 >= 最后一个元素的 start + duration：schema 校验元素区间不越界（本刀实测） */
-function makeDoc(): unknown {
-  const elements = Array.from({ length: ELEMENT_COUNT }, (_unused, i) => {
-    const col = i % GRID_COLS;
-    const row = Math.floor(i / GRID_COLS);
-    const base = {
-      id: `e${String(i)}`,
-      transform: { x: col / GRID_COLS + 0.005, y: row / GRID_ROWS + 0.005, width: 0.08, height: 0.04 },
-      timing: { start: i * 10, duration: 6_000 },
-    };
-    return i % 2 === 0
-      ? { ...base, type: "text", text: `元素 ${String(i)}`, style: { fontSize: 18, color: "#111111" } }
-      : { ...base, type: "shape", shape: "rect", fill: "#3B82F6" };
-  });
-
-  return {
-    version: 1,
-    id: "t40-frame-budget",
-    title: "T40 帧预算 60 元素",
-    canvas: { width: WIDTH, height: HEIGHT, background: "#F7F7F7", fps: 30 },
-    scenes: [{ id: "s1", name: "S1", duration: 12_000, background: "#F7F7F7", elements }],
-  };
-}
-
-const DOC_PARAM = Buffer.from(JSON.stringify(makeDoc()), "utf8").toString("base64url");
+const DOC_PARAM = Buffer.from(
+  JSON.stringify(
+    makeFrameBudgetDoc({
+      elements: ELEMENT_COUNT,
+      id: "t40-frame-budget",
+      title: `T40 帧预算 ${String(ELEMENT_COUNT)} 元素`,
+    }),
+  ),
+  "utf8",
+).toString("base64url");
 
 test.describe("帧预算（T40 显示路径）", () => {
   test.setTimeout(60_000);
