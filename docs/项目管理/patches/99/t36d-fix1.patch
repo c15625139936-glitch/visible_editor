@@ -1,0 +1,30 @@
+diff --git a/e2e/t36d-share-flow.spec.ts b/e2e/t36d-share-flow.spec.ts
+index ab7d456..4d14883 100644
+--- a/e2e/t36d-share-flow.spec.ts
++++ b/e2e/t36d-share-flow.spec.ts
+@@ -69,7 +69,25 @@ async function latestVersion(): Promise<number> {
+   return version;
+ }
+ 
++/**
++ * 清掉该项目所有仍有效的令牌。
++ *
++ * `share_tokens_one_live_idx` 是 (project_id) WHERE revoked_at_ms IS NULL 的**部分唯一索引**：
++ * 一项目同时只能有一条有效令牌。生产代码 `createShareToken` 的第一步就是"先撤旧、再插新"，
++ * e2e 直插库必须复刻这一步，否则第二次 POST 直接 409——第一次跑就撞上了，
++ * 因为库里还躺着早先手工验证 share-resolve 时留下的有效行。
++ */
++async function revokeLiveTokens(): Promise<void> {
++  const res = await rest(`share_tokens?project_id=eq.${PROJECT_ID}&revoked_at_ms=is.null`, {
++    method: "PATCH",
++    body: JSON.stringify({ revoked_at_ms: Date.now() }),
++  });
++  const body = await res.text();
++  expect(res.status, `清掉旧的有效令牌失败：${body}`).toBe(204);
++}
++
+ async function insertToken(): Promise<{ readonly token: string; readonly version: number }> {
++  await revokeLiveTokens();
+   const version = await latestVersion();
+   // 与 createShareToken 同一构造：两段 randomUUID 拼 72 字符，落在迁移的 32..128 内
+   const token = `${randomUUID()}${randomUUID()}`;
