@@ -28,11 +28,11 @@ function setup(): { fake: ReturnType<typeof createFakeClient>; now: () => number
 }
 
 describe("A2 方法数量", () => {
-  // T41 把契约从 12 扩到 15（三个版本历史方法）。数字本身就是契约的一部分：
-  // 少一个说明实现漏了，多一个说明有人偷偷加了方法却没进 api.ts 的签名表。
-  it("createDataApi 恰好产出 15 个方法", () => {
+  // T41 把契约 12 -> 15（三个版本历史方法），T42 再 15 -> 19（四个回收站方法）。
+  // 数字本身就是契约的一部分：少一个说明实现漏了，多一个说明有人偷偷加了方法却没进签名表。
+  it("createDataApi 恰好产出 19 个方法", () => {
     const { api } = setup();
-    expect(Object.keys(api)).toHaveLength(15);
+    expect(Object.keys(api)).toHaveLength(19);
   });
 });
 

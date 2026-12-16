@@ -6,7 +6,15 @@
  * 读方向一律直接取 snake 键并收窄；取错键会得到 `undefined`（不静默兜底成 0），
  * 这样列名漂移会在断言里立刻变红，而不是读出一个看似合理的错值。
  */
-import type { Asset, AssetId, DocRecord, Project, ProjectId, ProjectSummary } from "./api";
+import type {
+  Asset,
+  AssetId,
+  DocRecord,
+  Project,
+  ProjectId,
+  ProjectSummary,
+  TrashedProjectSummary,
+} from "./api";
 import type { AssetSummary } from "./api";
 import type { DocVersionRecord, DocVersionSummary } from "./api";
 import { coerceDoc, type Doc } from "@repo/schema";
@@ -32,6 +40,16 @@ export function toProjectSummary(row: Row): ProjectSummary {
     id: row.id as ProjectId,
     name: row.name as string,
     updatedAtMs: row.updated_at_ms as number,
+  };
+}
+
+/** T42：`deleted_at_ms` 是必填字段（只对软删行调用），缺失就变 NaN 当场暴露列名漂移。 */
+export function toTrashedProjectSummary(row: Row): TrashedProjectSummary {
+  return {
+    id: row.id as ProjectId,
+    name: row.name as string,
+    updatedAtMs: row.updated_at_ms as number,
+    deletedAtMs: row.deleted_at_ms as number,
   };
 }
 
