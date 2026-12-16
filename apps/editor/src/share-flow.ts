@@ -16,12 +16,47 @@
 import type { AutosaveStatus } from "@repo/data";
 
 export const SHARE_LABEL = "生成分享链接";
+/** 已有一条生效令牌时的文案（T36-e）：同一个按钮换语义，比再加一个按钮更不含糊 */
+export const SHARE_REVOKE_LABEL = "撤回分享链接";
 /** 无 share 注入时的文案：必须能一眼看出「这条不是分享链接」 */
 export const SHARE_LOCAL_LABEL = "复制本地预览链接（未分享）";
 
-export function shareButtonLabel(mode: "token" | "local"): string {
-  return mode === "token" ? SHARE_LABEL : SHARE_LOCAL_LABEL;
+export type ShareButtonMode = "local" | "token" | "revoke";
+
+export function shareButtonLabel(mode: ShareButtonMode): string {
+  if (mode === "local") return SHARE_LOCAL_LABEL;
+  if (mode === "revoke") return SHARE_REVOKE_LABEL;
+  return SHARE_LABEL;
 }
+
+/**
+ * 按钮此刻是哪一态（T36-e）。三种态是互斥的，判据只有两个输入：
+ *
+ * - 没有 `share` 注入 -> `local`（只能复制本地预览，文案必须写「未分享」）；
+ * - 有注入但**查不到生效令牌** -> `token`（可生成）；
+ * - 有注入且查到生效令牌 -> `revoke`（可撤回）。
+ *
+ * 为什么"生成"和"撤回"要占同一个按钮：库里一个项目只有一条生效令牌
+ * （`share_tokens_one_live_idx` 是 `(project_id) WHERE revoked_at_ms IS NULL` 的部分唯一索引），
+ * 所以"再生成一条"的真实语义就是"换掉旧的"——那本质上是一次撤回 + 一次生成，
+ * 把它显示成"生成分享链接"会让人以为自己又多了一条，而旧链接其实已经悄悄失效了。
+ */
+export function shareModeOf(hasShare: boolean, hasLiveToken: boolean): ShareButtonMode {
+  if (!hasShare) return "local";
+  return hasLiveToken ? "revoke" : "token";
+}
+
+/** 令牌在界面上的短号：72 位全打印会在顶栏撑开一整行 */
+export function shortToken(token: string): string {
+  return token.length <= 12 ? token : `${token.slice(0, 4)}…${token.slice(-4)}`;
+}
+
+/** 生效中的令牌说明：必须带上钉住的版本，否则用户无从判断分享的是哪一版 */
+export function liveTokenNote(token: string, docVersion: number): string {
+  return `当前在生效：${shortToken(token)}（钉在 v${String(docVersion)}）`;
+}
+
+export const SHARE_REVOKED_NOTE = "已撤回：旧链接现在打开会显示「已失效或已被撤回」";
 
 function trimSlash(base: string): string {
   return base.replace(/\/+$/, "");

@@ -65,6 +65,8 @@ void loadEditorDoc({
       // T36-c：分享令牌。docVersion 由 provider 从会话基线填，main 只做方法名映射。
       share: {
         create: (pid, docVersion) => api.createShareToken({ projectId: pid, docVersion }),
+        list: (pid, limit) => api.listShareTokens(pid, limit),
+        revoke: (token) => api.revokeShareToken(token),
       },
     };
   }
