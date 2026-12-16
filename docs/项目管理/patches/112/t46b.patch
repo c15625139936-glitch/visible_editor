@@ -1,0 +1,51 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000..229f364
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,45 @@
++# CI 门禁（T46-b）
++#
++# 只跑「不需要浏览器、不需要本地栈」的那一半门槛：build → typecheck → test → lint:pkg。
++# **e2e 故意不在 CI 里**：它要三份服务（编辑器 5173 / 播放页 5174 / harness 5175 与 Supabase 本地栈），
++# 而且 T36-d 分享链路还依赖真栈的 service role key。在 CI 里凑齐这些的成本远大于收益，
++# 现阶段 e2e 的守门人是本地 `pnpm --filter @repo/e2e e2e:full`（T45-c）。
++#
++# 与本地一致：`pnpm turbo run build typecheck test` 就是所有合刀记录里 `gate=0` 的那一条命令。
++name: ci
++
++on:
++  push:
++    branches: [main]
++  pull_request:
++
++concurrency:
++  group: ci-${{ github.ref }}
++  cancel-in-progress: true
++
++jobs:
++  gate:
++    name: gate（build / typecheck / test / lint:pkg）
++    runs-on: ubuntu-latest
++    timeout-minutes: 20
++    steps:
++      - uses: actions/checkout@v4
++
++      - uses: pnpm/action-setup@v4
++        with:
++          version: 11.7.0
++
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 22
++          cache: pnpm
++
++      - name: install
++        run: pnpm install --frozen-lockfile
++
++      # 不做 `--force`：CI 每次都是空 turbo 缓存，force 只是把本地那套「无视缓存」的习惯搬过来
++      - name: build / typecheck / test
++        run: pnpm turbo run build typecheck test
++
++      - name: lint:pkg
++        run: pnpm lint:pkg
