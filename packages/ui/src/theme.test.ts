@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_THEME, THEMES, applyTheme, readTheme, themeAttributes } from "./theme";
+import { applyTheme, defaultTheme, readTheme, themeAttributes, themeNames } from "./theme";
 
 // 读 src 而不是 dist：用例不该依赖「先 build 过」这个前置
 const CSS = readFileSync(fileURLToPath(new URL("./tokens.css", import.meta.url)), "utf8");
@@ -59,8 +59,8 @@ describe("tokens.css 三套主题", () => {
 
 describe("主题名与根节点映射", () => {
   it("恰好三套，默认是 light", () => {
-    expect(THEMES).toHaveLength(3);
-    expect(DEFAULT_THEME).toBe("light");
+    expect(themeNames).toHaveLength(3);
+    expect(defaultTheme).toBe("light");
   });
 
   it("light 不写属性（默认态与显式选亮色必须等价）", () => {

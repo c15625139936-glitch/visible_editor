@@ -7,7 +7,9 @@
  */
 import { useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
+import { applyTheme, readTheme, themeNames, type ThemeName } from "@repo/ui";
 import { useEditor } from "./app-provider.tsx";
+import { readStoredTheme, storeTheme } from "./theme-pref.ts";
 import { encodeDocToUrlParam } from "./share-link.ts";
 import type { DocCommand } from "@repo/editor-core";
 import { filterUnchanged, planAlign, type AlignAction } from "./align-actions.ts";
@@ -81,6 +83,16 @@ export function TopBar(props: TopBarProps): ReactNode {
   const { doc, scene, canvas, selectedElements, applyDocCommands, versionHistory, trash } =
     useEditor();
   const [copied, setCopied] = useState(false);
+  // 主题是「界面偏好」不是「作品数据」：只落 localStorage，不进 doc、不进撤销栈
+  const [theme, setTheme] = useState<ThemeName>(() => readStoredTheme(window.localStorage));
+
+  const handleTheme = (value: string): void => {
+    const next = readTheme(value);
+    applyTheme(next);
+    storeTheme(window.localStorage, next);
+    setTheme(next);
+  };
+
 
   const handleShare = (): void => {
     const url = `${PLAYER_BASE}/?doc=${encodeDocToUrlParam(doc)}`;
@@ -176,6 +188,30 @@ export function TopBar(props: TopBarProps): ReactNode {
       <span data-role="editor-topbar-scene" style={MUTED_STYLE}>
         当前场景：{scene.name}
       </span>
+      <label style={{ ...MUTED_STYLE, display: "flex", alignItems: "center", gap: "4px" }}>
+        主题
+        <select
+          data-role="theme-select"
+          value={theme}
+          onChange={(event) => {
+            handleTheme(event.target.value);
+          }}
+          style={{
+            font: "inherit",
+            color: "var(--color-text)",
+            backgroundColor: "var(--color-bg-surface)",
+            border: "var(--border-width) solid var(--color-border)",
+            borderRadius: "4px",
+            padding: "1px 2px",
+          }}
+        >
+          {themeNames.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
       <button
         type="button"
         data-role="editor-topbar-share"
