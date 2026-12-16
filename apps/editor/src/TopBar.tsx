@@ -11,6 +11,7 @@ import { applyTheme, readTheme, themeNames, type ThemeName } from "@repo/ui";
 import { useEditor } from "./app-provider.tsx";
 import { readStoredTheme, storeTheme } from "./theme-pref.ts";
 import { encodeDocToUrlParam } from "./share-link.ts";
+import { localPreviewUrl, shareBlocker, shareButtonLabel, shareUrl } from "./share-flow.ts";
 import type { DocCommand } from "@repo/editor-core";
 import { filterUnchanged, planAlign, type AlignAction } from "./align-actions.ts";
 
@@ -80,9 +81,21 @@ export interface TopBarProps {
 }
 
 export function TopBar(props: TopBarProps): ReactNode {
-  const { doc, scene, canvas, selectedElements, applyDocCommands, versionHistory, trash } =
-    useEditor();
+  const {
+    doc,
+    scene,
+    canvas,
+    selectedElements,
+    applyDocCommands,
+    versionHistory,
+    trash,
+    share,
+    saveStatus,
+  } = useEditor();
   const [copied, setCopied] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  /** 分享这条线的即时反馈：阻断原因 / 失败原文 / 成功后的版本号，都落在这里 */
+  const [shareNote, setShareNote] = useState<string | null>(null);
   // 主题是「界面偏好」不是「作品数据」：只落 localStorage，不进 doc、不进撤销栈
   const [theme, setTheme] = useState<ThemeName>(() => readStoredTheme(window.localStorage));
 
@@ -94,9 +107,17 @@ export function TopBar(props: TopBarProps): ReactNode {
   };
 
 
-  const handleShare = (): void => {
-    const url = `${PLAYER_BASE}/?doc=${encodeDocToUrlParam(doc)}`;
-    void navigator.clipboard.writeText(url).then(
+  /**
+   * 剪贴板：jsdom / 无权限环境里 `navigator.clipboard` 可能整个不存在，
+   * 直接调 `.writeText` 会同步抛 TypeError，所以先查再调，兜底一律走 prompt。
+   */
+  const copyText = (text: string): void => {
+    const clipboard = navigator.clipboard as Clipboard | undefined;
+    if (clipboard === undefined) {
+      window.prompt("复制这个链接，粘到播放页：", text);
+      return;
+    }
+    void clipboard.writeText(text).then(
       () => {
         setCopied(true);
         window.setTimeout(() => {
@@ -104,8 +125,39 @@ export function TopBar(props: TopBarProps): ReactNode {
         }, 2000);
       },
       () => {
-        window.prompt("复制这个链接，粘到播放页：", url);
+        window.prompt("复制这个链接，粘到播放页：", text);
       },
+    );
+  };
+
+  /**
+   * 本地预览链接：整份 doc 进 URL。**不可撤回、不可分享**，而且 doc 一大就撞
+   * Node dev server 的请求行上限（实测 44.8KB 时 431）——所以它只在没有 share 注入时出现，
+   * 按钮文案也必须明说「未分享」，不能让用户以为自己拿到了一条分享链接。
+   */
+  const handleShareLocal = (): void => {
+    copyText(localPreviewUrl(PLAYER_BASE, encodeDocToUrlParam(doc)));
+    setShareNote("本地预览链接：整份文档塞在 URL 里，仅本机可开、不能撤回");
+  };
+
+  const handleShareToken = async (): Promise<void> => {
+    if (share === null || sharing) return;
+    const blocked = shareBlocker(saveStatus, share.currentVersion());
+    if (blocked !== null) {
+      setShareNote(blocked);
+      return;
+    }
+    setSharing(true);
+    setShareNote(null);
+    const result = await share.create();
+    setSharing(false);
+    if (!result.ok) {
+      setShareNote(`生成分享链接失败：${result.error.message}`);
+      return;
+    }
+    copyText(shareUrl(PLAYER_BASE, result.data.token));
+    setShareNote(
+      `已生成分享链接（钉在 v${String(result.data.version)}）；再点一次会换新链接，旧链接立即失效`,
     );
   };
   const handleAlign = (action: AlignAction): void => {
@@ -215,11 +267,20 @@ export function TopBar(props: TopBarProps): ReactNode {
       <button
         type="button"
         data-role="editor-topbar-share"
+        data-share-mode={share === null ? "local" : "token"}
         style={{ ...MUTED_STYLE, cursor: "pointer" }}
-        onClick={handleShare}
+        onClick={() => {
+          if (share === null) handleShareLocal();
+          else void handleShareToken();
+        }}
       >
-        {copied ? "已复制" : "复制分享链接"}
+        {copied ? "已复制" : sharing ? "生成中…" : shareButtonLabel(share === null ? "local" : "token")}
       </button>
+      {shareNote === null ? null : (
+        <span data-role="share-note" style={MUTED_STYLE}>
+          {shareNote}
+        </span>
+      )}
       <span data-role="editor-align-group" style={ALIGN_GROUP_STYLE}>
         {ALIGN_ACTIONS.map((item) => (
           <button

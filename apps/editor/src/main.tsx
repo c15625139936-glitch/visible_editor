@@ -62,6 +62,10 @@ void loadEditorDoc({
         restore: (pid) => api.restoreProject(pid),
         remove: (pid) => api.deleteProject(pid),
       },
+      // T36-c：分享令牌。docVersion 由 provider 从会话基线填，main 只做方法名映射。
+      share: {
+        create: (pid, docVersion) => api.createShareToken({ projectId: pid, docVersion }),
+      },
     };
   }
 
