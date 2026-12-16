@@ -9,7 +9,12 @@
 //
 // 项目活性直接查 projects.deleted_at_ms：is_project_live(p_id) 只 grant 给 authenticated，
 // service role 走 rpc 会被 revoke 挡住（0004 第 35–36 行）。
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+//
+// **不 import 任何远端模块。** 原版是 `import { createClient } from "https://esm.sh/..."`，
+// 而 worker 是**在启动阶段**解析这个 import 的：本机取不到 CDN 时整个 worker 起不来，
+// 网关只回 `503 {"code":"BOOT_ERROR","message":"Worker failed to boot"}`——看起来像
+// "服务端挂了"，实际是"这台机器此刻连不上 esm.sh"。真栈 e2e 也不该依赖公网 CDN。
+// 这里总共三次等值查询，PostgREST 一条 fetch 就够，没理由为它引 200KB 的客户端。
 
 const CORS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -26,6 +31,23 @@ function json(status: number, body: unknown): Response {
   });
 }
 const notFound = (): Response => json(404, { error: "share_not_found" });
+
+/** service role 的 PostgREST 读；`null` 表示 HTTP 失败（调用方一律回 500，不区分原因）。 */
+async function restRows<T>(baseUrl: string, serviceKey: string, path: string): Promise<T[] | null> {
+  const response = await fetch(`${baseUrl}/rest/v1/${path}`, {
+    headers: {
+      // service role key 本身就是 JWT：网关按 bearer 认它，PostgREST 也认
+      apikey: serviceKey,
+      authorization: `Bearer ${serviceKey}`,
+      accept: "application/json",
+    },
+  });
+  if (!response.ok) {
+    await response.text(); // 消费掉 body，避免连接未释放
+    return null;
+  }
+  return (await response.json()) as T[];
+}
 
 Deno.serve(async (req: Request): Promise<Response> => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -45,43 +67,45 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const url = Deno.env.get("SUPABASE_URL");
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (url === undefined || serviceKey === undefined) return json(500, { error: "misconfigured" });
-  const db = createClient(url, serviceKey, { auth: { persistSession: false } });
+  const baseUrl = url.replace(/\/+$/, "");
 
-  const { data: row, error: tokenError } = await db
-    .from("share_tokens")
-    .select("project_id,doc_version,revoked_at_ms,expires_at_ms")
-    .eq("token", token)
-    .maybeSingle();
-  if (tokenError !== null) return json(500, { error: "lookup_failed" });
-  if (row === null) return notFound();
+  const tokenRows = await restRows<{
+    project_id: string;
+    doc_version: number;
+    revoked_at_ms: number | null;
+    expires_at_ms: number | null;
+  }>(
+    baseUrl,
+    serviceKey,
+    `share_tokens?select=project_id,doc_version,revoked_at_ms,expires_at_ms&token=eq.${encodeURIComponent(token)}`,
+  );
+  if (tokenRows === null) return json(500, { error: "lookup_failed" });
+  const row = tokenRows[0];
+  if (row === undefined) return notFound();
 
-  const revokedAt = (row as { revoked_at_ms: number | null }).revoked_at_ms;
-  const expiresAt = (row as { expires_at_ms: number | null }).expires_at_ms;
   const nowMs = Date.now();
-  if (revokedAt !== null) return notFound();
-  if (expiresAt !== null && expiresAt <= nowMs) return notFound();
+  if (row.revoked_at_ms !== null) return notFound();
+  if (row.expires_at_ms !== null && row.expires_at_ms <= nowMs) return notFound();
 
-  const projectId = (row as { project_id: string }).project_id;
-  const version = (row as { doc_version: number }).doc_version;
-
-  const { data: project, error: projectError } = await db
-    .from("projects")
-    .select("deleted_at_ms")
-    .eq("id", projectId)
-    .maybeSingle();
-  if (projectError !== null) return json(500, { error: "lookup_failed" });
-  if (project === null) return notFound();
-  if ((project as { deleted_at_ms: number | null }).deleted_at_ms !== null) return notFound();
+  const projectRows = await restRows<{ deleted_at_ms: number | null }>(
+    baseUrl,
+    serviceKey,
+    `projects?select=deleted_at_ms&id=eq.${encodeURIComponent(row.project_id)}`,
+  );
+  if (projectRows === null) return json(500, { error: "lookup_failed" });
+  const project = projectRows[0];
+  if (project === undefined) return notFound();
+  if (project.deleted_at_ms !== null) return notFound();
 
   // 钉快照：版本被 100 条保留策略淘汰后分享必须失效，绝不回退到“当前文档”。
-  const { data: snapshot, error: snapshotError } = await db
-    .from("doc_versions")
-    .select("payload")
-    .eq("project_id", projectId)
-    .eq("version", version)
-    .maybeSingle();
-  if (snapshotError !== null) return json(500, { error: "lookup_failed" });
-  if (snapshot === null) return notFound();
+  const snapshotRows = await restRows<{ payload: unknown }>(
+    baseUrl,
+    serviceKey,
+    `doc_versions?select=payload&project_id=eq.${encodeURIComponent(row.project_id)}&version=eq.${String(row.doc_version)}`,
+  );
+  if (snapshotRows === null) return json(500, { error: "lookup_failed" });
+  const snapshot = snapshotRows[0];
+  if (snapshot === undefined) return notFound();
 
-  return json(200, { doc: (snapshot as { payload: unknown }).payload, version });
+  return json(200, { doc: snapshot.payload, version: row.doc_version });
 });

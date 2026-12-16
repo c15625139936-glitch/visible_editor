@@ -10,6 +10,8 @@
  * ② 404 一律同一句文案：服务端刻意不区分「不存在 / 已撤 / 已过期 / 项目已回收」，
  *    客户端也不许替它区分——一区分就等于把枚举做成 UI 能力；
  * ③ 200 的 body 必须过 parseDoc：链接是外部输入，不能当可信 doc 直接用。
+ * ④ 请求必须带 Supabase 的**公开** anon key（`apikey` + `Authorization: Bearer`）：
+ *    网关默认校验 API key，裸请求是 401——第一次真栈 e2e 就撞在这条上。
  */
 import { parseDoc } from "@repo/schema";
 import type { Doc } from "@repo/schema";
@@ -20,6 +22,20 @@ export type ShareDocResult =
 
 const TOKEN_MIN = 32;
 const TOKEN_MAX = 128;
+
+/**
+ * 分享接口的调用配置。
+ *
+ * `anonKey` 是 Supabase 的**公开** anon key：每个 Supabase web 应用都会把它打进前端包，
+ * 它不是密钥——真正的凭据是分享令牌本身，service role 只在 Deno 侧。
+ * 但 Edge Function 网关默认校验 API key（`apikey` 头或 `Authorization: Bearer <key>`），
+ * 裸请求直接 401。所以这一层必须带它，并且**缺了就早退**：
+ * 让 401 以「HTTP 401」这种无名形式出现在播放页上，排查会从"缺配置"漂到"服务端挂了"。
+ */
+export interface ShareDocConfig {
+  readonly url: string;
+  readonly anonKey: string;
+}
 
 export const SHARE_NOT_FOUND_MESSAGE = "分享链接已失效或已被撤回";
 
@@ -37,11 +53,17 @@ export function shareDocEndpoint(baseUrl: string, token: string): string {
 
 export async function fetchSharedDoc(
   token: string,
-  baseUrl: string,
+  config: ShareDocConfig,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ShareDocResult> {
-  if (baseUrl === "") {
+  if (config.url === "") {
     return { ok: false, message: "缺少 VITE_SUPABASE_URL：播放页无法解析分享令牌" };
+  }
+  if (config.anonKey === "") {
+    return {
+      ok: false,
+      message: "缺少 VITE_SUPABASE_ANON_KEY：Edge Function 网关校验 API key，裸请求会 401",
+    };
   }
   if (token.length < TOKEN_MIN || token.length > TOKEN_MAX) {
     return {
@@ -52,8 +74,13 @@ export async function fetchSharedDoc(
 
   let response: Response;
   try {
-    response = await fetchImpl(shareDocEndpoint(baseUrl, token), {
-      headers: { accept: "application/json" },
+    response = await fetchImpl(shareDocEndpoint(config.url, token), {
+      // 两个头都带：网关接受 `apikey` 或 `Authorization`，而 supabase-js 自己也是这么发的
+      headers: {
+        accept: "application/json",
+        apikey: config.anonKey,
+        authorization: `Bearer ${config.anonKey}`,
+      },
     });
   } catch (error) {
     return { ok: false, message: `解析分享令牌失败：${error instanceof Error ? error.message : String(error)}` };

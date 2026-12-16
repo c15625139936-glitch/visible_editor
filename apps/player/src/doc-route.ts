@@ -1,0 +1,35 @@
+/**
+ * 播放页的入口裁决（T36-d）。
+ *
+ * 在此之前，`?s=` 与 `?doc=` 同现时的行为是 `main.tsx` 里 `token === null` 的求值顺序
+ * "碰巧"决定的——没有任何一处写过"谁优先"。这种"碰巧对"会在下一次重构里静默翻转，
+ * 所以把裁决抽成一个纯函数，并用单测钉死。
+ *
+ * **裁决：令牌优先，`?doc=` 让位。**
+ *
+ * 理由不是"令牌更新"，而是**撤回语义**：令牌可以被撤回、会过期，服务端刻意不区分
+ * 「不存在 / 已撤 / 已过期」；`?doc=` 是客户端自带的快照，天生撤不回。若让 doc 优先，
+ * 任何人只要在一条已撤回的分享链接后面加个 `&doc=`，链接就能重新播——撤回形同虚设。
+ * 反过来，令牌优先时 `?doc=` 只是一段被忽略的垃圾参数，最坏结果是"没按他的意思播"。
+ *
+ * 同时把「有没有忽略 doc 参数」如实告诉调用方：静默丢弃一个用户写进 URL 的参数，
+ * 排查时会变成"页面不听话"这种无法定位的现象。
+ */
+import { readShareToken } from "./share-doc.ts";
+
+export type PlayerSource =
+  | {
+      readonly kind: "share";
+      readonly token: string;
+      /** URL 里同时带了非空 `?doc=`：已按裁决忽略，如实上报 */
+      readonly ignoredDocParam: boolean;
+    }
+  | { readonly kind: "doc" };
+
+export function resolvePlayerSource(search: string): PlayerSource {
+  // 复用 readShareToken：空白 `?s=` 当没写（判定与令牌长度校验只能有一套）
+  const token = readShareToken(search);
+  if (token === null) return { kind: "doc" };
+  const docParam = (new URLSearchParams(search).get("doc") ?? "").trim();
+  return { kind: "share", token, ignoredDocParam: docParam !== "" };
+}
