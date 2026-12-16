@@ -1,0 +1,468 @@
+diff --git a/apps/editor/src/TimelineBar.tsx b/apps/editor/src/TimelineBar.tsx
+index c3fa87c..40a50bd 100644
+--- a/apps/editor/src/TimelineBar.tsx
++++ b/apps/editor/src/TimelineBar.tsx
+@@ -10,15 +10,28 @@
+  * 拖拽落库（T26-c）：意图 → 命令由 `moveIntentToCommands` 换算，命令由
+  * `applyDocCommands` 依次执行再**一次** commit——元素 trim-start 会产出两条命令，
+  * 逐条 commit 会让一次拖动占两步历史。
+- * 音频条映射返回 ok:false，这里直接不动：命令表里没有 audio.*，不硬造。
++ * 音频条（TML-10b）：move / trim-end / trim-start 与元素同一条路——trim-start 出两条命令，
++ * 同样靠"一次 commit"避免一步拖动占两步历史；右键删除走 `audioRemoveCommand`。
++ * 加音频仍无入口（要先选素材，属 CAN-01）。
+  *
+  * 外层保留 `data-role="editor-timelinebar"`：T30 装配冒烟断的是「这个区在不在」，
+  * 换内部组件不该顺手把区的标识也换掉——区的存在与组件内部结构是两件事。
+  */
+ import { useCallback } from "react";
+ import type { CSSProperties, ReactNode } from "react";
+-import { Timeline, keyframeAddCommand, keyframeRemoveCommand, moveIntentToCommands } from "@repo/editor-ui";
+-import type { BlockMoveIntent, KeyframeAddTarget, KeyframeRemoveTarget } from "@repo/editor-ui";
++import {
++  Timeline,
++  audioRemoveCommand,
++  keyframeAddCommand,
++  keyframeRemoveCommand,
++  moveIntentToCommands,
++} from "@repo/editor-ui";
++import type {
++  AudioRemoveTarget,
++  BlockMoveIntent,
++  KeyframeAddTarget,
++  KeyframeRemoveTarget,
++} from "@repo/editor-ui";
+ import { useEditor } from "./app-provider.tsx";
+ 
+ const WRAP_STYLE: CSSProperties = { width: "100%", height: "100%", minWidth: 0 };
+@@ -63,6 +76,19 @@ export function TimelineBar(): ReactNode {
+     [doc, applyDocCommands, reportCommandError],
+   );
+ 
++  const onAudioRemove = useCallback(
++    (target: AudioRemoveTarget): void => {
++      const mapped = audioRemoveCommand(target);
++      if (!mapped.ok) {
++        reportCommandError("删音频", mapped.reason);
++        return;
++      }
++      if (mapped.commands.length === 0) return;
++      applyDocCommands(mapped.commands, "删音频");
++    },
++    [applyDocCommands, reportCommandError],
++  );
++
+   return (
+     <div data-role="editor-timelinebar" style={WRAP_STYLE}>
+       <Timeline playheadMs={playheadMs} onSeekMs={seekTo}
+@@ -72,6 +98,7 @@ export function TimelineBar(): ReactNode {
+         onKeyframeAdd={onKeyframeAdd}
+         onKeyframeRemove={onKeyframeRemove}
+         onKeyframeSelect={selectKeyframe}
++        onAudioRemove={onAudioRemove}
+       />
+     </div>
+   );
+diff --git a/packages/editor-ui/src/index.ts b/packages/editor-ui/src/index.ts
+index 0408a33..1c68815 100644
+--- a/packages/editor-ui/src/index.ts
++++ b/packages/editor-ui/src/index.ts
+@@ -80,10 +80,13 @@ export {
+ } from "./timeline/tracks";
+ export { Timeline, type TimelineProps } from "./timeline/Timeline";
+ export {
++  audioRemoveCommand,
++  audioTrimStartCommands,
+   moveIntentToCommands,
+   sceneStartOf,
+   type IntentCommandResult,
+ } from "./timeline/intent-commands";
++export type { AudioRemoveTarget } from "./timeline/intent-commands";
+ export {
+   MIN_BLOCK_MS,
+   SNAP_THRESHOLD_PX,
+diff --git a/packages/editor-ui/src/timeline/Timeline.test.tsx b/packages/editor-ui/src/timeline/Timeline.test.tsx
+index 0262157..b9f380f 100644
+--- a/packages/editor-ui/src/timeline/Timeline.test.tsx
++++ b/packages/editor-ui/src/timeline/Timeline.test.tsx
+@@ -107,3 +107,34 @@ describe("Timeline 组件（T28-a）", () => {
+     expect(countRole(html, "timeline-tick")).toBeLessThan(30);
+   });
+ });
++
++describe("音频条渲染（TML-10b）", () => {
++  it("音频块带 data-audio-id，e2e 与右键删除都靠它定位", () => {
++    const doc = parseDoc({
++      version: SCHEMA_VERSION,
++      id: "doc-tml10b",
++      title: "音频条渲染",
++      canvas: { width: 1280, height: 720 },
++      scenes: [
++        {
++          id: "s-audio",
++          name: "带音频",
++          duration: 4000,
++          elements: [],
++          audio: [{ id: "cue-1", src: "https://example.com/a.wav", start: 1000, duration: 1500 }],
++        },
++      ],
++    });
++    const html = renderToStaticMarkup(
++      createElement(Timeline, {
++        doc,
++        selectedSceneId: "s-audio",
++        onAudioRemove: () => undefined,
++      }),
++    );
++    expect(countRole(html, "timeline-block")).toBe(2);
++    expect(html).toContain('data-kind="audio"');
++    expect(html).toContain('data-audio-id="cue-1"');
++    expect(html).toContain("音频 1");
++  });
++});
+diff --git a/packages/editor-ui/src/timeline/Timeline.tsx b/packages/editor-ui/src/timeline/Timeline.tsx
+index 7c1512c..600f9fb 100644
+--- a/packages/editor-ui/src/timeline/Timeline.tsx
++++ b/packages/editor-ui/src/timeline/Timeline.tsx
+@@ -11,6 +11,10 @@
+  * 明确不做（归 T29）：条块拖拽、分割、吸附、播放头拖动。播放头只按 `playheadMs`
+  * 画一条线，位置由宿主给，本文件不持有 `t`。
+  *
++ * 音频条（TML-10b）：拖动 / 右缘裁 / 左缘裁都照元素那一套出意图，命令换算在
++ * `intent-commands`（TML-10a 之后已真映射）；右键删除走 `onAudioRemove`。
++ * 加音频仍不做——要先选素材，硬造 `src` 是伪造数据。
++ *
+  * 也刻意不接线 apps/editor：`EditorProvider` 固定渲染 scenes[0]、没有
+  * `selectedSceneId`，接线必须先加那个状态，那是 T31 的场景联动，不属于本刀。
+  */
+@@ -38,7 +42,7 @@ import type { BlockMoveIntent, BlockSplitIntent, DragResult } from "./interactio
+ import { collectSnapPoints, splitTimingAt } from "./snap";
+ import type { DragMode } from "./snap";
+ import type { AnimatableProperty } from "@repo/schema";
+-import type { KeyframeAddTarget, KeyframeRemoveTarget } from "./intent-commands";
++import type { AudioRemoveTarget, KeyframeAddTarget, KeyframeRemoveTarget } from "./intent-commands";
+ 
+ export interface TimelineProps {
+   readonly doc: Doc;
+@@ -64,6 +68,8 @@ export interface TimelineProps {
+   readonly onKeyframeRemove?: ((target: KeyframeRemoveTarget) => void) | undefined;
+   /** 单击关键帧圆点选中该帧（L4-c）；不给回调则单击仍是空操作 */
+   readonly onKeyframeSelect?: ((target: KeyframeRemoveTarget) => void) | undefined;
++  /** 右键音频条删除（TML-10b）；不给回调则右键为浏览器默认行为 */
++  readonly onAudioRemove?: ((target: AudioRemoveTarget) => void) | undefined;
+ }
+ 
+ const LANE_COLUMN_PX = 120;
+@@ -288,8 +294,16 @@ function keyframeAddTargetFromRow(
+ 
+ 
+ export function Timeline(props: TimelineProps): ReactNode {
+-  const { doc, selectedSceneId, onSelectScene, onBlockMove, onBlockSplit, onKeyframeAdd, onKeyframeRemove } =
+-    props;
++  const {
++    doc,
++    selectedSceneId,
++    onSelectScene,
++    onBlockMove,
++    onBlockSplit,
++    onKeyframeAdd,
++    onKeyframeRemove,
++    onAudioRemove,
++  } = props;
+   const pxPerMs = clampPxPerMs(props.pxPerMs ?? DEFAULT_PX_PER_MS);
+ 
+   const tracks = useMemo(() => buildTracks(doc, selectedSceneId), [doc, selectedSceneId]);
+@@ -699,6 +713,7 @@ export function Timeline(props: TimelineProps): ReactNode {
+                 data-role="timeline-block"
+                 data-kind={entry.block.kind}
+                 data-lane={entry.block.lane}
++                data-audio-id={entry.block.audioId}
+                 title={entry.block.label}
+                 onClick={() => {
+                   const picked = keyframeRemoveTargetOf(entry.block);
+@@ -717,10 +732,22 @@ export function Timeline(props: TimelineProps): ReactNode {
+                   splitBlock(event, entry.block);
+                 }}
+                 onContextMenu={(event) => {
+-                  const target = keyframeRemoveTargetOf(entry.block);
+-                  if (target === null || onKeyframeRemove === undefined) return;
+-                  event.preventDefault();
+-                  onKeyframeRemove(target);
++                  const keyframeTarget = keyframeRemoveTargetOf(entry.block);
++                  if (keyframeTarget !== null && onKeyframeRemove !== undefined) {
++                    event.preventDefault();
++                    onKeyframeRemove(keyframeTarget);
++                    return;
++                  }
++                  // TML-10b：音频条右键删除。关键帧那一路优先，因为关键帧块永远不带 audioId
++                  if (
++                    entry.block.kind === "audio" &&
++                    entry.block.audioId !== undefined &&
++                    entry.block.sceneId !== undefined &&
++                    onAudioRemove !== undefined
++                  ) {
++                    event.preventDefault();
++                    onAudioRemove({ sceneId: entry.block.sceneId, audioId: entry.block.audioId });
++                  }
+                 }}
+                 onPointerDown={
+                   sceneDraggable
+diff --git a/packages/editor-ui/src/timeline/intent-commands.test.ts b/packages/editor-ui/src/timeline/intent-commands.test.ts
+index 0e74817..65a215f 100644
+--- a/packages/editor-ui/src/timeline/intent-commands.test.ts
++++ b/packages/editor-ui/src/timeline/intent-commands.test.ts
+@@ -1,7 +1,7 @@
+ import { describe, expect, it } from "vitest";
+ import { safeParseDoc } from "@repo/schema";
+ import type { Doc } from "@repo/schema";
+-import { moveIntentToCommands } from "./intent-commands";
++import { audioRemoveCommand, audioTrimStartCommands, moveIntentToCommands } from "./intent-commands";
+ import type { BlockMoveIntent } from "./interaction";
+ 
+ /** 两个场景：s1 占 0–5000，s2 从 5000 起；s2 里有一个元素、一条音频、一条关键帧轨 */
+@@ -124,14 +124,15 @@ describe("moveIntentToCommands（T26-c）", () => {
+     expect(cmd.property).toBe("x");
+   });
+ 
+-  it("音频块 → ok:false，不硬造命令", () => {
++  it("音频块 move → audio.move（TML-10b 反转 T26-c 的“不可写”）", () => {
+     const mapped = moveIntentToCommands(
+       makeDoc(),
+       intent({ blockId: "audio:cue", kind: "audio", sceneId: "s2", audioId: "cue", mode: "move", startMs: 5200, durationMs: 1000 }),
+     );
+-    expect(mapped.ok).toBe(false);
+-    if (mapped.ok) return;
+-    expect(mapped.reason).toContain("audio");
++    expect(mapped.ok).toBe(true);
++    if (!mapped.ok) return;
++    // 5200 是作品毫秒，s2 起于 5000 → 场景内 200ms
++    expect(mapped.commands).toEqual([{ kind: "audio.move", sceneId: "s2", cueId: "cue", startMs: 200 }]);
+   });
+ 
+   it("场景块拖进 s1 区间 → scene.move 换到 0", () => {
+@@ -339,3 +340,97 @@ describe("keyframeRemoveCommand", () => {
+     expect(mapped.reason).toContain("没有关键帧");
+   });
+ });
++
++describe("音频条可写回（TML-10b）", () => {
++  const cue = { id: "cue", src: "https://example.com/a.wav", start: 0, duration: 1000, volume: 1, loop: false, fadeIn: 0, fadeOut: 0 };
++
++  it("move：全局毫秒减场景起点（s2 从 5000 起）", () => {
++    const mapped = moveIntentToCommands(
++      makeDoc(),
++      intent({ blockId: "audio:cue", kind: "audio", sceneId: "s2", audioId: "cue", mode: "move", startMs: 6500, durationMs: 1000 }),
++    );
++    expect(mapped.ok).toBe(true);
++    if (!mapped.ok) return;
++    expect(mapped.commands).toEqual([{ kind: "audio.move", sceneId: "s2", cueId: "cue", startMs: 1500 }]);
++  });
++
++  it("move 原地不动时不产命令（避免空历史）", () => {
++    const mapped = moveIntentToCommands(
++      makeDoc(),
++      intent({ blockId: "audio:cue", kind: "audio", sceneId: "s2", audioId: "cue", mode: "move", startMs: 5000, durationMs: 1000 }),
++    );
++    expect(mapped.ok).toBe(true);
++    if (!mapped.ok) return;
++    expect(mapped.commands).toHaveLength(0);
++  });
++
++  it("trim-end 只改时长", () => {
++    const mapped = moveIntentToCommands(
++      makeDoc(),
++      intent({ blockId: "audio:cue", kind: "audio", sceneId: "s2", audioId: "cue", mode: "trim-end", startMs: 5000, durationMs: 2000 }),
++    );
++    expect(mapped.ok).toBe(true);
++    if (!mapped.ok) return;
++    expect(mapped.commands).toEqual([{ kind: "audio.trim", sceneId: "s2", cueId: "cue", durationMs: 2000 }]);
++  });
++
++  it("trim-start 向右拖（原 cue 顶满场景）：先 trim 再 move，否则中间态越界", () => {
++    // 原 cue 0–4000 顶满场景；拖左缘到 500 / 时长 3500 → move 先行会变成 500+4000 > 4000
++    const full = { ...cue, start: 0, duration: 4000 };
++    expect(audioTrimStartCommands("s2", full, 4000, 500, 3500)?.map((item) => item.kind)).toEqual([
++      "audio.trim",
++      "audio.move",
++    ]);
++    // 不顶满时 move 先行也合法，仍按 move 先行（顺序只由"中间态是否越界"决定）
++    expect(audioTrimStartCommands("s2", cue, 4000, 500, 500)?.map((item) => item.kind)).toEqual([
++      "audio.move",
++      "audio.trim",
++    ]);
++  });
++
++  it("trim-start 向左拖：先 move 再 trim", () => {
++    // 原 cue 1000–2000ms 拉回 0–2000：move 先行（0+1000 ≤ 4000），trim 后 0+2000 也合法
++    expect(audioTrimStartCommands("s2", { ...cue, start: 1000 }, 4000, 0, 2000)?.map((i) => i.kind)).toEqual([
++      "audio.move",
++      "audio.trim",
++    ]);
++  });
++
++  it("终态越场景末尾：不硬发命令，返回 null 让调用方给中文原因", () => {
++    expect(audioTrimStartCommands("s2", cue, 4000, 3500, 1000)).toBeNull();
++  });
++
++  it("循环音频不受末尾约束：move 先行即可", () => {
++    expect(audioTrimStartCommands("s2", { ...cue, loop: true }, 4000, 3000, 5000)?.map((i) => i.kind)).toEqual([
++      "audio.move",
++      "audio.trim",
++    ]);
++  });
++
++  it("意图缺 audioId / cue 不存在 / 起点为负 / 时长为 0 都给中文原因", () => {
++    const doc = makeDoc();
++    const cases: Array<[Partial<BlockMoveIntent>, string]> = [
++      [{ audioId: undefined }, "缺 audioId"],
++      [{ audioId: "ghost" }, "音频条不存在"],
++      [{ startMs: 4000 }, "起点不能为负"],
++      [{ durationMs: 0 }, "时长须 ≥1ms"],
++    ];
++    for (const [over, expected] of cases) {
++      const mapped = moveIntentToCommands(
++        doc,
++        intent({ blockId: "audio:cue", kind: "audio", sceneId: "s2", audioId: "cue", mode: "move", startMs: 6500, durationMs: 1000, ...over }),
++      );
++      expect(mapped.ok).toBe(false);
++      if (mapped.ok) return;
++      expect(mapped.reason).toContain(expected);
++    }
++  });
++
++  it("右键删除：audioRemoveCommand 出 audio.remove", () => {
++    expect(audioRemoveCommand({ sceneId: "s2", audioId: "cue" })).toEqual({
++      ok: true,
++      commands: [{ kind: "audio.remove", sceneId: "s2", cueId: "cue" }],
++    });
++    expect(audioRemoveCommand({ sceneId: "s2", audioId: "" }).ok).toBe(false);
++  });
++});
+diff --git a/packages/editor-ui/src/timeline/intent-commands.ts b/packages/editor-ui/src/timeline/intent-commands.ts
+index e444f6b..f0b599c 100644
+--- a/packages/editor-ui/src/timeline/intent-commands.ts
++++ b/packages/editor-ui/src/timeline/intent-commands.ts
+@@ -4,10 +4,11 @@
+  * T29 抛出的是「像素世界」的语言：全局毫秒 + 吸附命中。命令是「文档世界」的语言：
+  * 场景内相对毫秒、关键帧相对元素起点。这一层只做换算与判定，不碰 doc、不碰 React。
+  *
+- * 明确有一条**不可写**：音频条。18 条命令里没有 audio.*，硬造一条就是伪造契约，
+- * 所以这里返回 ok:false 并带上原因，由调用方保持块不动。
++ * 音频条在 TML-10 之前是"不可写"的（命令表没有 audio.*）。TML-10a 补齐了
++ * `audio.add/remove/move/trim/patch`，这里改成真映射；仍不做的只有 `audio.add`——
++ * 新建 cue 要先选素材（素材库入口归 CAN-01），硬造一个默认 `src` 就是伪造数据。
+  */
+-import type { AnimatableProperty, Doc } from "@repo/schema";
++import type { AnimatableProperty, AudioCue, Doc } from "@repo/schema";
+ import type {
+   DocCommand,
+   EasingName,
+@@ -42,6 +43,46 @@ export function sceneStartOf(doc: Doc, sceneId: string): number | null {
+   return sceneStarts(doc.scenes)[index] ?? null;
+ }
+ 
++/** 音频条删除目标：只认 (场景, cue id)，不认下标——下标会随删除漂移 */
++export interface AudioRemoveTarget {
++  readonly sceneId: string;
++  readonly audioId: string;
++}
++
++/**
++ * 拖音频条左缘 = 起点与时长同时变，最少要两条命令，而且**顺序有讲究**：
++ * 命令层对非循环音频查"末尾不得越过场景"，中间态越界会让整次拖动失败。
++ * 向右拖（起点后移）先 `audio.trim` 再 `audio.move`；向左拖先 move 再 trim。
++ * 两个中间态都越界、或终态本身越界，返回 null 由调用方给出中文原因，不硬发命令。
++ */
++export function audioTrimStartCommands(
++  sceneId: string,
++  cue: AudioCue,
++  sceneDurationMs: number,
++  localStartMs: number,
++  durationMs: number,
++): DocCommand[] | null {
++  if (!cue.loop && localStartMs + durationMs > sceneDurationMs) return null;
++  const move: DocCommand = { kind: "audio.move", sceneId, cueId: cue.id, startMs: localStartMs };
++  const trim: DocCommand = { kind: "audio.trim", sceneId, cueId: cue.id, durationMs };
++  const moveFirstOk = cue.loop || localStartMs + cue.duration <= sceneDurationMs;
++  if (moveFirstOk) return [move, trim];
++  const trimFirstOk = cue.loop || cue.start + durationMs <= sceneDurationMs;
++  return trimFirstOk ? [trim, move] : null;
++}
++
++/**
++ * 右键音频条 → `audio.remove`。与加音频对称：删不需要素材，所以删现在就能给；
++ * 加要先选素材（CAN-01），不在本刀。
++ */
++export function audioRemoveCommand(target: AudioRemoveTarget): IntentCommandResult {
++  if (target.audioId.length === 0) return { ok: false, reason: "音频条 id 为空" };
++  return {
++    ok: true,
++    commands: [{ kind: "audio.remove", sceneId: target.sceneId, cueId: target.audioId }],
++  };
++}
++
+ /**
+  * move / trim-start / trim-end 三种模式 → 命令序列。
+  *
+@@ -50,7 +91,7 @@ export function sceneStartOf(doc: Doc, sceneId: string): number | null {
+  * - element trim-start：起点与时长同时变 → **两条命令**，调用方必须合并成一次 commit，
+  *   否则一次拖动会占两步历史
+  * - keyframe move：关键帧 t 相对元素起点，要连减两级（场景起点 + 元素起点）
+- * - 音频 / 场景块：不可写
++ * - 音频 move / trim-end：单条；trim-start：两条（顺序见 audioTrimStartCommands）
+  */
+ export function moveIntentToCommands(doc: Doc, intent: BlockMoveIntent): IntentCommandResult {
+   const sceneStartMs = sceneStartOf(doc, intent.sceneId);
+@@ -59,7 +100,52 @@ export function moveIntentToCommands(doc: Doc, intent: BlockMoveIntent): IntentC
+   if (scene === undefined) return { ok: false, reason: `场景不存在：${intent.sceneId}` };
+ 
+   if (intent.kind === "audio") {
+-    return { ok: false, reason: "音频条没有对应命令（命令表无 audio.*），不可写回" };
++    const audioId = intent.audioId;
++    if (audioId === undefined) return { ok: false, reason: "意图缺 audioId" };
++    const cue = scene.audio.find((item) => item.id === audioId);
++    if (cue === undefined) return { ok: false, reason: `音频条不存在：${audioId}` };
++
++    const localAudioStartMs = Math.round(intent.startMs - sceneStartMs);
++    const audioDurationMs = Math.round(intent.durationMs);
++    // 先拦明显非法的意图：命令层也会拦，但那时用户只看到"失败"，不知道改哪
++    if (localAudioStartMs < 0) return { ok: false, reason: `音频条起点不能为负：${localAudioStartMs}ms` };
++    if (audioDurationMs < 1) return { ok: false, reason: `音频条时长须 ≥1ms：${audioDurationMs}ms` };
++
++    if (intent.mode === "move") {
++      if (localAudioStartMs === cue.start) return { ok: true, commands: [] };
++      return {
++        ok: true,
++        commands: [
++          { kind: "audio.move", sceneId: intent.sceneId, cueId: audioId, startMs: localAudioStartMs },
++        ],
++      };
++    }
++    if (intent.mode === "trim-end") {
++      if (audioDurationMs === cue.duration) return { ok: true, commands: [] };
++      return {
++        ok: true,
++        commands: [
++          { kind: "audio.trim", sceneId: intent.sceneId, cueId: audioId, durationMs: audioDurationMs },
++        ],
++      };
++    }
++    if (localAudioStartMs === cue.start && audioDurationMs === cue.duration) {
++      return { ok: true, commands: [] };
++    }
++    const ordered = audioTrimStartCommands(
++      intent.sceneId,
++      cue,
++      scene.duration,
++      localAudioStartMs,
++      audioDurationMs,
++    );
++    if (ordered === null) {
++      return {
++        ok: false,
++        reason: `拖左缘到 ${localAudioStartMs}ms / 时长 ${audioDurationMs}ms 会越过场景末尾 ${scene.duration}ms（非循环音频），先缩短或后移再拖`,
++      };
++    }
++    return { ok: true, commands: ordered };
+   }
+   if (intent.kind === "scene") {
+     if (intent.mode === "trim-end") {
