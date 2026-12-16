@@ -24,7 +24,7 @@ import { getFieldValue, setFieldValue } from "@repo/element-spec";
 import { applyCommand, createStore } from "@repo/editor-core";
 import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
 import { createAutosave, readDraft } from "@repo/data";
-import type { Autosave, AutosaveStatus, StorageLike } from "@repo/data";
+import type { Autosave, AutosaveStatus, DataResult, DocVersionSummary, StorageLike } from "@repo/data";
 import { defaultStorage } from "./save-session.ts";
 import { sameValue } from "./value-guards.ts";
 import type { SaveTarget } from "./save-session.ts";
@@ -79,6 +79,8 @@ export interface EditorContextValue {
   restoreDraft: () => void;
   /** 丢弃本地草稿，文档保持不动 */
   discardDraft: () => void;
+  /** T41-b 版本历史入口；未注入 `saveTarget.versions` 时为 null（顶栏不出现「历史」按钮） */
+  versionHistory: VersionHistorySource | null;
   /** 面板单字段写回（落元素本体） */
   patchField: (elementId: string, path: string, value: unknown) => void;
   /** 批量写回：同一元素的多条路径合并成一次 doc 变更（拖动落地用） */
@@ -109,6 +111,18 @@ export interface CommandErrorInfo {
   readonly commandIndex: number | null;
   readonly commandCount: number | null;
 }
+
+/**
+ * T41-b 版本历史：provider 只暴露「列清单 / 回滚 / 当前基线」三件事。
+ *
+ * `rollback` 的内部顺序是固定的：先 `adopt` 会话基线，再 `store.replace(doc)`。
+ * 反过来的话，换文档会让 autosave 先排一次以旧基线为准的保存（随后虽被清掉，但白算一轮）。
+ */
+export type VersionHistorySource = {
+  readonly list: (limit?: number) => Promise<DataResult<DocVersionSummary[]>>;
+  readonly rollback: (targetVersion: number) => Promise<DataResult<{ readonly version: number }>>;
+  readonly currentVersion: () => number;
+};
 
 const EditorContext = createContext<EditorContextValue | null>(null);
 
@@ -272,6 +286,27 @@ export function EditorProvider({
     saveRef.current?.discardDraft();
     setSaveDraftOffer(null);
   }, []);
+
+  /** T41-b：版本历史三个动作。回滚成功后会话基线立即对齐，界面文档同步替换。 */
+  const versionHistory = useMemo<VersionHistorySource | null>(() => {
+    const target = saveTarget;
+    const ops = target?.versions;
+    if (target === undefined || ops === undefined) return null;
+    return {
+      list: (limit?: number) => ops.list(target.projectId, limit),
+      currentVersion: () => saveRef.current?.version() ?? 0,
+      rollback: async (targetVersion: number) => {
+        const auto = saveRef.current;
+        // expectedVersion 一律取会话基线：界面看到的状态与写库用的基线必须是同一个数。
+        const expected = auto?.version() ?? 0;
+        const res = await ops.restore(target.projectId, targetVersion, expected);
+        if (!res.ok) return res;
+        auto?.adopt(res.data);
+        store.replace(res.data.doc);
+        return { ok: true as const, data: { version: res.data.version } };
+      },
+    };
+  }, [saveTarget, store]);
 
   const select = useCallback((id: string | null): void => {
     setSelectedElementIds(id === null ? [] : [id]);
@@ -470,6 +505,7 @@ export function EditorProvider({
       commandError,
       dismissCommandError,
       reportCommandError,
+      versionHistory,
     }),
     [
       doc,
@@ -501,6 +537,7 @@ export function EditorProvider({
       commandError,
       dismissCommandError,
       reportCommandError,
+      versionHistory,
     ],
   );
 

@@ -133,3 +133,10 @@ export {
   type TemplateId,
 } from "./templates/templates";
 export { TemplateGallery, type TemplateGalleryProps } from "./templates/template-gallery";
+
+export {
+  VersionHistory,
+  formatVersionTime,
+  type VersionHistoryItem,
+  type VersionHistoryProps,
+} from "./history/version-history";

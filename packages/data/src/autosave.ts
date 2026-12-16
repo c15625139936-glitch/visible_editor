@@ -46,6 +46,15 @@ export interface Autosave {
   flushToDraft(): void;
   acceptServer(): void;
   discardDraft(): void;
+  /**
+   * 外部写入成功（回滚 / 导入）后把基线对齐到该记录（T41-b）。
+   * 本方法只管会话状态，**不动界面文档**：调用方必须紧接着把 store 换成 `record.doc`。
+   * 顺序有讲究：先 adopt 再换文档 —— 换文档触发的 onChange 会因为引用相同被 D10 幂等跳过；
+   * 反过来的话会先排一次以旧基线为准的保存，虽然随后被清掉，但等于白算一轮。
+   */
+  adopt(record: DocRecord): void;
+  /** 当前乐观锁基线（0 = 尚未建行）。回滚要把这个值当 expectedVersion 传出去。 */
+  version(): number;
   status(): AutosaveStatus;
   subscribe(listener: (s: AutosaveStatus) => void): () => void;
 }
@@ -339,6 +348,28 @@ export const createAutosave: CreateAutosave = (deps) => {
       seriesStartMs = undefined;
       setState("idle");
       notify();
+    },
+
+    adopt(record) {
+      if (projectId === undefined) return;
+      baseVersion = record.version;
+      currentDoc = record.doc;
+      lastQueuedDoc = record.doc;
+      conflict = undefined;
+      clearDirty();
+      dirty = false;
+      clearTimers();
+      seriesStartMs = undefined;
+      retryAttempt = 0;
+      // 库里已经是这份内容，草稿再留着就是"过期内容"：下次 hydrate 会把它当 pending 推上去。
+      clearDraft(storage, projectId);
+      lastSavedAtMs = now();
+      setState("saved");
+      notify();
+    },
+
+    version() {
+      return baseVersion;
     },
 
     status,
