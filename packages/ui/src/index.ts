@@ -22,3 +22,6 @@ export { Slider, type SliderProps } from "./components/slider";
 export { Switch, type SwitchProps } from "./components/switch";
 export { Textarea, type TextareaProps } from "./components/textarea";
 export type { UiSize, UiStateProps } from "./components/base";
+// T07：主题名与根节点映射不是「原语」，但换主题必须只有一处口径，
+// 所以随包导出——宿主自己拼 THEMES 列表，就会漏掉新加的那一套。
+export { applyTheme, readTheme, themeAttributes, type ThemeName } from "./theme";

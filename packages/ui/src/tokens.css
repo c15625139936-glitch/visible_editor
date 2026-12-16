@@ -49,3 +49,38 @@
 
   --border-width: 1px;
 }
+
+/**
+ * 三套主题（T07）。切换只改这一层色族，组件不改一行：
+ * 宿主在根节点写 `data-theme="dark"` / `"contrast"`；`light` 是默认，不写属性。
+ * 只覆盖颜色族——间距 / 圆角 / 字号在三套主题里必须一致，
+ * 覆盖它们等于让同一个界面随主题切换而改变布局。
+ */
+[data-theme="dark"] {
+  --color-bg: #0b0b0d;
+  --color-bg-surface: #17171a;
+  --color-bg-disabled: #26262b;
+  --color-text: #f4f4f5;
+  --color-text-muted: #a1a1aa;
+  --color-text-disabled: #52525b;
+  --color-border: #3f3f46;
+  --color-border-strong: #52525b;
+  --color-border-invalid: #f87171;
+  --color-accent: #60a5fa;
+  --color-accent-contrast: #0b0b0d;
+}
+
+[data-theme="contrast"] {
+  /* 高对比：文字与边框一律压到纯黑，底色留白；强调色换成深蓝以保住 AAA 对比 */
+  --color-bg: #ffffff;
+  --color-bg-surface: #ffffff;
+  --color-bg-disabled: #d4d4d8;
+  --color-text: #000000;
+  --color-text-muted: #1f1f23;
+  --color-text-disabled: #52525b;
+  --color-border: #000000;
+  --color-border-strong: #000000;
+  --color-border-invalid: #b91c1c;
+  --color-accent: #0000ee;
+  --color-accent-contrast: #ffffff;
+}

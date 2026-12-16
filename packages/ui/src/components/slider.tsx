@@ -119,7 +119,8 @@ export function Slider(props: SliderProps): ReactNode {
     margin: "var(--space-0)",
     fontFamily: "var(--font-family-ui)",
     fontSize: fontSizeToken(resolved),
-    // 原生 range 的轨道与拇指由 accent-color 上色：要改伪元素就得写 CSS，内联样式够不着
+    // 轨道与拇指的粗细/配色由 range.css 的伪元素规则接管（T07）；
+    // accent-color 留作最后兜底：宿主忘了加载 range.css 时，至少滑块还能跟随主题变色
     accentColor: "var(--color-accent)",
     cursor: isDisabled ? "not-allowed" : "pointer",
   };
@@ -142,6 +143,7 @@ export function Slider(props: SliderProps): ReactNode {
     <div data-role="ui-slider" className={controlClass("slider", resolved)} style={rowStyle}>
       <input
         data-role="ui-slider-range"
+        className="ui-range"
         type="range"
         id={id}
         name={name}

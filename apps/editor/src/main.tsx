@@ -1,3 +1,7 @@
+// T07：令牌表与 range 外观必须由宿主加载。组件里的 var(--space-*) 一直存在，
+// 但此前没有宿主 import 它 —— 那些变量在运行时全是空值。
+import "@repo/ui/tokens.css";
+import "@repo/ui/range.css";
 import { createRoot } from "react-dom/client";
 // 令牌必须加载：Viewport / 面板的配色只引用 var(--color-*)，不引 tokens.css 会退化
 import "@repo/ui/tokens.css";
