@@ -76,10 +76,49 @@ async function renderFrame(options: FrameHarnessFrameOptions): Promise<FrameHarn
   return { dataUrl: surface.toDataURL("image/png"), width: surface.width, height: surface.height, t: options.t, visible };
 }
 
+interface FrameHarnessRawResult {
+  readonly width: number;
+  readonly height: number;
+  readonly t: number;
+  readonly visible: number;
+}
+
+/**
+ * 只绘制、不编码（T40-b）。
+ *
+ * 与 `renderFrame` 走同一个 `renderFrameAt`（同一棵 `<SceneRenderer>` 树、同一套光栅化），
+ * 唯一差别是不做 `drawImage` 到 2D canvas、不 `toDataURL`：
+ * T40 三轮九跑证明 PNG 编码 + GC 主导单帧耗时（180 元素的中位反而低于 120），
+ * 所以「绘制」与「绘制 + 编码」必须在同一页面里分开量，差值才是编码成本。
+ */
+async function renderFrameRaw(options: FrameHarnessFrameOptions): Promise<FrameHarnessRawResult> {
+  const doc = parseDoc(options.doc);
+  const canvas = doc.canvas;
+  const width = options.width ?? canvas.width;
+  const height = options.height ?? canvas.height;
+  const dpr = options.dpr ?? 1;
+  let visible = 0;
+  const resolveFrame = (t: number): FrameTarget | null => {
+    const frame = locateFrame(doc, t);
+    if (frame === null) return null;
+    const scene = doc.scenes[frame.sceneIndex];
+    if (scene === undefined) return null;
+    const snapshot = resolveScene(scene, frame.localT);
+    visible = snapshot.elements.filter((item) => item.visible).length;
+    return { scene, snapshot };
+  };
+
+  const bitmap = await renderFrameAt(options.t, { canvas, resolveFrame, width, height, dpr });
+  const size = { width: bitmap.width, height: bitmap.height };
+  bitmap.close();
+  return { ...size, t: options.t, visible };
+}
+
 const api = {
   status: "ready" as const,
   liveObjectUrls: 0,
   renderFrame,
+  renderFrameRaw,
   async run(options: FrameHarnessRunOptions): Promise<FrameHarnessResult> {
     let created = 0;
     let revoked = 0;
