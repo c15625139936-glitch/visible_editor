@@ -1,0 +1,94 @@
+diff --git a/packages/editor-core/src/layer.test.ts b/packages/editor-core/src/layer.test.ts
+index a6cd802..22aeed7 100644
+--- a/packages/editor-core/src/layer.test.ts
++++ b/packages/editor-core/src/layer.test.ts
+@@ -84,6 +84,23 @@ describe("planLayer 全选 no-op", () => {
+   }
+ });
+ 
++describe("planLayer 只挪选中的元素", () => {
++  it("置顶单元素：步骤里的 id 就是它，不是被它挤下去的那个", () => {
++    expect(planLayer(IDS, ["b"], "top")).toEqual([{ id: "b", to: 2 }]);
++  });
++
++  it("多选置顶：两条步骤都属于选中集，且按「高到低」处理", () => {
++    const steps = planLayer(["a", "b", "c", "d", "e"], ["b", "c"], "top");
++    expect(steps.map((step) => step.id)).toEqual(["c", "b"]);
++    for (const step of steps) expect(["b", "c"]).toContain(step.id);
++  });
++
++  it("多选置底：两条步骤都属于选中集，且按「低到高」处理", () => {
++    const steps = planLayer(["a", "b", "c"], ["b", "c"], "bottom");
++    expect(steps.map((step) => step.id)).toEqual(["b", "c"]);
++  });
++});
++
+ describe("planLayer 已在顶 / 已在底", () => {
+   it("up：首个元素已在顶 → 空", () => {
+     expect(planLayer(IDS, ["a"], "up")).toEqual([]);
+diff --git a/packages/editor-core/src/layer.ts b/packages/editor-core/src/layer.ts
+index 926d928..5bba4ce 100644
+--- a/packages/editor-core/src/layer.ts
++++ b/packages/editor-core/src/layer.ts
+@@ -36,7 +36,7 @@ export function planLayer(
+   if (chosen.size === 0) return [];
+ 
+   const target = reassemble(ids, chosen, op);
+-  return stepsTo(ids, target);
++  return stepsTo(ids, target, op, chosen);
+ }
+ 
+ /** 按操作算出目标排列（按 id 序列，不产生步骤） */
+@@ -70,17 +70,45 @@ function reassemble(ids: readonly string[], chosen: Set<string>, op: LayerOp): r
+   return order;
+ }
+ 
+-/** 由目标排列反推步骤：从低位到高位逐位就位，因此每步的 `to` 都是「此刻」的下标 */
+-function stepsTo(ids: readonly string[], target: readonly string[]): readonly LayerStep[] {
++/**
++ * 由目标排列反推步骤：**只挪被选中的元素**，每步的 `to` 都是「此刻」的下标。
++ *
++ * 首版是「从低位到高位逐位就位」——目标排列能到，但挪的可能是**没被选中**的元素：
++ * 置顶单个 `b` 时它产出 `{ id: "c", to: 1 }`。顺序看起来没错，可命令里的 `elementId`
++ * 会进错误信息、日志和 `element.reorder` 的逆，指向用户没选的元素就是错的。
++ *
++ * 两条不变量撑住「只挪选中也一定到得了目标」：
++ * ① 未选中的元素在 current 与 target 里**相对顺序相同**（四条操作都不打乱它们）；
++ * ② 被选中的元素相对顺序也相同（`reassemble` 的顶层过滤保序）。
++ * 于是只要每个选中元素都回到自己的最终下标，整体排列必然等于 target。
++ *
++ * **处理方向必须与移动方向一致**：`top/down` 是下标增大 → 从高往低处理；`bottom/up` 是减小
++ * → 从低往高。反了会把同块的另一个选中元素推过头：`[b,c]` 置顶时先挪 `b`，`c` 就只能落在
++ * `b` 后面。这条在 VM 上用 n≤7 的全子集穷举验过（0 失败），别凭直觉改。
++ */
++function stepsTo(
++  ids: readonly string[],
++  target: readonly string[],
++  op: LayerOp,
++  chosen: Set<string>,
++): readonly LayerStep[] {
++  const finalIndex = new Map<string, number>();
++  target.forEach((id, index) => {
++    finalIndex.set(id, index);
++  });
++
++  const movers = ids.filter((id) => chosen.has(id));
++  if (op === "top" || op === "down") movers.reverse();
++
+   const work = [...ids];
+   const steps: LayerStep[] = [];
+-  for (let position = 0; position < target.length; position += 1) {
+-    const id = target[position]!;
++  for (const id of movers) {
++    const to = finalIndex.get(id)!;
+     const at = work.indexOf(id);
+-    if (at === position) continue;
++    if (at === to) continue;
+     work.splice(at, 1);
+-    work.splice(position, 0, id);
+-    steps.push({ id, to: position });
++    work.splice(to, 0, id);
++    steps.push({ id, to });
+   }
+   return steps;
+ }
