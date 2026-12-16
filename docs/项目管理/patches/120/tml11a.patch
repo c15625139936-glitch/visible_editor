@@ -1,0 +1,295 @@
+diff --git a/apps/editor/src/TopBar.tsx b/apps/editor/src/TopBar.tsx
+index 62c4914..95b7ba0 100644
+--- a/apps/editor/src/TopBar.tsx
++++ b/apps/editor/src/TopBar.tsx
+@@ -23,8 +23,10 @@ import {
+ import type { DocCommand, LayerOp } from "@repo/editor-core";
+ import { filterUnchanged, planAlign, type AlignAction } from "./align-actions.ts";
+ import { LAYER_ACTIONS, layerCommands } from "./layer-commands.ts";
++import { CANVAS_LOCK_REASON, canvasAspectLabel, canvasSizeLabel } from "./canvas-info.ts";
+ 
+ const BAR_STYLE: CSSProperties = {
++  position: "relative",
+   display: "flex",
+   alignItems: "center",
+   gap: "var(--space-4)",
+@@ -110,6 +112,8 @@ export function TopBar(props: TopBarProps): ReactNode {
+   const [revoking, setRevoking] = useState(false);
+   // 主题是「界面偏好」不是「作品数据」：只落 localStorage，不进 doc、不进撤销栈
+   const [theme, setTheme] = useState<ThemeName>(() => readStoredTheme(window.localStorage));
++  /** 画布尺寸的气泡：默认收起，点一下展开理由（不靠 hover 提示，触屏上 title 根本出不来） */
++  const [canvasNote, setCanvasNote] = useState(false);
+ 
+   const handleTheme = (value: string): void => {
+     const next = readTheme(value);
+@@ -316,6 +320,44 @@ export function TopBar(props: TopBarProps): ReactNode {
+       <span data-role="editor-topbar-scene" style={MUTED_STYLE}>
+         当前场景：{scene.name}
+       </span>
++      {/*
++        画布尺寸：只读。做成 <button> 而不是 <span> 是为了让理由能"点开"——
++        纯 title 提示在触屏与键盘上都拿不到，而"为什么不能改"恰恰是这里唯一需要传达的信息。
++        aria-expanded 让读屏也能知道这块是可展开的说明，不是可编辑的字段。
++      */}
++      <button
++        type="button"
++        data-role="canvas-size"
++        aria-expanded={canvasNote}
++        title={CANVAS_LOCK_REASON}
++        style={{ ...MUTED_STYLE, border: "none", background: "transparent", font: "inherit", padding: 0, cursor: "pointer" }}
++        onClick={() => {
++          setCanvasNote(!canvasNote);
++        }}
++      >
++        {canvasSizeLabel(canvas)} · {canvasAspectLabel(canvas)} · 锁定
++      </button>
++      {canvasNote ? (
++        <span
++          data-role="canvas-lock-note"
++          style={{
++            ...MUTED_STYLE,
++            position: "absolute",
++            top: "100%",
++            left: 0,
++            zIndex: 20,
++            maxWidth: "42ch",
++            marginTop: "var(--space-2)",
++            padding: "var(--space-3)",
++            border: "var(--border-width) solid var(--color-border)",
++            borderRadius: "var(--radius-md, 6px)",
++            backgroundColor: "var(--color-bg-surface)",
++            lineHeight: 1.5,
++          }}
++        >
++          {CANVAS_LOCK_REASON}
++        </span>
++      ) : null}
+       <label style={{ ...MUTED_STYLE, display: "flex", alignItems: "center", gap: "4px" }}>
+         主题
+         <select
+diff --git a/apps/editor/src/canvas-info.ts b/apps/editor/src/canvas-info.ts
+new file mode 100644
+index 0000000..e1b0c58
+--- /dev/null
++++ b/apps/editor/src/canvas-info.ts
+@@ -0,0 +1,46 @@
++/**
++ * 画布尺寸的展示口径（TML-11a）。
++ *
++ * 为什么只展示不给改：画布尺寸是**作品级**属性（不变量③），元素坐标存 0–1 相对值，
++ * 播放页、导出、分享预览全都按它换算。改它等于给全部场景换画幅，文字换行与构图会一起变；
++ * 而界面上给一个「能改」的输入框，等于承诺一件产品还没决定要不要的事。
++ * 命令层的 `canvas.set` 早就存在（`AUD-01` 审计把它列为"有命令无界面"），所以这里
++ * 不写 `TODO: 实现 canvas.set`——写的是**为什么现在不开**，让后来人知道缺口在哪、门槛是什么。
++ */
++
++export interface CanvasDims {
++  readonly width: number;
++  readonly height: number;
++}
++
++/** 这段文案会原样出现在顶栏的画布气泡里，所以必须能独立读懂 */
++export const CANVAS_LOCK_REASON =
++  "画布尺寸是作品级属性：元素坐标存 0–1 相对值，播放、导出、分享预览都按它换算。" +
++  "改它等于给所有场景换画幅，文字换行与构图会一起变，所以界面只展示、不开放改写。" +
++  "命令层已备 canvas.set —— 等「一套内容同时出横版与竖版」真的排期时再开。";
++
++function isDrawable(dims: CanvasDims): boolean {
++  return (
++    Number.isInteger(dims.width) &&
++    Number.isInteger(dims.height) &&
++    dims.width > 0 &&
++    dims.height > 0
++  );
++}
++
++/** `画布 640 × 360`；尺寸非法时退回"尺寸未定"，不硬造数字 */
++export function canvasSizeLabel(dims: CanvasDims): string {
++  if (!isDrawable(dims)) return "画布 尺寸未定";
++  return `画布 ${String(dims.width)} × ${String(dims.height)}`;
++}
++
++/**
++ * 约分后的画幅比：640×360 → `16:9`。竖版作品读起来是 `9:16`，与用户对"横/竖"的直觉一致。
++ * 约不出来（质数尺寸）就退成原始比值，不强行凑一个常见比例。
++ */
++export function canvasAspectLabel(dims: CanvasDims): string {
++  if (!isDrawable(dims)) return "";
++  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
++  const divisor = gcd(dims.width, dims.height);
++  return `${String(dims.width / divisor)}:${String(dims.height / divisor)}`;
++}
+diff --git a/apps/editor/src/canvas-size.test.tsx b/apps/editor/src/canvas-size.test.tsx
+new file mode 100644
+index 0000000..87cc095
+--- /dev/null
++++ b/apps/editor/src/canvas-size.test.tsx
+@@ -0,0 +1,101 @@
++/**
++ * TML-11a：画布尺寸只读展示的用例。
++ *
++ * 分两半：
++ * - 纯函数（尺寸文案 / 画幅比）—— 边界靠它守，不必起 React；
++ * - 顶栏（jsdom）—— 只验两件自动化验得了的事：**展示的是 doc 里的真尺寸**、
++ *   **理由点得开也收得回**。真在浏览器里"有没有挡住别的东西"归 e2e。
++ *
++ * 明确不测 hover 触发：`title` 的浮层由系统绘制、jsdom 里根本不存在；
++ * 写一个"设置 title 就有提示"的用例，只会得到永远为绿的假证据。
++ */
++import { afterEach, beforeEach, describe, expect, it } from "vitest";
++import { act } from "react";
++import { createRoot } from "react-dom/client";
++import type { Root } from "react-dom/client";
++import type { Doc } from "@repo/schema";
++import { EditorProvider } from "./app-provider.tsx";
++import { TopBar } from "./TopBar.tsx";
++import { CANVAS_LOCK_REASON, canvasAspectLabel, canvasSizeLabel } from "./canvas-info.ts";
++import { INITIAL_DOC } from "./fixture.ts";
++
++let container: HTMLDivElement;
++let root: Root | null = null;
++
++function mount(doc: Doc): void {
++  root = createRoot(container);
++  act(() => {
++    root?.render(
++      <EditorProvider initialDoc={doc}>
++        <TopBar />
++      </EditorProvider>,
++    );
++  });
++}
++
++function byRole(role: string): HTMLElement | null {
++  return document.querySelector<HTMLElement>(`[data-role="${role}"]`);
++}
++
++beforeEach(() => {
++  container = document.createElement("div");
++  document.body.appendChild(container);
++  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
++});
++
++afterEach(() => {
++  act(() => {
++    root?.unmount();
++  });
++  root = null;
++  container.remove();
++});
++
++describe("画布尺寸文案", () => {
++  it("640×360 读作 16:9，竖版作品读作 9:16", () => {
++    expect(canvasSizeLabel({ width: 640, height: 360 })).toBe("画布 640 × 360");
++    expect(canvasAspectLabel({ width: 640, height: 360 })).toBe("16:9");
++    expect(canvasAspectLabel({ width: 360, height: 640 })).toBe("9:16");
++  });
++
++  it("质数尺寸不硬凑常见比例，非法尺寸不硬造数字", () => {
++    expect(canvasAspectLabel({ width: 641, height: 360 })).toBe("641:360");
++    expect(canvasSizeLabel({ width: 0, height: 360 })).toBe("画布 尺寸未定");
++    expect(canvasAspectLabel({ width: 640.5, height: 360 })).toBe("");
++  });
++
++  it("理由文案说出了三件事：为什么锁定、界面口径、缺口在哪", () => {
++    expect(CANVAS_LOCK_REASON).toContain("0–1 相对值");
++    expect(CANVAS_LOCK_REASON).toContain("不开放改写");
++    expect(CANVAS_LOCK_REASON).toContain("canvas.set");
++  });
++});
++
++describe("顶栏画布区（jsdom）", () => {
++  it("显示 doc 里的真尺寸，不是写死的常量", () => {
++    mount(INITIAL_DOC);
++    const chip = byRole("canvas-size");
++    expect(chip).not.toBeNull();
++    expect(chip?.textContent).toContain(`画布 ${String(INITIAL_DOC.canvas.width)} × ${String(INITIAL_DOC.canvas.height)}`);
++    // 没有可编辑控件：给了输入框就等于承诺"能改"
++    expect(document.querySelector('[data-role="canvas-size-input"]')).toBeNull();
++    expect(document.querySelector('input[type="number"]')).toBeNull();
++  });
++
++  it("点一下展开理由，再点收起；默认收起", () => {
++    mount(INITIAL_DOC);
++    expect(byRole("canvas-lock-note")).toBeNull();
++    expect(byRole("canvas-size")?.getAttribute("aria-expanded")).toBe("false");
++
++    act(() => {
++      byRole("canvas-size")?.click();
++    });
++    expect(byRole("canvas-lock-note")?.textContent).toBe(CANVAS_LOCK_REASON);
++    expect(byRole("canvas-size")?.getAttribute("aria-expanded")).toBe("true");
++
++    act(() => {
++      byRole("canvas-size")?.click();
++    });
++    expect(byRole("canvas-lock-note")).toBeNull();
++  });
++});
+diff --git a/e2e/tml11a-canvas-size.spec.ts b/e2e/tml11a-canvas-size.spec.ts
+new file mode 100644
+index 0000000..dc18246
+--- /dev/null
++++ b/e2e/tml11a-canvas-size.spec.ts
+@@ -0,0 +1,61 @@
++/**
++ * TML-11a：画布尺寸只读展示（真浏览器）。
++ *
++ * jsdom 里能验的只有"文案来自 doc、理由点得开"；本 spec 补两件只有布局存在时才成立的事：
++ *
++ * 1. 尺寸/画幅比在真编辑器里读得出（`画布 640 × 360 · 16:9 · 锁定`）；
++ * 2. 展开的理由气泡**没有盖住画布中心** —— 用一个浮层来解释"为什么不能改"，
++ *    结果把正在看的画面糊住，那是把一个体验洞换成另一个。
++ */
++import { expect, test } from "@playwright/test";
++
++const DOC = {
++  version: 1,
++  id: "tml11a",
++  title: "TML-11a 画布尺寸",
++  canvas: { width: 1280, height: 720, background: "#FFFFFF", fps: 30 },
++  scenes: [
++    {
++      id: "s0",
++      name: "S1",
++      duration: 3000,
++      background: "#FFFFFF",
++      elements: [],
++      audio: [],
++      animations: [],
++    },
++  ],
++};
++
++const URL = `/?doc=${Buffer.from(JSON.stringify(DOC), "utf8").toString("base64url")}`;
++
++test("TML-11a 顶栏读出 doc 里的真尺寸与画幅比，理由可展开可收起", async ({ page }) => {
++  await page.goto(URL);
++  const chip = page.locator('[data-role="canvas-size"]');
++  await expect(chip).toBeVisible({ timeout: 20_000 });
++  await expect(chip).toHaveText(/画布 1280 × 720 · 16:9 · 锁定/u);
++
++  const note = page.locator('[data-role="canvas-lock-note"]');
++  await expect(note).toHaveCount(0);
++
++  await chip.click();
++  await expect(note).toBeVisible();
++  await expect(note).toContainText("canvas.set");
++  await expect(chip).toHaveAttribute("aria-expanded", "true");
++
++  // 画布中心不该被这层说明压住：取中心点的命中元素，必须落在画布区内
++  const canvasArea = await page.locator('[data-role="editor-canvasarea"]').boundingBox();
++  if (canvasArea === null) throw new Error("没有画布区");
++  const hit = await page.evaluate(
++    ([x, y]: [number, number]) => {
++      const el = document.elementFromPoint(x, y);
++      const area = el?.closest('[data-role="editor-canvasarea"]');
++      return area !== null && area !== undefined;
++    },
++    [canvasArea.x + canvasArea.width / 2, canvasArea.y + canvasArea.height / 2] as [number, number],
++  );
++  expect(hit).toBe(true);
++
++  await chip.click();
++  await expect(note).toHaveCount(0);
++});
