@@ -1,0 +1,431 @@
+diff --git a/apps/editor/src/TopBar.tsx b/apps/editor/src/TopBar.tsx
+index c952bc1..65527bb 100644
+--- a/apps/editor/src/TopBar.tsx
++++ b/apps/editor/src/TopBar.tsx
+@@ -5,13 +5,21 @@
+  * 明确不做：接 T24 自动保存、显示假的"已保存 HH:MM"——保存链路还没开工，
+  * 这里出现任何"看起来已保存"的信息都是骗人。
+  */
+-import { useState } from "react";
++import { useEffect, useState } from "react";
+ import type { CSSProperties, ReactNode } from "react";
+ import { applyTheme, readTheme, themeNames, type ThemeName } from "@repo/ui";
+ import { useEditor } from "./app-provider.tsx";
+ import { readStoredTheme, storeTheme } from "./theme-pref.ts";
+ import { encodeDocToUrlParam } from "./share-link.ts";
+-import { localPreviewUrl, shareBlocker, shareButtonLabel, shareUrl } from "./share-flow.ts";
++import {
++  SHARE_REVOKED_NOTE,
++  liveTokenNote,
++  localPreviewUrl,
++  shareBlocker,
++  shareButtonLabel,
++  shareModeOf,
++  shareUrl,
++} from "./share-flow.ts";
+ import type { DocCommand } from "@repo/editor-core";
+ import { filterUnchanged, planAlign, type AlignAction } from "./align-actions.ts";
+ 
+@@ -96,6 +104,9 @@ export function TopBar(props: TopBarProps): ReactNode {
+   const [sharing, setSharing] = useState(false);
+   /** 分享这条线的即时反馈：阻断原因 / 失败原文 / 成功后的版本号，都落在这里 */
+   const [shareNote, setShareNote] = useState<string | null>(null);
++  /** 当前生效的那一条令牌（T36-e）。它决定按钮是「生成」还是「撤回」 */
++  const [liveToken, setLiveToken] = useState<{ token: string; docVersion: number } | null>(null);
++  const [revoking, setRevoking] = useState(false);
+   // 主题是「界面偏好」不是「作品数据」：只落 localStorage，不进 doc、不进撤销栈
+   const [theme, setTheme] = useState<ThemeName>(() => readStoredTheme(window.localStorage));
+ 
+@@ -130,6 +141,25 @@ export function TopBar(props: TopBarProps): ReactNode {
+     );
+   };
+ 
++  /**
++   * 进页面（以及拿到 share 之后）先问一次「现在有没有生效令牌」（T36-e）。
++   *
++   * 这一问不是为了"显示得好看"：按钮到底是「生成」还是「撤回」，只能由库里的真实状态决定。
++   * 内存里记一份会漂——另一个标签页生成/撤回、令牌过期、项目被回收，本地那份都不知道。
++   */
++  useEffect(() => {
++    if (share === null) return;
++    let cancelled = false;
++    void share.live().then((result) => {
++      if (cancelled || !result.ok) return;
++      setLiveToken(result.data);
++      if (result.data !== null) setShareNote(liveTokenNote(result.data.token, result.data.docVersion));
++    });
++    return () => {
++      cancelled = true;
++    };
++  }, [share]);
++
+   /**
+    * 本地预览链接：整份 doc 进 URL。**不可撤回、不可分享**，而且 doc 一大就撞
+    * Node dev server 的请求行上限（实测 44.8KB 时 431）——所以它只在没有 share 注入时出现，
+@@ -155,11 +185,35 @@ export function TopBar(props: TopBarProps): ReactNode {
+       setShareNote(`生成分享链接失败：${result.error.message}`);
+       return;
+     }
++    setLiveToken({ token: result.data.token, docVersion: result.data.version });
+     copyText(shareUrl(PLAYER_BASE, result.data.token));
+     setShareNote(
+-      `已生成分享链接（钉在 v${String(result.data.version)}）；再点一次会换新链接，旧链接立即失效`,
++      `已生成分享链接（钉在 v${String(result.data.version)}）；按钮会变成「撤回分享链接」，点它旧链接立即失效`,
+     );
+   };
++
++  /**
++   * 撤回（T36-e）：不需要版本、不需要等保存完成——撤回只写 `revoked_at_ms`。
++   *
++   * 所以这条路径**不经过 `shareBlocker`**：那是"能不能钉版本"的判断，而撤回恰恰相反——
++   * 保存冲突、离线、pending 的时候更该允许撤（用户此刻最可能想收回一条不对的链接）。
++   */
++  const handleShareRevoke = async (): Promise<void> => {
++    if (share === null || liveToken === null || revoking) return;
++    setRevoking(true);
++    setShareNote(null);
++    const result = await share.revoke(liveToken.token);
++    setRevoking(false);
++    if (!result.ok) {
++      setShareNote(`撤回失败：${result.error.message}`);
++      return;
++    }
++    setLiveToken(null);
++    setShareNote(SHARE_REVOKED_NOTE);
++  };
++  /** 按钮此刻是哪一态：无注入=local、有注入无活令牌=token、有活令牌=revoke（见 shareModeOf） */
++  const shareMode = shareModeOf(share !== null, liveToken !== null);
++
+   const handleAlign = (action: AlignAction): void => {
+     const plans = planAlign(
+       selectedElements.map((element) => ({ id: element.id, transform: element.transform })),
+@@ -267,14 +321,21 @@ export function TopBar(props: TopBarProps): ReactNode {
+       <button
+         type="button"
+         data-role="editor-topbar-share"
+-        data-share-mode={share === null ? "local" : "token"}
++        data-share-mode={shareMode}
+         style={{ ...MUTED_STYLE, cursor: "pointer" }}
+         onClick={() => {
+-          if (share === null) handleShareLocal();
++          if (shareMode === "local") handleShareLocal();
++          else if (shareMode === "revoke") void handleShareRevoke();
+           else void handleShareToken();
+         }}
+       >
+-        {copied ? "已复制" : sharing ? "生成中…" : shareButtonLabel(share === null ? "local" : "token")}
++        {copied
++          ? "已复制"
++          : sharing
++            ? "生成中…"
++            : revoking
++              ? "撤回中…"
++              : shareButtonLabel(shareMode)}
+       </button>
+       {shareNote === null ? null : (
+         <span data-role="share-note" style={MUTED_STYLE}>
+diff --git a/apps/editor/src/app-provider.tsx b/apps/editor/src/app-provider.tsx
+index 41403c4..b3fc25f 100644
+--- a/apps/editor/src/app-provider.tsx
++++ b/apps/editor/src/app-provider.tsx
+@@ -23,7 +23,7 @@ import type { KeyframeSelection } from "@repo/editor-ui";
+ import { getFieldValue, setFieldValue } from "@repo/element-spec";
+ import { applyCommand, createStore } from "@repo/editor-core";
+ import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
+-import { createAutosave, readDraft } from "@repo/data";
++import { createAutosave, isShareTokenLive, readDraft } from "@repo/data";
+ import type { Autosave, AutosaveStatus, DataResult, DocVersionSummary, StorageLike } from "@repo/data";
+ import { defaultStorage } from "./save-session.ts";
+ import { sameValue } from "./value-guards.ts";
+@@ -152,6 +152,10 @@ export type ShareSource = {
+   /** 当前会话基线版本（0 = 云端尚未建行） */
+   readonly currentVersion: () => number;
+   readonly create: () => Promise<DataResult<{ readonly token: string; readonly version: number }>>;
++  /** 当前生效的那一条令牌（没有则 null）。一项目一活令牌，所以这是全量而不是"第一页" */
++  readonly live: () => Promise<DataResult<{ readonly token: string; readonly docVersion: number } | null>>;
++  /** 撤回指定令牌；已撤回过的令牌再撤会得到 NOT_FOUND，界面据此换文案而不是报错重试 */
++  readonly revoke: (token: string) => Promise<DataResult<void>>;
+ };
+ 
+ const EditorContext = createContext<EditorContextValue | null>(null);
+@@ -357,6 +361,22 @@ export function EditorProvider({
+         if (!res.ok) return res;
+         return { ok: true as const, data: { token: res.data.token, version: res.data.docVersion } };
+       },
++      // 一项目一活令牌（部分唯一索引），所以这里不翻页：取最近几条，按 isShareTokenLive 挑。
++      // 时钟由调用方给（Date.now()），不读库里的"当前时间"——本地栈的时区/时钟不该影响判定。
++      live: async () => {
++        const res = await ops.list(target.projectId, 5);
++        if (!res.ok) return res;
++        const row = res.data.find((record) => isShareTokenLive(record, Date.now()));
++        return {
++          ok: true as const,
++          data: row === undefined ? null : { token: row.token, docVersion: row.docVersion },
++        };
++      },
++      revoke: async (token) => {
++        const res = await ops.revoke(token);
++        if (!res.ok) return res;
++        return { ok: true as const, data: undefined };
++      },
+     };
+   }, [saveTarget]);
+ 
+diff --git a/apps/editor/src/main.tsx b/apps/editor/src/main.tsx
+index 3aae0bc..53270b3 100644
+--- a/apps/editor/src/main.tsx
++++ b/apps/editor/src/main.tsx
+@@ -65,6 +65,8 @@ void loadEditorDoc({
+       // T36-c：分享令牌。docVersion 由 provider 从会话基线填，main 只做方法名映射。
+       share: {
+         create: (pid, docVersion) => api.createShareToken({ projectId: pid, docVersion }),
++        list: (pid, limit) => api.listShareTokens(pid, limit),
++        revoke: (token) => api.revokeShareToken(token),
+       },
+     };
+   }
+diff --git a/apps/editor/src/save-session.ts b/apps/editor/src/save-session.ts
+index 5d18fe3..ca9a701 100644
+--- a/apps/editor/src/save-session.ts
++++ b/apps/editor/src/save-session.ts
+@@ -32,13 +32,17 @@ export interface VersionHistoryOps {
+ }
+ 
+ /**
+- * T36-c 分享令牌注入形状：只给「按指定版本建一条令牌」。
++ * T36-c/T36-e 分享令牌注入形状：建一条、查什么是生效的、撤回那一条。
+  *
+- * 不导出 `revokeShareToken`：撤回的难点不在调接口，而在「哪一条令牌归谁」的界面归属，
+- * 那要单独一刀（T36-e）。现在导出撤回只会得到一个没有消费者的能力。
++ * T36-c 刻意只导出 `create`，因为当时「哪一条令牌归谁」的界面归属没定。T36-e 定了：
++ * 一个项目同时只有一条生效令牌（`share_tokens_one_live_idx` 的部分唯一索引），
++ * 所以界面不需要"列表管理"，只需要"当前那一条"——`list` 拿到最近几条后由 provider
++ * 按 `isShareTokenLive` 挑出唯一的那条，`revoke` 拿到的就是这条的 token。
+  */
+ export interface ShareOps {
+   readonly create: (projectId: string, docVersion: number) => Promise<DataResult<ShareTokenRecord>>;
++  readonly list: (projectId: string, limit?: number) => Promise<DataResult<ShareTokenRecord[]>>;
++  readonly revoke: (token: string) => Promise<DataResult<ShareTokenRecord>>;
+ }
+ 
+ /** T42-b 回收站注入形状。三个动作对应 data 层三个方法，界面不拼 SQL、不猜状态。 */
+diff --git a/apps/editor/src/share-flow.test.ts b/apps/editor/src/share-flow.test.ts
+index fdf9922..0386761 100644
+--- a/apps/editor/src/share-flow.test.ts
++++ b/apps/editor/src/share-flow.test.ts
+@@ -7,10 +7,15 @@ import type { AutosaveStatus } from "@repo/data";
+ import {
+   SHARE_LABEL,
+   SHARE_LOCAL_LABEL,
++  SHARE_REVOKE_LABEL,
++  SHARE_REVOKED_NOTE,
++  liveTokenNote,
+   localPreviewUrl,
+   shareBlocker,
+   shareButtonLabel,
++  shareModeOf,
+   shareUrl,
++  shortToken,
+ } from "./share-flow.ts";
+ 
+ function status(state: AutosaveStatus["state"]): AutosaveStatus {
+@@ -65,3 +70,30 @@ describe("shareBlocker", () => {
+     expect(shareBlocker(null, 0)).toContain("本地预览链接");
+   });
+ });
++
++describe("T36-e 分享按钮三态", () => {
++  it("无注入 -> local；有注入无令牌 -> token；有令牌 -> revoke", () => {
++    expect(shareModeOf(false, false)).toBe("local");
++    expect(shareModeOf(false, true)).toBe("local");
++    expect(shareModeOf(true, false)).toBe("token");
++    expect(shareModeOf(true, true)).toBe("revoke");
++  });
++
++  it("三句文案互不相同（撤回态不能被读成「再生成一条」）", () => {
++    expect(shareButtonLabel("revoke")).toBe(SHARE_REVOKE_LABEL);
++    expect(SHARE_REVOKE_LABEL).not.toBe(SHARE_LABEL);
++    expect(SHARE_REVOKE_LABEL).not.toBe(SHARE_LOCAL_LABEL);
++    expect(SHARE_REVOKE_LABEL).toContain("撤回");
++  });
++
++  it("短号只留头尾，且说明里带钉住的版本", () => {
++    const token = "a".repeat(68) + "1234";
++    expect(shortToken(token)).toBe("aaaa…1234");
++    expect(liveTokenNote(token, 7)).toContain("v7");
++    expect(liveTokenNote(token, 7)).not.toContain(token);
++  });
++
++  it("撤回之后的反馈必须说明旧链接会失效（内联告知它就是功能）", () => {
++    expect(SHARE_REVOKED_NOTE).toContain("失效");
++  });
++});
+diff --git a/apps/editor/src/share-flow.ts b/apps/editor/src/share-flow.ts
+index fd461db..fbbe8d3 100644
+--- a/apps/editor/src/share-flow.ts
++++ b/apps/editor/src/share-flow.ts
+@@ -16,13 +16,48 @@
+ import type { AutosaveStatus } from "@repo/data";
+ 
+ export const SHARE_LABEL = "生成分享链接";
++/** 已有一条生效令牌时的文案（T36-e）：同一个按钮换语义，比再加一个按钮更不含糊 */
++export const SHARE_REVOKE_LABEL = "撤回分享链接";
+ /** 无 share 注入时的文案：必须能一眼看出「这条不是分享链接」 */
+ export const SHARE_LOCAL_LABEL = "复制本地预览链接（未分享）";
+ 
+-export function shareButtonLabel(mode: "token" | "local"): string {
+-  return mode === "token" ? SHARE_LABEL : SHARE_LOCAL_LABEL;
++export type ShareButtonMode = "local" | "token" | "revoke";
++
++export function shareButtonLabel(mode: ShareButtonMode): string {
++  if (mode === "local") return SHARE_LOCAL_LABEL;
++  if (mode === "revoke") return SHARE_REVOKE_LABEL;
++  return SHARE_LABEL;
++}
++
++/**
++ * 按钮此刻是哪一态（T36-e）。三种态是互斥的，判据只有两个输入：
++ *
++ * - 没有 `share` 注入 -> `local`（只能复制本地预览，文案必须写「未分享」）；
++ * - 有注入但**查不到生效令牌** -> `token`（可生成）；
++ * - 有注入且查到生效令牌 -> `revoke`（可撤回）。
++ *
++ * 为什么"生成"和"撤回"要占同一个按钮：库里一个项目只有一条生效令牌
++ * （`share_tokens_one_live_idx` 是 `(project_id) WHERE revoked_at_ms IS NULL` 的部分唯一索引），
++ * 所以"再生成一条"的真实语义就是"换掉旧的"——那本质上是一次撤回 + 一次生成，
++ * 把它显示成"生成分享链接"会让人以为自己又多了一条，而旧链接其实已经悄悄失效了。
++ */
++export function shareModeOf(hasShare: boolean, hasLiveToken: boolean): ShareButtonMode {
++  if (!hasShare) return "local";
++  return hasLiveToken ? "revoke" : "token";
++}
++
++/** 令牌在界面上的短号：72 位全打印会在顶栏撑开一整行 */
++export function shortToken(token: string): string {
++  return token.length <= 12 ? token : `${token.slice(0, 4)}…${token.slice(-4)}`;
+ }
+ 
++/** 生效中的令牌说明：必须带上钉住的版本，否则用户无从判断分享的是哪一版 */
++export function liveTokenNote(token: string, docVersion: number): string {
++  return `当前在生效：${shortToken(token)}（钉在 v${String(docVersion)}）`;
++}
++
++export const SHARE_REVOKED_NOTE = "已撤回：旧链接现在打开会显示「已失效或已被撤回」";
++
+ function trimSlash(base: string): string {
+   return base.replace(/\/+$/, "");
+ }
+diff --git a/apps/editor/src/share-token.test.tsx b/apps/editor/src/share-token.test.tsx
+index 623e9a8..32ee41f 100644
+--- a/apps/editor/src/share-token.test.tsx
++++ b/apps/editor/src/share-token.test.tsx
+@@ -7,6 +7,8 @@
+  * ② 有 `share` 注入 -> 点击调 `create(projectId, 会话基线版本)`，复制的是 `?s=`；
+  * ③ 云端还没建行（getDoc -> NOT_FOUND，版本 0）-> 拦住、给原因，**不建令牌**——
+  *    否则会生成一条钉在空版本的链接。
++ * ④（T36-e）库里已有一条生效令牌 -> 按钮变「撤回分享链接」，点它只调 `revoke`、
++ *    不新建令牌，并把"旧链接会失效"写进反馈。
+  */
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import { act, createElement } from "react";
+@@ -53,11 +55,18 @@ function okRec(doc: Doc, version: number): DataResult<DocRecord> {
+ 
+ interface Harness {
+   readonly creates: Array<readonly [string, number]>;
++  readonly revokes: string[];
+   readonly target: SaveTarget;
+ }
+ 
+-function makeTarget(options: { readonly withShare: boolean; readonly version: number }): Harness {
++function makeTarget(options: {
++  readonly withShare: boolean;
++  readonly version: number;
++  /** 库里已存在的生效令牌（`null` = 没有） */
++  readonly liveToken?: string | null;
++}): Harness {
+   const creates: Array<readonly [string, number]> = [];
++  const revokes: string[] = [];
+   const api = {
+     getDoc: async (): Promise<DataResult<DocRecord>> =>
+       options.version === 0
+@@ -66,6 +75,7 @@ function makeTarget(options: { readonly withShare: boolean; readonly version: nu
+     saveDoc: async (_projectId: string, doc: Doc, expectedVersion: number) =>
+       okRec(doc, expectedVersion + 1),
+   };
++  const liveToken = options.liveToken ?? null;
+   const share = {
+     create: async (projectId: string, docVersion: number): Promise<DataResult<ShareTokenRecord>> => {
+       creates.push([projectId, docVersion] as const);
+@@ -81,13 +91,43 @@ function makeTarget(options: { readonly withShare: boolean; readonly version: nu
+         },
+       };
+     },
++    list: async (projectId: string): Promise<DataResult<ShareTokenRecord[]>> => ({
++      ok: true,
++      data:
++        liveToken === null
++          ? []
++          : [
++              {
++                token: liveToken,
++                projectId,
++                docVersion: options.version,
++                createdAtMs: 1000,
++                revokedAtMs: null,
++                expiresAtMs: null,
++              },
++            ],
++    }),
++    revoke: async (token: string): Promise<DataResult<ShareTokenRecord>> => {
++      revokes.push(token);
++      return {
++        ok: true,
++        data: {
++          token,
++          projectId: "demo",
++          docVersion: options.version,
++          createdAtMs: 1000,
++          revokedAtMs: 2000,
++          expiresAtMs: null,
++        },
++      };
++    },
+   };
+   const target: SaveTarget = {
+     projectId: "demo",
+     api,
+     ...(options.withShare ? { share } : {}),
+   };
+-  return { creates, target };
++  return { creates, revokes, target };
+ }
+ 
+ async function settle(): Promise<void> {
+@@ -166,4 +206,27 @@ describe("T36-c 顶栏分享入口", () => {
+     expect(prompts).toEqual([]);
+     expect(note()).toContain("还没在云端建行");
+   });
++
++  it("④ 已有生效令牌：按钮变「撤回分享链接」，点它只撤回、不新建", async () => {
++    const LIVE = "live-" + "a".repeat(60);
++    const harness = makeTarget({ withShare: true, version: BASELINE, liveToken: LIVE });
++    mountApp(harness.target);
++    await settle();
++
++    expect(shareButton().getAttribute("data-share-mode")).toBe("revoke");
++    expect(shareButton().textContent).toBe("撤回分享链接");
++    // 进页面就该说清「哪一条在生效、钉的哪一版」，否则用户无从判断分享出去的是什么
++    expect(note()).toContain("v3");
++
++    await clickShare();
++    await settle();
++
++    expect(harness.revokes).toEqual([LIVE]);
++    expect(harness.creates).toEqual([]);
++    expect(prompts).toEqual([]);
++    expect(note()).toContain("失效");
++    // 撤回成功之后按钮回到「生成」，而不是继续显示「撤回」
++    expect(shareButton().getAttribute("data-share-mode")).toBe("token");
++    expect(shareButton().textContent).toBe("生成分享链接");
++  });
+ });

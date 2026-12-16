@@ -1,0 +1,87 @@
+diff --git a/e2e/harness/entry.ts b/e2e/harness/entry.ts
+index ac8c5c6..ea06b5b 100644
+--- a/e2e/harness/entry.ts
++++ b/e2e/harness/entry.ts
+@@ -143,8 +143,14 @@ interface FrameHarnessEncodeResult {
+   readonly queuePeak: number;
+ }
+ 
+-/** 排队超过这个数就等它消化：无限堆内存会把编码耗时变成 GC 耗时 */
+-const ENCODE_QUEUE_LIMIT = 8;
++/**
++ * 排队超过这个数就等它消化：无限堆内存会把编码耗时变成 GC 耗时。
++ *
++ * T40-d 从 8 提到 16：T40-c 的读数里 `queuePeak` 到了 82/90，说明这条 8 的阈值几乎全程触发，
++ * 每帧都要 `setTimeout(4ms)`——那不是背压，是**人为饿编码器**，量出来的单帧成本里混进了定时器。
++ * 提到 16 之后只有队列真的堆起来才等，读数才更接近"编码器自己有多快"。
++ */
++const ENCODE_QUEUE_LIMIT = 16;
+ 
+ /**
+  * 真编码成本（T40-c）。
+diff --git a/e2e/t40-encode-budget.spec.ts b/e2e/t40-encode-budget.spec.ts
+index 58ff91f..55808b2 100644
+--- a/e2e/t40-encode-budget.spec.ts
++++ b/e2e/t40-encode-budget.spec.ts
+@@ -11,6 +11,14 @@
+  *
+  * 断言只钉「采样确实发生了」：越界、零帧、零字节一律红。
+  * 目标分辨率为两档：1080p（EXP-02 主用例）3 轮，720p 1 轮作对照。
++ *
++ * T40-d（判据落码）：读数已定，本文件从"只采样"升级为"采样 + 判据"：
++ * - **热态中位 ≤ 帧预算一半（16.6ms）**：读数 5.55ms（17%）留约 3 倍余量，所以这条现在不会红，
++ *   它的作用是在回归里抓「编码路径突然变慢」；
++ * - **冷启动首轮不进判据**（含 codec 初始化 + 首关键帧，读数 59.51ms），但必须打出来——
++ *   它就是真导出第一帧的体感；
++ * - **1080p/720p 单帧成本比 2.0–3.0**（像素比 2.25）：明显偏离说明采样被别的负载干扰了，
++ *   或分辨率没真生效。
+  */
+ import { expect, test } from "@playwright/test";
+ 
+@@ -28,6 +36,12 @@ const DISTINCT = 12;
+ const ROUNDS = 3;
+ /** 与播放页 `EXPORT_BITRATE` / `EXPORT_FPS` 同值：这里量的是真导出那条路 */
+ const ELEMENT_COUNT = Number(process.env["FRAME_BUDGET_ELEMENTS"] ?? 60);
++const FRAME_BUDGET_MS = 1000 / FPS;
++/** T40-d 判据：热态中位不得超过帧预算的一半 */
++const HOT_MEDIAN_LIMIT_MS = FRAME_BUDGET_MS / 2;
++/** 1080p/720p 像素比 2.25，单帧成本比落在这一带才说明采样可信 */
++const RESOLUTION_RATIO_MIN = 2.0;
++const RESOLUTION_RATIO_MAX = 3.0;
+ 
+ interface EncodeRound {
+   readonly frames: number;
+@@ -143,7 +157,31 @@ test.describe("编码预算（T40-c 真编码采样）", () => {
+     expect(result.rounds1080.every((row) => row.perFrameMs > 0), "某轮单帧成本为 0：计时单位不对").toBe(true);
+     expect(
+       middle,
+-      "单帧编码成本超过整帧预算 33.3ms——这不是判据，是采样本身失效的护栏（编码器根本没跑）",
+-    ).toBeLessThanOrEqual(1000 / FPS);
++      "单帧编码成本超过整帧预算 33.3ms——这是采样失效的护栏（编码器根本没跑）",
++    ).toBeLessThanOrEqual(FRAME_BUDGET_MS);
++
++    if (first !== undefined) {
++      console.log(
++        `[T40-encode-cold] 首轮 ${first.perFrameMs.toFixed(2)}ms = 帧预算的 ` +
++          `${((first.perFrameMs / FRAME_BUDGET_MS) * 100).toFixed(0)}%（不进判据，只留读数）`,
++      );
++    }
++
++    // T40-d 判据：热态中位 ≤ 帧预算一半。读数 5.55ms（17%）留 3 倍余量——它不负责"卡住现在的性能"，
++    // 负责在回归里抓「编码路径突然变慢」。
++    expect(
++      middle,
++      `热态单帧编码 ${middle.toFixed(2)}ms 超过帧预算一半 ${HOT_MEDIAN_LIMIT_MS.toFixed(1)}ms（T40-d 判据）`,
++    ).toBeLessThanOrEqual(HOT_MEDIAN_LIMIT_MS);
++
++    // 采样可信度：单帧成本比应贴着像素比。偏了说明采样被别的负载干扰，或分辨率没真生效
++    if (p720 !== undefined) {
++      const ratio = middle / p720.perFrameMs;
++      expect(
++        ratio,
++        `1080p/720p 单帧成本比 ${ratio.toFixed(2)} 偏离像素比 2.25（采样被干扰或分辨率没生效）`,
++      ).toBeGreaterThan(RESOLUTION_RATIO_MIN);
++      expect(ratio).toBeLessThan(RESOLUTION_RATIO_MAX);
++    }
+   });
+ });
