@@ -20,9 +20,11 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
 import { PLAYER_URL } from "./env.ts";
+import { readStackEnv } from "./stack-env.ts";
 
-const SUPABASE_URL = (process.env["SUPABASE_URL"] ?? "").replace(/\/+$/, "");
-const SERVICE_ROLE = process.env["SUPABASE_SERVICE_ROLE_KEY"] ?? "";
+const STACK = readStackEnv();
+const SUPABASE_URL = STACK.url.replace(/\/+$/, "");
+const SERVICE_ROLE = STACK.serviceRole;
 /** seed 里的 A 账号项目（见 packages/data/src/testing/clients） */
 const PROJECT_ID = process.env["T36D_PROJECT_ID"] ?? "aaaaaaaa-0000-0000-0000-000000000001";
 /** 与 `SHARE_NOT_FOUND_MESSAGE` 逐字一致；跨 app import 会拖进 schema 依赖，这里只钉句子 */
@@ -38,8 +40,12 @@ const MINI_DOC = {
 const MINI_DOC_PARAM = Buffer.from(JSON.stringify(MINI_DOC), "utf8").toString("base64url");
 
 function missingEnv(): string | null {
-  if (SUPABASE_URL === "") return "缺少 SUPABASE_URL";
-  if (SERVICE_ROLE === "") return "缺少 SUPABASE_SERVICE_ROLE_KEY";
+  if (SUPABASE_URL === "") {
+    return `缺少 SUPABASE_URL：export 它，或写进 ${STACK.filePath}（取值见 docs 105）`;
+  }
+  if (SERVICE_ROLE === "") {
+    return `缺少 SUPABASE_SERVICE_ROLE_KEY：export 它，或写进 ${STACK.filePath}（取值见 docs 105）`;
+  }
   return null;
 }
 
