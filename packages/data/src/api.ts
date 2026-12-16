@@ -82,6 +82,32 @@ export type ExportJobPatch = {
 
 export type ExportJobSubscription = { readonly unsubscribe: () => void };
 
+/**
+ * T36 分享令牌。`token` 是**凭据本身**（随机长串做主键），不是自增 id 再查表——
+ * 「id 可枚举 + 令牌另存」会同时留下枚举面和两套一致性。
+ * `revokedAtMs` 有值即失效；`expiresAtMs` 留给「限时分享」，null = 不限期。
+ */
+export type ShareTokenRecord = {
+  readonly token: string;
+  readonly projectId: ProjectId;
+  readonly docVersion: number;
+  readonly createdAtMs: number;
+  readonly revokedAtMs: number | null;
+  readonly expiresAtMs: number | null;
+};
+
+/** 令牌长度下界。EXP-08 要求枚举 20 个相邻/顺序令牌全部失败，长度是这条判据的第一道保险 */
+export const SHARE_TOKEN_MIN_LENGTH = 32;
+
+/**
+ * 一条令牌此刻是否可用。撤回/过期都要判，且**不读墙钟**——`nowMs` 由调用方给，
+ * 这样 Edge Function 与单测能对同一个时刻得出同一个结论。
+ */
+export function isShareTokenLive(record: ShareTokenRecord, nowMs: number): boolean {
+  if (record.revokedAtMs !== null) return false;
+  return record.expiresAtMs === null || record.expiresAtMs > nowMs;
+}
+
 export type DocRecord = {
   readonly projectId: ProjectId;
   readonly doc: Doc;
@@ -179,6 +205,19 @@ export interface DataApi {
     projectId: ProjectId,
     onChange: (job: ExportJobRecord) => void,
   ): DataResult<ExportJobSubscription>;
+
+  // T36 分享令牌（3 个）。匿名读取**不经这张表的 RLS**：走 Edge Function `share-resolve`
+  // （service role 读表 + 查撤回/过期），函数只回传 doc，不回传项目清单或素材直链。
+  /** 发布：先把该项目现有的有效令牌撤掉，再插新令牌（一项目同时只有一条有效） */
+  createShareToken(input: {
+    projectId: ProjectId;
+    docVersion: number;
+    nowMs?: number;
+    expiresAtMs?: number | null;
+  }): Promise<DataResult<ShareTokenRecord>>;
+  listShareTokens(projectId: ProjectId, limit?: number): Promise<DataResult<ShareTokenRecord[]>>;
+  /** 撤回：只撤「当前仍有效」的那条；已撤过的返回 NOT_FOUND（撤两次不是成功两次） */
+  revokeShareToken(token: string, nowMs?: number): Promise<DataResult<ShareTokenRecord>>;
 
   getDoc(projectId: ProjectId): Promise<DataResult<DocRecord>>;
   saveDoc(
