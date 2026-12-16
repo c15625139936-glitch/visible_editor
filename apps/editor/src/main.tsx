@@ -1,11 +1,15 @@
 // T07：令牌表与 range 外观必须由宿主加载。组件里的 var(--space-*) 一直存在，
-// 但此前没有宿主 import 它 —— 那些变量在运行时全是空值。
+// 但此前没有宿主 import 它 —— 那些变量在运行时全是空值；面板配色只引用 var(--color-*)。
+// 只用一句 import：重复 import 同一份 css 不会重复注入，但会让「谁负责加载」看起来有两处。
 import "@repo/ui/tokens.css";
 import "@repo/ui/range.css";
+import { applyTheme } from "@repo/ui";
 import { createRoot } from "react-dom/client";
-// 令牌必须加载：Viewport / 面板的配色只引用 var(--color-*)，不引 tokens.css 会退化
-import "@repo/ui/tokens.css";
 import type { DataApi } from "@repo/data";
+import { readStoredTheme } from "./theme-pref.ts";
+
+// 落盘主题必须在 createRoot 之前：否则首帧是亮色、第二帧才变暗，切换像是「跳了一下」
+applyTheme(readStoredTheme(window.localStorage));
 import { App } from "./App.tsx";
 import { loadEditorDoc, type DocReader } from "./doc-source.ts";
 import type { SaveTarget } from "./save-session.ts";

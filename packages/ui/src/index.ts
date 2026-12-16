@@ -22,6 +22,8 @@ export { Slider, type SliderProps } from "./components/slider";
 export { Switch, type SwitchProps } from "./components/switch";
 export { Textarea, type TextareaProps } from "./components/textarea";
 export type { UiSize, UiStateProps } from "./components/base";
-// T07：主题名与根节点映射不是「原语」，但换主题必须只有一处口径，
-// 所以随包导出——宿主自己拼 THEMES 列表，就会漏掉新加的那一套。
-export { applyTheme, readTheme, themeAttributes, type ThemeName } from "./theme";
+// T07-b：主题名与根节点映射不是「原语」，但换主题必须只有一处口径，所以随包导出——
+// 宿主自己拼一份主题名列表，就会漏掉新加的那一套。
+// `themeNames` / `defaultTheme` 走小驼峰：大写开头的导出在这套约定里等于「面板原语」，
+// 会被 editor-ui 的反向守卫（panel-spec.test.ts 的 ^[A-Z] 过滤）判成「导出但无人绑定」。
+export { applyTheme, defaultTheme, readTheme, themeAttributes, themeNames, type ThemeName } from "./theme";
