@@ -9,15 +9,22 @@ import type { CSSProperties, ReactNode } from "react";
 import { useCallback, useEffect, useState } from "react";
 import type { Doc } from "@repo/schema";
 import type { AutosaveState } from "@repo/data";
+import { TRASH_RETENTION_MS } from "@repo/data";
 import type { SaveTarget } from "./save-session.ts";
 import { EditorProvider, useEditor } from "./app-provider.tsx";
+import type { TrashListingItem } from "./app-provider.tsx";
 import { INITIAL_DOC } from "./fixture.ts";
 import type { DocSource, DocSourceReason } from "./doc-source.ts";
 import { describeDocSource } from "./doc-source-notice.ts";
 import type { NoticeTone } from "./doc-source-notice.ts";
-import { TemplateGallery, VersionHistory, newDocFromTemplate } from "@repo/editor-ui";
+import {
+  TemplateGallery,
+  TrashPanel,
+  VersionHistory,
+  newDocFromTemplate,
+} from "@repo/editor-ui";
 import { planTemplateInsert } from "./template-insert.ts";
-import type { TemplateId, VersionHistoryItem } from "@repo/editor-ui";
+import type { TemplateId, TrashPanelItem, VersionHistoryItem } from "@repo/editor-ui";
 import { TopBar } from "./TopBar.tsx";
 import { SceneList } from "./SceneList.tsx";
 import { CanvasArea } from "./CanvasArea.tsx";
@@ -317,6 +324,62 @@ function VersionHistoryHost(props: VersionHistoryHostProps): ReactNode {
   );
 }
 
+interface TrashHostProps {
+  readonly onClose: () => void;
+}
+
+/**
+ * T42-b 回收站宿主：`editor-ui` 的面板不联网（保持 Node 可测），列表与恢复都在这里。
+ * `nowMs` 每次渲染传一次——「还剩几天」是文案，不该由组件自己去读墙钟。
+ */
+function TrashHost(props: TrashHostProps): ReactNode {
+  const { trash } = useEditor();
+  const [items, setItems] = useState<readonly TrashListingItem[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async (): Promise<void> => {
+    if (trash === null) return;
+    const res = await trash.list();
+    if (res.ok) setItems(res.data);
+    else setError(res.error.message);
+  }, [trash]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleRestore = useCallback(
+    (projectId: string): void => {
+      if (trash === null) return;
+      setBusy(true);
+      setError(null);
+      void trash.restore(projectId).then((res) => {
+        setBusy(false);
+        if (!res.ok) {
+          setError(res.error.message);
+          return;
+        }
+        void load(); // 恢复后这一项该消失：重新拉清单，不在本地删行（界面不猜库状态）
+      });
+    },
+    [trash, load],
+  );
+
+  if (trash === null) return null;
+  return (
+    <TrashPanel
+      items={items ?? []}
+      nowMs={Date.now()}
+      retentionMs={TRASH_RETENTION_MS}
+      busy={busy || items === null}
+      error={error}
+      onRestore={handleRestore}
+      onClose={props.onClose}
+    />
+  );
+}
+
 interface TemplateGalleryHostProps {
   readonly onClose: () => void;
   readonly onPick: (id: TemplateId) => void;
@@ -353,6 +416,9 @@ export function App(props: AppProps): ReactNode {
   const [saveTarget, setSaveTarget] = useState<SaveTarget | undefined>(props.saveTarget);
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
+  /** 第一次点只改文案，再点一次才真的删：apps/editor 没有 confirm 组件，确认态就地做 */
+  const [trashConfirm, setTrashConfirm] = useState(false);
 
   const pickTemplate = useCallback((id: TemplateId): void => {
     setActiveDoc(newDocFromTemplate(id));
@@ -363,6 +429,30 @@ export function App(props: AppProps): ReactNode {
     setSaveTarget(undefined);
     setGalleryOpen(false);
   }, []);
+
+  /**
+   * 「移到回收站」走 `saveTarget.trash` 而不走 context：宿主就是 provider 的父级，
+   * 删完必须立刻把 activeDoc / saveTarget 归零，否则会话还指着已删的项目。
+   * 删掉后停在空作品态（与「新建作品」同一条路），并直接把回收站打开——
+   * 用户能立刻看到自己刚删的那一项，这就是 PRJ-05 的界面证据。
+   */
+  const handleMoveToTrash = useCallback((): void => {
+    const ops = saveTarget?.trash;
+    if (saveTarget === undefined || ops === undefined) return;
+    if (!trashConfirm) {
+      setTrashConfirm(true);
+      return;
+    }
+    setTrashConfirm(false);
+    void ops.remove(saveTarget.projectId).then((res) => {
+      if (!res.ok) return;
+      setSaveTarget(undefined);
+      setActiveDoc(INITIAL_DOC);
+      setSource("fixture");
+      setReason("none");
+      setTrashOpen(true);
+    });
+  }, [saveTarget, trashConfirm]);
 
   return (
     <EditorProvider initialDoc={activeDoc} saveTarget={saveTarget}>
@@ -376,6 +466,12 @@ export function App(props: AppProps): ReactNode {
             onHistory={() => {
               setHistoryOpen(true);
             }}
+            onTrash={() => {
+              setTrashConfirm(false);
+              setTrashOpen(true);
+            }}
+            onMoveToTrash={handleMoveToTrash}
+            moveToTrashLabel={trashConfirm ? "确认移到回收站" : undefined}
           />
         </div>
         <div style={{ gridRow: "2", gridColumn: "1", minWidth: 0, minHeight: 0 }}>
@@ -404,6 +500,14 @@ export function App(props: AppProps): ReactNode {
           <VersionHistoryHost
             onClose={() => {
               setHistoryOpen(false);
+            }}
+          />
+        ) : null}
+        {trashOpen ? (
+          <TrashHost
+            onClose={() => {
+              setTrashConfirm(false);
+              setTrashOpen(false);
             }}
           />
         ) : null}

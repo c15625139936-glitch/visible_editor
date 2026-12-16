@@ -140,3 +140,10 @@ export {
   type VersionHistoryItem,
   type VersionHistoryProps,
 } from "./history/version-history";
+
+export {
+  TrashPanel,
+  formatTrashRemaining,
+  type TrashPanelItem,
+  type TrashPanelProps,
+} from "./trash/trash-panel";

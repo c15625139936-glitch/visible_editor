@@ -35,6 +35,20 @@ export type FieldChange = readonly [path: string, value: unknown];
 /** 首场景下标：`selectedSceneId` 失效（换文档 / 该场景已被删）时的回退目标 */
 const CANVAS_SCENE_INDEX = 0;
 
+/** 回收站面板要的三列；由 `TrashOps` 的返回映射过来，界面不直接用库行形状。 */
+export interface TrashListingItem {
+  readonly projectId: string;
+  readonly name: string;
+  readonly deletedAtMs: number;
+}
+
+/** T42-b：回收站三个动作。`removeCurrent` 只作用于当前打开的项目（编辑器一次只开一个）。 */
+export interface TrashSource {
+  readonly list: () => Promise<DataResult<TrashListingItem[]>>;
+  readonly restore: (projectId: string) => Promise<DataResult<{ readonly restored: true }>>;
+  readonly removeCurrent: () => Promise<DataResult<{ readonly deletedAtMs: number }>>;
+}
+
 export interface EditorContextValue {
   doc: Doc;
   /** 画布当前渲染的场景（由 `selectedSceneId` 派生，失效时回退首场景） */
@@ -81,6 +95,7 @@ export interface EditorContextValue {
   discardDraft: () => void;
   /** T41-b 版本历史入口；未注入 `saveTarget.versions` 时为 null（顶栏不出现「历史」按钮） */
   versionHistory: VersionHistorySource | null;
+  trash: TrashSource | null;
   /** 面板单字段写回（落元素本体） */
   patchField: (elementId: string, path: string, value: unknown) => void;
   /** 批量写回：同一元素的多条路径合并成一次 doc 变更（拖动落地用） */
@@ -308,6 +323,37 @@ export function EditorProvider({
     };
   }, [saveTarget, store]);
 
+  /** T42-b：回收站三个动作。恢复与删除都只回传「成功与否」，界面不解析库行。 */
+  const trash = useMemo<TrashSource | null>(() => {
+    const target = saveTarget;
+    const ops = target?.trash;
+    if (target === undefined || ops === undefined) return null;
+    return {
+      list: async () => {
+        const res = await ops.list();
+        if (!res.ok) return res;
+        return {
+          ok: true as const,
+          data: res.data.map((row) => ({
+            projectId: row.id,
+            name: row.name,
+            deletedAtMs: row.deletedAtMs,
+          })),
+        };
+      },
+      restore: async (projectId: string) => {
+        const res = await ops.restore(projectId);
+        if (!res.ok) return res;
+        return { ok: true as const, data: { restored: true as const } };
+      },
+      removeCurrent: async () => {
+        const res = await ops.remove(target.projectId);
+        if (!res.ok) return res;
+        return { ok: true as const, data: { deletedAtMs: res.data.deletedAtMs } };
+      },
+    };
+  }, [saveTarget]);
+
   const select = useCallback((id: string | null): void => {
     setSelectedElementIds(id === null ? [] : [id]);
   }, []);
@@ -506,6 +552,7 @@ export function EditorProvider({
       dismissCommandError,
       reportCommandError,
       versionHistory,
+      trash,
     }),
     [
       doc,
@@ -538,6 +585,7 @@ export function EditorProvider({
       dismissCommandError,
       reportCommandError,
       versionHistory,
+      trash,
     ],
   );
 
