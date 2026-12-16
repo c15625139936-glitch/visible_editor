@@ -84,6 +84,23 @@ describe("planLayer 全选 no-op", () => {
   }
 });
 
+describe("planLayer 只挪选中的元素", () => {
+  it("置顶单元素：步骤里的 id 就是它，不是被它挤下去的那个", () => {
+    expect(planLayer(IDS, ["b"], "top")).toEqual([{ id: "b", to: 2 }]);
+  });
+
+  it("多选置顶：两条步骤都属于选中集，且按「高到低」处理", () => {
+    const steps = planLayer(["a", "b", "c", "d", "e"], ["b", "c"], "top");
+    expect(steps.map((step) => step.id)).toEqual(["c", "b"]);
+    for (const step of steps) expect(["b", "c"]).toContain(step.id);
+  });
+
+  it("多选置底：两条步骤都属于选中集，且按「低到高」处理", () => {
+    const steps = planLayer(["a", "b", "c"], ["b", "c"], "bottom");
+    expect(steps.map((step) => step.id)).toEqual(["b", "c"]);
+  });
+});
+
 describe("planLayer 已在顶 / 已在底", () => {
   it("up：首个元素已在顶 → 空", () => {
     expect(planLayer(IDS, ["a"], "up")).toEqual([]);
