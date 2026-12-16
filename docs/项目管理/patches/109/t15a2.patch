@@ -1,0 +1,180 @@
+diff --git a/apps/editor/src/TopBar.tsx b/apps/editor/src/TopBar.tsx
+index 65527bb..62c4914 100644
+--- a/apps/editor/src/TopBar.tsx
++++ b/apps/editor/src/TopBar.tsx
+@@ -5,7 +5,7 @@
+  * 明确不做：接 T24 自动保存、显示假的"已保存 HH:MM"——保存链路还没开工，
+  * 这里出现任何"看起来已保存"的信息都是骗人。
+  */
+-import { useEffect, useState } from "react";
++import { useEffect, useMemo, useState } from "react";
+ import type { CSSProperties, ReactNode } from "react";
+ import { applyTheme, readTheme, themeNames, type ThemeName } from "@repo/ui";
+ import { useEditor } from "./app-provider.tsx";
+@@ -20,8 +20,9 @@ import {
+   shareModeOf,
+   shareUrl,
+ } from "./share-flow.ts";
+-import type { DocCommand } from "@repo/editor-core";
++import type { DocCommand, LayerOp } from "@repo/editor-core";
+ import { filterUnchanged, planAlign, type AlignAction } from "./align-actions.ts";
++import { LAYER_ACTIONS, layerCommands } from "./layer-commands.ts";
+ 
+ const BAR_STYLE: CSSProperties = {
+   display: "flex",
+@@ -246,6 +247,27 @@ export function TopBar(props: TopBarProps): ReactNode {
+     );
+   };
+ 
++  /**
++   * 层级（T15-a）：四条操作都编译成一条或多条 `element.reorder`，塞进一次 `applyDocCommands`
++   * —— 一次点击 = 一条历史。No-op（全选 / 已在顶 / 已在底）时 `layerCommands` 返回空数组，
++   * 这里直接不发命令，按钮那边也据此置灰。
++   */
++  const layerIds = scene.elements.map((element) => element.id);
++  const selectedIds = selectedElements.map((element) => element.id);
++  const layerDisabled = useMemo(() => {
++    const disabled: Record<string, boolean> = {};
++    for (const item of LAYER_ACTIONS) {
++      disabled[item.op] = layerCommands(scene.id, layerIds, selectedIds, item.op).length === 0;
++    }
++    return disabled;
++  }, [scene.id, layerIds, selectedIds]);
++
++  const handleLayer = (op: LayerOp): void => {
++    const commands = layerCommands(scene.id, layerIds, selectedIds, op);
++    if (commands.length === 0) return;
++    applyDocCommands(commands, "layer " + op);
++  };
++
+   return (
+     <header data-role="editor-topbar" style={BAR_STYLE}>
+       {props.onNew === undefined ? null : (
+@@ -361,6 +383,25 @@ export function TopBar(props: TopBarProps): ReactNode {
+           </button>
+         ))}
+       </span>
++      <span data-role="editor-layer-group" style={ALIGN_GROUP_STYLE}>
++        {LAYER_ACTIONS.map((item) => (
++          <button
++            key={item.op}
++            type="button"
++            data-role={item.role}
++            disabled={layerDisabled[item.op]}
++            style={{
++              ...ALIGN_BUTTON_STYLE,
++              ...MUTED_STYLE,
++              cursor: layerDisabled[item.op] ? "default" : "pointer",
++              opacity: layerDisabled[item.op] ? 0.4 : 1,
++            }}
++            onClick={() => { handleLayer(item.op); }}
++          >
++            {item.label}
++          </button>
++        ))}
++      </span>
+       <span data-role="editor-topbar-save" style={{ ...MUTED_STYLE, ...SPACER_STYLE }}>
+         保存状态：未接入
+       </span>
+diff --git a/apps/editor/src/layer-commands.test.ts b/apps/editor/src/layer-commands.test.ts
+new file mode 100644
+index 0000000..bb4848c
+--- /dev/null
++++ b/apps/editor/src/layer-commands.test.ts
+@@ -0,0 +1,48 @@
++/**
++ * `layerCommands` 的映射单测（T15-a2）。
++ *
++ * 唯一值得单测的点：**步骤 → 命令的 toIndex 不能手算偏移**。`planLayer` 返回的每一步
++ * `to` 都是「此刻」的下标，直接搬给 `element.reorder.toIndex` 即可；任何「再加一个 offset」
++ * 的"贴心修正"都会让多选置顶错位，而 e2e 里未必看得出来（两个元素互换时看起来也"动了"）。
++ */
++import { describe, expect, it } from "vitest";
++
++import { layerCommands } from "./layer-commands.ts";
++
++const IDS = ["a", "b", "c"] as const;
++
++describe("layerCommands", () => {
++  it("单元素置顶：一条命令，toIndex = 末位", () => {
++    const commands = layerCommands("scene-1", IDS, ["b"], "top");
++    expect(commands).toHaveLength(1);
++    expect(commands[0]).toEqual({ kind: "element.reorder", sceneId: "scene-1", elementId: "b", toIndex: 2 });
++  });
++
++  it("多选置底：两条命令，按步骤顺序给出", () => {
++    const commands = layerCommands("scene-1", IDS, ["b", "c"], "bottom");
++    expect(commands).toHaveLength(2);
++    expect(commands[0]).toMatchObject({ elementId: "b", toIndex: 0 });
++    expect(commands[1]).toMatchObject({ elementId: "c", toIndex: 1 });
++  });
++
++  it("已在顶：置顶不产命令（按钮该置灰）", () => {
++    expect(layerCommands("scene-1", IDS, ["c"], "top")).toEqual([]);
++  });
++
++  it("全选：四个方向都不产命令", () => {
++    for (const op of ["top", "up", "down", "bottom"] as const) {
++      expect(layerCommands("scene-1", IDS, [...IDS], op)).toEqual([]);
++    }
++  });
++
++  it("命令的 kind 一律是 element.reorder（不新增命令类型）", () => {
++    const commands = layerCommands("scene-1", ["a", "b", "c", "d"], ["b", "d"], "up");
++    expect(commands.length).toBeGreaterThan(0);
++    for (const command of commands) expect(command.kind).toBe("element.reorder");
++  });
++
++  it("sceneId 原样透传（不同场景不会串）", () => {
++    const commands = layerCommands("scene-9", IDS, ["a"], "down");
++    expect(commands[0]).toMatchObject({ sceneId: "scene-9", elementId: "a", toIndex: 1 });
++  });
++});
+diff --git a/apps/editor/src/layer-commands.ts b/apps/editor/src/layer-commands.ts
+new file mode 100644
+index 0000000..c4ef445
+--- /dev/null
++++ b/apps/editor/src/layer-commands.ts
+@@ -0,0 +1,42 @@
++/**
++ * 层级操作的命令编译（T15-a2）。
++ *
++ * `planLayer` 只算「谁挪到第几位」，这一层把它变成 `element.reorder` 命令数组，
++ * 交给 `applyDocCommands` **一次提交**——这就是 docs 107 §4 第 3 条「一次点击 = 一条历史」
++ * 的实现方式。不需要给 store 加「命令组」机制：`applyDocCommands` 本来就是
++ * 「全部成功才落一次 commit」，对齐/分布（一次点击 N 条 `element.transform`）走的同一条路。
++ *
++ * 为什么单独抽一个函数而不是在 TopBar 里现编：`sceneId` 是运行期值，`planLayer` 是纯排列，
++ * 中间这层映射值得有自己的单测——不然「toIndex 少加一」这类错误只能靠 e2e 兜。
++ */
++import { planLayer, type DocCommand, type LayerOp } from "@repo/editor-core";
++
++export interface LayerAction {
++  readonly op: LayerOp;
++  /** 顶栏按钮上的短标签 */
++  readonly label: string;
++  /** e2e / Storybook 的稳定锚点 */
++  readonly role: string;
++}
++
++/** 四个按钮：顺序按「顶 → 上 → 下 → 底」，与视觉直觉一致 */
++export const LAYER_ACTIONS: readonly LayerAction[] = [
++  { op: "top", label: "置顶", role: "ui-layer-top" },
++  { op: "up", label: "上移", role: "ui-layer-up" },
++  { op: "down", label: "下移", role: "ui-layer-down" },
++  { op: "bottom", label: "置底", role: "ui-layer-bottom" },
++];
++
++export function layerCommands(
++  sceneId: string,
++  ids: readonly string[],
++  selected: readonly string[],
++  op: LayerOp,
++): readonly DocCommand[] {
++  return planLayer(ids, selected, op).map((step) => ({
++    kind: "element.reorder" as const,
++    sceneId,
++    elementId: step.id,
++    toIndex: step.to,
++  }));
++}

@@ -1,0 +1,216 @@
+diff --git a/packages/editor-core/src/index.ts b/packages/editor-core/src/index.ts
+index 0631045..1c91cf1 100644
+--- a/packages/editor-core/src/index.ts
++++ b/packages/editor-core/src/index.ts
+@@ -9,4 +9,5 @@ export * from "./commands";
+ export * from "./store";
+ export * from "./apply";
+ export * from "./geometry";
++export * from "./layer";
+ export * from "./ids";
+diff --git a/packages/editor-core/src/layer.test.ts b/packages/editor-core/src/layer.test.ts
+new file mode 100644
+index 0000000..a6cd802
+--- /dev/null
++++ b/packages/editor-core/src/layer.test.ts
+@@ -0,0 +1,108 @@
++/**
++ * `planLayer` 的边界（T15-a1）。
++ *
++ * 五个组必须穷举完，因为这几条边界在浏览器里很难造：
++ * ① 单元素四方向；② 多选连续（上下移一格必须整块挪）；③ 多选分散；
++ * ④ 全选 no-op（四条全返回空）；⑤ 已在顶/已在底（单方向 no-op）。
++ *
++ * 断言方式统一：把 steps 逐条应用回初始序列，**必须得到期望排列**。
++ * 只断 steps 的字面值会把「步骤对但应用顺序错」放过去——而应用顺序正是这个函数最容易错的地方。
++ */
++import { describe, expect, it } from "vitest";
++
++import { LAYER_OPS, planLayer, type LayerOp, type LayerStep } from "./layer.ts";
++
++/** 按步骤逐条应用（与 `element.reorder` 的语义一致：每步的 to 是「此刻」的下标） */
++function applySteps(ids: readonly string[], steps: readonly LayerStep[]): readonly string[] {
++  const work = [...ids];
++  for (const step of steps) {
++    const at = work.indexOf(step.id);
++    expect(at, `${step.id} 必须在序列里`).toBeGreaterThanOrEqual(0);
++    work.splice(at, 1);
++    work.splice(step.to, 0, step.id);
++  }
++  return work;
++}
++
++const IDS = ["a", "b", "c"] as const;
++
++describe("planLayer 单元素四方向", () => {
++  const cases: readonly { op: LayerOp; expected: readonly string[] }[] = [
++    { op: "top", expected: ["a", "c", "b"] },
++    { op: "bottom", expected: ["b", "a", "c"] },
++    { op: "up", expected: ["b", "a", "c"] },
++    { op: "down", expected: ["a", "c", "b"] },
++  ];
++
++  for (const item of cases) {
++    it(`${item.op}：b 一位，steps 应用后得到 ${item.expected.join(",")}`, () => {
++      const steps = planLayer(IDS, ["b"], item.op);
++      expect(steps.length).toBe(1);
++      expect(applySteps(IDS, steps)).toEqual(item.expected);
++    });
++  }
++});
++
++describe("planLayer 多选连续（整块挪）", () => {
++  const LONG = ["a", "b", "c", "d", "e"] as const;
++
++  it("up：[b,c] 整块上移一格，b 与 c 相对顺序不变", () => {
++    const steps = planLayer(LONG, ["b", "c"], "up");
++    expect(applySteps(LONG, steps)).toEqual(["b", "c", "a", "d", "e"]);
++  });
++
++  it("down：[c,d] 整块下移一格", () => {
++    const steps = planLayer(LONG, ["c", "d"], "down");
++    expect(applySteps(LONG, steps)).toEqual(["a", "b", "e", "c", "d"]);
++  });
++
++  it("top：[b,c] 置顶后仍是 b 在 c 前", () => {
++    const steps = planLayer(LONG, ["b", "c"], "top");
++    expect(applySteps(LONG, steps)).toEqual(["a", "d", "e", "b", "c"]);
++  });
++});
++
++describe("planLayer 多选分散（夹着未被选中的元素）", () => {
++  const LONG = ["a", "b", "c", "d"] as const;
++
++  it("up：[a,c] 上移后 c 越过 b，a 已在顶不动", () => {
++    const steps = planLayer(LONG, ["a", "c"], "up");
++    expect(applySteps(LONG, steps)).toEqual(["a", "c", "b", "d"]);
++  });
++
++  it("bottom：[b,d] 置底后 b 在 d 前", () => {
++    const steps = planLayer(LONG, ["b", "d"], "bottom");
++    expect(applySteps(LONG, steps)).toEqual(["b", "d", "a", "c"]);
++  });
++});
++
++describe("planLayer 全选 no-op", () => {
++  for (const op of LAYER_OPS) {
++    it(`${op}：全选时返回空（按钮该置灰）`, () => {
++      expect(planLayer(IDS, [...IDS], op)).toEqual([]);
++    });
++  }
++});
++
++describe("planLayer 已在顶 / 已在底", () => {
++  it("up：首个元素已在顶 → 空", () => {
++    expect(planLayer(IDS, ["a"], "up")).toEqual([]);
++  });
++
++  it("down：末个元素已在底 → 空", () => {
++    expect(planLayer(IDS, ["c"], "down")).toEqual([]);
++  });
++
++  it("top：末位元素已在栈顶 → 空", () => {
++    // 「顶」= 数组末位（zIndex 最大）。c 已在末位，置顶不该产步。
++    expect(planLayer(IDS, ["c"], "top")).toEqual([]);
++  });
++
++  it("bottom：首位元素已在栈底 → 空", () => {
++    expect(planLayer(IDS, ["a"], "bottom")).toEqual([]);
++  });
++
++  it("id 不在场景里（脏选中）→ 空，不抛", () => {
++    expect(planLayer(IDS, ["ghost"], "top")).toEqual([]);
++  });
++});
+diff --git a/packages/editor-core/src/layer.ts b/packages/editor-core/src/layer.ts
+new file mode 100644
+index 0000000..926d928
+--- /dev/null
++++ b/packages/editor-core/src/layer.ts
+@@ -0,0 +1,86 @@
++/**
++ * 层级操作的下标计划（T15-a1）。
++ *
++ * 命令面只有一条 `element.reorder {sceneId, elementId, toIndex}`（T03 冻结），四条层级操作
++ * （置顶 / 置底 / 上移一格 / 下移一格）**都不新增 kind**，而是把它编译成一步或几步 reorder。
++ * 本函数只做「从哪挪到哪」的纯几何（其实是纯排列），不碰 doc、不碰命令——这样边界
++ * （全选 no-op、已在顶/已在底、相邻两个都选中）能在单测里穷举完，不用起浏览器。
++ *
++ * 三条约定（docs 107 §4）：
++ * - **相对顺序不变**：`[a,c]` 一起置顶后仍是 `…a, c`，不会因为挪动而互相换位。
++ * - **上移从低往高扫、下移从高往低扫**：相邻两个都选中时先挪上面的会让下面那个被顶回来，
++ *   净位移为 0；按扫描方向逐个交换，连续块才会整体上/下移一格。
++ * - **no-op 返回空数组**：调用方据此把按钮置灰（宁可不发，也不发一条 doc 里看不出变化的命令）。
++ */
++
++export type LayerOp = "top" | "bottom" | "up" | "down";
++
++/** 一步 reorder：把 `id` 提到当时的第 `to` 位（按步骤顺序逐条应用） */
++export interface LayerStep {
++  readonly id: string;
++  readonly to: number;
++}
++
++export const LAYER_OPS: readonly LayerOp[] = ["top", "up", "down", "bottom"];
++
++export function planLayer(
++  ids: readonly string[],
++  selected: readonly string[],
++  op: LayerOp,
++): readonly LayerStep[] {
++  const count = ids.length;
++  if (count === 0) return [];
++
++  const present = ids.filter((id) => selected.includes(id));
++  const chosen = new Set(present);
++  if (chosen.size === 0) return [];
++
++  const target = reassemble(ids, chosen, op);
++  return stepsTo(ids, target);
++}
++
++/** 按操作算出目标排列（按 id 序列，不产生步骤） */
++function reassemble(ids: readonly string[], chosen: Set<string>, op: LayerOp): readonly string[] {
++  if (op === "top") return [...ids.filter((id) => !chosen.has(id)), ...ids.filter((id) => chosen.has(id))];
++  if (op === "bottom") return [...ids.filter((id) => chosen.has(id)), ...ids.filter((id) => !chosen.has(id))];
++
++  // up：从低往高扫，选中且上面那个没选中 → 交换；连续块因此整体上移一格
++  const order = [...ids];
++  if (op === "up") {
++    for (let i = 1; i < order.length; i += 1) {
++      const id = order[i]!;
++      if (!chosen.has(id)) continue;
++      const above = order[i - 1]!;
++      if (chosen.has(above)) continue;
++      order[i - 1] = id;
++      order[i] = above;
++    }
++    return order;
++  }
++
++  // down：从高往低扫，对称
++  for (let i = order.length - 2; i >= 0; i -= 1) {
++    const id = order[i]!;
++    if (!chosen.has(id)) continue;
++    const below = order[i + 1]!;
++    if (chosen.has(below)) continue;
++    order[i + 1] = id;
++    order[i] = below;
++  }
++  return order;
++}
++
++/** 由目标排列反推步骤：从低位到高位逐位就位，因此每步的 `to` 都是「此刻」的下标 */
++function stepsTo(ids: readonly string[], target: readonly string[]): readonly LayerStep[] {
++  const work = [...ids];
++  const steps: LayerStep[] = [];
++  for (let position = 0; position < target.length; position += 1) {
++    const id = target[position]!;
++    const at = work.indexOf(id);
++    if (at === position) continue;
++    work.splice(at, 1);
++    work.splice(position, 0, id);
++    steps.push({ id, to: position });
++  }
++  return steps;
++}
