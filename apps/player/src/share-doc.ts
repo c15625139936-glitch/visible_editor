@@ -12,6 +12,9 @@
  * ③ 200 的 body 必须过 parseDoc：链接是外部输入，不能当可信 doc 直接用。
  * ④ 请求必须带 Supabase 的**公开** anon key（`apikey` + `Authorization: Bearer`）：
  *    网关默认校验 API key，裸请求是 401——第一次真栈 e2e 就撞在这条上。
+ * ⑤ 非 404/400 的失败要**说清是谁在拒绝**（T36-f）：401/403 是网关没放行、503 是
+ *    worker 没启动、502/504 是网关上游不可达。三种都曾长成同一句「HTTP xxx」，
+ *    而三种的下一步动作完全不同（查配置 / 重启容器 / 等一会儿），不允许混成一句。
  */
 import { parseDoc } from "@repo/schema";
 import type { Doc } from "@repo/schema";
@@ -38,6 +41,26 @@ export interface ShareDocConfig {
 }
 
 export const SHARE_NOT_FOUND_MESSAGE = "分享链接已失效或已被撤回";
+
+/** 网关没放行：与令牌无关（令牌错只可能是 404），必须指向配置而不是链接 */
+export const SHARE_GATEWAY_REJECTED_MESSAGE =
+  "分享服务拒绝了请求：网关没有放行（检查播放页的 VITE_SUPABASE_ANON_KEY 是否配好）";
+
+/** worker 启动失败：容器可能是 Up 的，别据此判断「服务正常」 */
+export const SHARE_WORKER_DOWN_MESSAGE =
+  "分享服务没有启动：Edge Function 的 worker 启动失败（BOOT_ERROR）——本地栈请重启 edge runtime，线上请稍后重试";
+
+export const SHARE_UPSTREAM_DOWN_MESSAGE = "分享服务暂时不可用：网关没有健康的函数上游（HTTP 503），稍后重试";
+
+/** 只有 5xx 才读 body：`{"code":"BOOT_ERROR"}` 与「网关无上游」同一状态码，靠它分开 */
+async function readErrorCode(response: Response): Promise<string | null> {
+  try {
+    const parsed = JSON.parse(await response.text()) as { code?: unknown };
+    return typeof parsed.code === "string" ? parsed.code : null;
+  } catch {
+    return null;
+  }
+}
 
 /** `?s=` 令牌；没有或空白一律 null（空白当没写，不当「长度非法的令牌」） */
 export function readShareToken(search: string): string | null {
@@ -88,8 +111,22 @@ export async function fetchSharedDoc(
 
   if (response.status === 404) return { ok: false, message: SHARE_NOT_FOUND_MESSAGE };
   if (response.status === 400) return { ok: false, message: "?s= 不是合法的分享令牌" };
+  if (response.status === 401 || response.status === 403) {
+    return { ok: false, message: SHARE_GATEWAY_REJECTED_MESSAGE };
+  }
+  if (response.status === 503) {
+    const code = await readErrorCode(response);
+    return { ok: false, message: code === "BOOT_ERROR" ? SHARE_WORKER_DOWN_MESSAGE : SHARE_UPSTREAM_DOWN_MESSAGE };
+  }
+  if (response.status === 502 || response.status === 504) {
+    return {
+      ok: false,
+      message: `分享服务暂时不可用：网关上游超时（HTTP ${String(response.status)}），稍后重试`,
+    };
+  }
   if (!response.ok) {
-    return { ok: false, message: `解析分享令牌失败：HTTP ${String(response.status)}` };
+    // 其余 5xx 保留状态码：对着服务端日志查，比任何猜测都准
+    return { ok: false, message: `分享服务出错：HTTP ${String(response.status)}（稍后重试）` };
   }
 
   let payload: unknown;

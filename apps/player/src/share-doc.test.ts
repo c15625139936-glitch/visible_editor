@@ -89,6 +89,33 @@ describe("fetchSharedDoc 的状态翻译", () => {
     if (!result.ok) expect(result.message).toContain("HTTP 500");
   });
 
+  it("401 指向配置（VITE_SUPABASE_ANON_KEY），不说成「链接失效」", async () => {
+    const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(401, { msg: "no API key" }));
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message).toContain("VITE_SUPABASE_ANON_KEY");
+      expect(result.message).not.toContain(SHARE_NOT_FOUND_MESSAGE);
+    }
+  });
+
+  it("503 + BOOT_ERROR → 说「worker 没启动」，并且明确别拿容器 Up 当证据", async () => {
+    const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(503, { code: "BOOT_ERROR" }));
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message).toContain("BOOT_ERROR");
+      expect(result.message).toContain("edge runtime");
+    }
+  });
+
+  it("503 但没有 BOOT_ERROR → 网关无上游，不是 worker", async () => {
+    const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(503, { msg: "no healthy upstream" }));
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message).toContain("上游");
+      expect(result.message).not.toContain("BOOT_ERROR");
+    }
+  });
+
   it("200 → parseDoc 出文档，version 一并带回", async () => {
     const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(200, { doc: DOC_JSON, version: 1 }));
     expect(result.ok).toBe(true);
