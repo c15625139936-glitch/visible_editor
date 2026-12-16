@@ -23,10 +23,33 @@ declare global {
     errors: string[];
   }
 
+  /** T40-c：真编码采样（`encodeFrames` 的入参） */
+  interface FrameHarnessEncodeOptions {
+    doc: unknown;
+    width: number;
+    height: number;
+    fps: number;
+    count: number;
+    bitrate: number;
+    distinct?: number;
+    dpr?: number;
+  }
+
+  interface FrameHarnessEncodeResult {
+    frames: number;
+    chunks: number;
+    bytes: number;
+    encodeMs: number;
+    perFrameMs: number;
+    queuePeak: number;
+  }
+
   interface FrameHarnessApi {
     status: "awaiting-bundle" | "ready";
     run: (options: FrameHarnessRunOptions) => Promise<FrameHarnessResult>;
     liveObjectUrls: number;
+    /** T40-b 起的绘制 / PNG 出口与 T40-c 的编码出口都没进本接口（用例内自行窄化断言） */
+    encodeFrames?: (options: FrameHarnessEncodeOptions) => Promise<FrameHarnessEncodeResult>;
   }
 
   interface Window {

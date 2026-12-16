@@ -114,11 +114,131 @@ async function renderFrameRaw(options: FrameHarnessFrameOptions): Promise<FrameH
   return { ...size, t: options.t, visible };
 }
 
+interface FrameHarnessEncodeOptions {
+  /** 任意文档的 JSON（走 parseDoc 校验） */
+  readonly doc: unknown;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  /** 要编码的帧数 */
+  readonly count: number;
+  readonly bitrate: number;
+  /**
+   * 预渲染多少个不同画面再轮转复用（默认 12）。
+   * 全用同一帧会让编码器把它压成"零残差"，测出来的数字偏乐观；
+   * 每帧都重新渲染又会把 `renderFrameRaw` 已经量过的绘制成本再加一遍。
+   */
+  readonly distinct?: number;
+  readonly dpr?: number;
+}
+
+interface FrameHarnessEncodeResult {
+  readonly frames: number;
+  readonly chunks: number;
+  readonly bytes: number;
+  /** 首帧进编码器 → flush 返回的墙钟总时长 */
+  readonly encodeMs: number;
+  readonly perFrameMs: number;
+  /** 编码器排队峰值：真机上的背压强度 */
+  readonly queuePeak: number;
+}
+
+/** 排队超过这个数就等它消化：无限堆内存会把编码耗时变成 GC 耗时 */
+const ENCODE_QUEUE_LIMIT = 8;
+
+/**
+ * 真编码成本（T40-c）。
+ *
+ * T40-b 把「绘制」与「绘制 + PNG」分开了，但两者都不是导出路径的真实成本——
+ * 真实导出走 WebCodecs `VideoEncoder` + `webm-muxer`，从不逐帧 PNG。
+ * 本函数只做一件事：**用真编码器编码 N 帧并计时**，把"渲染 4~6ms 之外还剩多少"量出来。
+ *
+ * 口径三条：
+ * ① 入参帧是预渲染好的位图轮转复用，绘制成本不混进 `encodeMs`；
+ * ② `encode()` 是异步排队的，逐次调用的耗时几乎恒为 0，**不能当单帧成本**；
+ *    只有 `flush()` 返回后的总墙钟 / 帧数才有意义；
+ * ③ 时间戳按 `i * 1e6 / fps`（与 `planFrames` 同一算式），不读墙钟——否则编码器
+ *    会按真实间隔插帧，测出来的就不是"每帧编码成本"。
+ */
+async function encodeFrames(options: FrameHarnessEncodeOptions): Promise<FrameHarnessEncodeResult> {
+  const doc = parseDoc(options.doc);
+  const canvas = doc.canvas;
+  const width = options.width;
+  const height = options.height;
+  const dpr = options.dpr ?? 1;
+  const fps = options.fps;
+  const count = options.count;
+  const distinct = Math.max(1, Math.min(options.distinct ?? 12, count));
+  const totalMs = doc.scenes.reduce((sum, item) => sum + item.duration, 0);
+
+  const resolveFrameFor = (t: number): FrameTarget | null => {
+    const frame = locateFrame(doc, t);
+    if (frame === null) return null;
+    const scene = doc.scenes[frame.sceneIndex];
+    if (scene === undefined) return null;
+    return { scene, snapshot: resolveScene(scene, frame.localT) };
+  };
+
+  const bitmaps: ImageBitmap[] = [];
+  for (let index = 0; index < distinct; index += 1) {
+    const t = Math.min(Math.max(totalMs - 1, 0), Math.round((index / distinct) * totalMs));
+    bitmaps.push(await renderFrameAt(t, { canvas, resolveFrame: resolveFrameFor, width, height, dpr }));
+  }
+
+  let chunks = 0;
+  let bytes = 0;
+  let queuePeak = 0;
+  // 放对象而不是裸 let：属性赋值不受"闭包内赋值"的收窄影响，读完不用再断言
+  const failure: { message: string | null } = { message: null };
+  const encoder = new VideoEncoder({
+    output: (chunk) => {
+      chunks += 1;
+      bytes += chunk.byteLength;
+    },
+    // 回调里抛异常会变成 unhandled rejection，只记字符串，flush 之后再抛
+    error: (reason) => {
+      failure.message = reason.message;
+    },
+  });
+  try {
+    encoder.configure({ codec: "vp8", width, height, bitrate: options.bitrate, framerate: fps });
+    const startedAt = performance.now();
+    for (let index = 0; index < count; index += 1) {
+      const bitmap = bitmaps[index % distinct] ?? bitmaps[0];
+      if (bitmap === undefined) throw new Error("encodeFrames 没有可用位图");
+      const frame = new VideoFrame(bitmap, {
+        timestamp: Math.round((index * 1_000_000) / fps),
+        duration: Math.round(1_000_000 / fps),
+      });
+      encoder.encode(frame, { keyFrame: index % fps === 0 });
+      frame.close();
+      const queue = encoder.encodeQueueSize;
+      if (queue > queuePeak) queuePeak = queue;
+      if (queue > ENCODE_QUEUE_LIMIT) await new Promise((resolve) => setTimeout(resolve, 4));
+    }
+    await encoder.flush();
+    const encodeMs = performance.now() - startedAt;
+    if (failure.message !== null) throw new Error(`编码器报错：${failure.message}`);
+    return {
+      frames: count,
+      chunks,
+      bytes,
+      encodeMs,
+      perFrameMs: encodeMs / count,
+      queuePeak,
+    };
+  } finally {
+    for (const bitmap of bitmaps) bitmap.close();
+    if (encoder.state !== "closed") encoder.close();
+  }
+}
+
 const api = {
   status: "ready" as const,
   liveObjectUrls: 0,
   renderFrame,
   renderFrameRaw,
+  encodeFrames,
   async run(options: FrameHarnessRunOptions): Promise<FrameHarnessResult> {
     let created = 0;
     let revoked = 0;
