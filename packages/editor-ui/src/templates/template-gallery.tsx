@@ -1,14 +1,17 @@
 /**
  * 模板选择面板（T43-b）。
  *
- * 预览是**活渲染**：`resolveScene(scene0, 0)` + `<SceneRenderer>` 按卡片宽度缩放。
- * 不预生成 PNG 的三个理由（85 §7-5）：零二进制资产、模板改了图自动跟着变、
- * 卡片尺寸自适应；静态图只在「异步列表首屏 / 分享卡片」有价值（T43-c）。
+ * 预览优先用 **T43-c 预生成的静态图**（`apps/editor/public/templates/<id>.png`）：
+ * 打开面板不必为六张卡各跑一次 `resolveScene` + `<SceneRenderer>`。
+ * 两条回退路径保证"图不会骗人"：
+ * ① 图缺了/加载失败 -> 当场回退到活渲染（`SceneRenderer`），卡片不会空白；
+ * ② 生成器 spec 用 `?preview=live` 强制活渲染再截图，所以图永远是从真值拍出来的。
+ * 85 §7-5 当初反对的是"只留静态图、删掉活渲染"；这里活渲染仍在，只是不再默认上场。
  *
  * 组件只做「展示 + 回调」：不认识 store、不认识 doc-source。新建动作归宿主，
  * 由 apps/editor 侧 `store.reset(newDocFromTemplate(id))` 落地。
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { resolveScene } from "@repo/engine";
 import { SceneRenderer } from "@repo/renderer";
@@ -120,12 +123,18 @@ interface TemplateCardProps {
 
 function TemplateCard(props: TemplateCardProps): ReactNode {
   const { template, onPick, onInsert } = props;
+  // `?preview=live` 强制活渲染：T43-c 的生成器靠它拍到真值，否则会拍到上一次的图
+  const liveOnly =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("preview") === "live";
+  const [previewFailed, setPreviewFailed] = useState(false);
   // 预览固定取首场景 t=0：模板首场景的元素 timing 都从 0 起（templates.test 巡检）
   const scene = template.doc.scenes[0];
   const snapshot = useMemo(() => (scene === undefined ? null : resolveScene(scene, 0)), [scene]);
   if (scene === undefined || snapshot === null) return null;
   const { canvas } = template.doc;
   const scale = PREVIEW_WIDTH / canvas.width;
+  const previewHeight = (PREVIEW_WIDTH * canvas.height) / canvas.width;
   return (
     <div data-role="template-card" style={CARD_STYLE}>
     <button
@@ -138,6 +147,8 @@ function TemplateCard(props: TemplateCardProps): ReactNode {
       style={USE_BUTTON_STYLE}
     >
       <div
+        data-role="template-preview"
+        data-template-preview-id={template.id}
         style={{
           position: "relative",
           width: PREVIEW_WIDTH,
@@ -148,7 +159,26 @@ function TemplateCard(props: TemplateCardProps): ReactNode {
           background: "#ffffff",
         }}
       >
-        <SceneRenderer scene={scene} snapshot={snapshot} canvas={canvas} scale={scale} />
+        {liveOnly || previewFailed ? (
+          <SceneRenderer scene={scene} snapshot={snapshot} canvas={canvas} scale={scale} />
+        ) : (
+          <img
+            data-role="template-preview-image"
+            src={`/templates/${template.id}.png`}
+            alt=""
+            width={PREVIEW_WIDTH}
+            height={previewHeight}
+            onError={() => {
+              setPreviewFailed(true);
+            }}
+            style={{
+              display: "block",
+              width: PREVIEW_WIDTH,
+              height: previewHeight,
+              objectFit: "cover",
+            }}
+          />
+        )}
       </div>
       <span data-role="template-card-name" style={{ fontWeight: 600, fontSize: 13 }}>
         {template.name}

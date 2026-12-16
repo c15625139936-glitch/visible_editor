@@ -29,6 +29,16 @@ describe("TemplateGallery", () => {
     }
   });
 
+  it("T43-c：卡片默认用静态图，六张都指向 /templates/<id>.png", () => {
+    const markup = render(false);
+    expect(markup).toContain('data-role="template-preview-image"');
+    for (const template of TEMPLATES) {
+      expect(markup).toContain(`src="/templates/${template.id}.png"`);
+    }
+    // 静态图不是唯一路径：回退分支仍在代码里，Node 静态渲染下只走 img 分支
+    expect((markup.match(/data-role="template-preview"/g) ?? []).length).toBe(TEMPLATES.length);
+  });
+
   it("不传 onClose 就没有关闭按钮，传了才有", () => {
     expect(render(false)).not.toContain('data-role="template-gallery-close"');
     expect(render(true)).toContain('data-role="template-gallery-close"');
