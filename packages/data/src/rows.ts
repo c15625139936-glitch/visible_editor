@@ -6,6 +6,7 @@
  * 读方向一律直接取 snake 键并收窄；取错键会得到 `undefined`（不静默兜底成 0），
  * 这样列名漂移会在断言里立刻变红，而不是读出一个看似合理的错值。
  */
+import type { ShareTokenRecord } from "./api";
 import type {
   Asset,
   AssetId,
@@ -272,6 +273,34 @@ export function toExportJobRecord(row: Row): ExportJobRecord {
     attempts: row["attempts"] as number,
     createdAtMs: row["created_at_ms"] as number,
     updatedAtMs: row["updated_at_ms"] as number,
+  };
+}
+
+export function shareTokenInsertRow(input: {
+  readonly token: string;
+  readonly projectId: ProjectId;
+  readonly docVersion: number;
+  readonly nowMs: number;
+  readonly expiresAtMs: number | null;
+}): Row {
+  return {
+    token: input.token,
+    project_id: input.projectId,
+    doc_version: input.docVersion,
+    created_at_ms: input.nowMs,
+    revoked_at_ms: null,
+    expires_at_ms: input.expiresAtMs,
+  };
+}
+
+export function toShareTokenRecord(row: Row): ShareTokenRecord {
+  return {
+    token: row["token"] as string,
+    projectId: row["project_id"] as ProjectId,
+    docVersion: row["doc_version"] as number,
+    createdAtMs: row["created_at_ms"] as number,
+    revokedAtMs: (row["revoked_at_ms"] ?? null) as number | null,
+    expiresAtMs: (row["expires_at_ms"] ?? null) as number | null,
   };
 }
 

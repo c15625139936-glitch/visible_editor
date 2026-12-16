@@ -28,11 +28,13 @@ import type {
   ExportJobSubscription,
   ExportJobTarget,
   ProjectSummary,
+  ShareTokenRecord,
   TrashedProjectSummary,
 } from "./api";
 import { EXPORT_MAX_DURATION_MS, TRASH_RETENTION_MS } from "./api";
 import type { DataResult } from "./errors";
 import { exportJobInsertRow, exportJobPatchRow, toExportJobRecord } from "./rows";
+import { shareTokenInsertRow, toShareTokenRecord } from "./rows";
 import { fail, ok, toDataError, toResult } from "./result";
 import {
   assetCommitRow,
@@ -459,6 +461,75 @@ export const createDataApi: CreateDataApi = (deps) => {
         return toResult<void>(err);
       }
     },
+    async createShareToken(input) {
+      try {
+        const timestamp = input.nowMs ?? now();
+        // 先把现有有效令牌全部撤掉：一项目同时只有一条有效（迁移的 partial unique 兜底）。
+        // 这也是 EXP-07「撤回后原链接立即失效」的实现——旧令牌变失效行，新令牌是新行。
+        const revoked = await client
+          .from("share_tokens")
+          .update({ revoked_at_ms: timestamp })
+          .eq("project_id", input.projectId)
+          .is("revoked_at_ms", null);
+        if (revoked.error) return toResult<ShareTokenRecord>(revoked.error);
+
+        // 两段 randomUUID 拼出 72 字符，落在迁移的 32..128 区间内；单段只有 36 字符（含 4 个连字符），
+        // 长度下界是 SHARE_TOKEN_MIN_LENGTH 的第一道保险，不能只靠一段。
+        const token = `${globalThis.crypto.randomUUID()}${globalThis.crypto.randomUUID()}`;
+        const inserted = await client
+          .from("share_tokens")
+          .insert(
+            shareTokenInsertRow({
+              token,
+              projectId: input.projectId,
+              docVersion: input.docVersion,
+              nowMs: timestamp,
+              expiresAtMs: input.expiresAtMs ?? null,
+            }),
+          )
+          .select("*")
+          .single();
+        if (inserted.error) return toResult<ShareTokenRecord>(inserted.error);
+        return ok(toShareTokenRecord(inserted.data as Row));
+      } catch (err) {
+        return toResult<ShareTokenRecord>(err);
+      }
+    },
+
+    async listShareTokens(projectId, limit) {
+      try {
+        const { data, error } = await client
+          .from("share_tokens")
+          .select("*")
+          .eq("project_id", projectId)
+          .order("created_at_ms", { ascending: false })
+          .limit(limit ?? 10);
+        if (error) return toResult<ShareTokenRecord[]>(error);
+        return ok((data as Row[]).map(toShareTokenRecord));
+      } catch (err) {
+        return toResult<ShareTokenRecord[]>(err);
+      }
+    },
+
+    async revokeShareToken(token, nowMs) {
+      try {
+        const timestamp = nowMs ?? now();
+        // `.is(revoked_at_ms, null)` 让撤回幂等：第二次撤同一令牌命中 0 行 -> NOT_FOUND，
+        // 而不是把撤回时间往后推（否则反复点会刷新「有效期」）。
+        const { data, error } = await client
+          .from("share_tokens")
+          .update({ revoked_at_ms: timestamp })
+          .eq("token", token)
+          .is("revoked_at_ms", null)
+          .select("*")
+          .single();
+        if (error) return toResult<ShareTokenRecord>(error);
+        return ok(toShareTokenRecord(data as Row));
+      } catch (err) {
+        return toResult<ShareTokenRecord>(err);
+      }
+    },
+
     async createExportJob(input) {
       try {
         // EXP-03：超长作品必须在**写库之前**拦下。"不创建任务"与"创建后失败"是两件事：
