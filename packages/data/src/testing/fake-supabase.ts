@@ -2,11 +2,12 @@
  * 内存假 client（T23 测试夹具）。**不从 index 导出、不进产物**（§7）。
  *
  * 只需实现 `create-data-api.ts` 真正用到的那一小块 SupabaseClient 表面：
- *   from(table).{select,insert,update,delete,eq,neq,is,not,order,limit,single} 且可 await；
+ *   from(table).{select,insert,update,delete,eq,neq,is,not,gt,gte,lt,lte,order,limit,single} 且可 await；
  *   storage.from(bucket).{createSignedUrl,createSignedUploadUrl,remove}。
  * 在测试里以 `as unknown as SupabaseClient` 注入；真库集成（RLS 拒绝路径）归 T25。
  *
- * 有意模拟的约束：主键唯一 -> 返回 code '23505'；`.single()` 命中 0 行 -> 'PGRST116'。
+ * 有意模拟的约束：主键唯一 -> '23505'；`.single()` 命中 0 行 -> 'PGRST116'；delete 时 FK 级联
+ * （projects -> docs / assets / doc_versions）；缺列一律视同 NULL（`sqlNull`）。
  * 不模拟 CHECK/RLS（那是真库的事）；A6 的错误映射用合成对象直接测 `toDataError`。
  */
 import type { Row } from "../rows";
@@ -14,7 +15,7 @@ import type { Row } from "../rows";
 type Operator = "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "is" | "like";
 
 type Filter = {
-  readonly kind: "eq" | "neq" | "is" | "not";
+  readonly kind: "eq" | "neq" | "is" | "not" | "cmp";
   readonly column: string;
   readonly op?: Operator;
   readonly value: unknown;
@@ -38,11 +39,17 @@ const PRIMARY_KEYS: Readonly<Record<string, readonly string[]>> = {
   doc_versions: ["project_id", "version"],
 };
 
+/** SQL 语义：行里没有这一列就等于 NULL。假 client 的行直接由 payload 构成，缺列是 undefined。 */
+function sqlNull(value: unknown): unknown {
+  return value === undefined ? null : value;
+}
+
 function compare(a: unknown, op: Operator, b: unknown): boolean {
   switch (op) {
     case "eq":
-    case "is":
       return a === b;
+    case "is":
+      return sqlNull(a) === b;
     case "neq":
       return a !== b;
     case "gt":
@@ -64,7 +71,13 @@ function filterValue(filter: Filter, row: Row): boolean {
   const value = row[filter.column];
   if (filter.kind === "eq") return value === filter.value;
   if (filter.kind === "neq") return value !== filter.value;
-  if (filter.kind === "is") return value === filter.value;
+  if (filter.kind === "is") return sqlNull(value) === filter.value;
+  // kind === "cmp"：大小/区间比较。NULL 参与比较在 SQL 里恒为 unknown -> false，
+  // 所以缺列的行不会被 `lte` 撞进来（T42 的「未到期不删」正靠这条）。
+  if (filter.kind === "cmp") {
+    if (value === null || value === undefined) return false;
+    return compare(value, filter.op ?? "eq", filter.value);
+  }
   // kind === "not"：取反 (column op value)
   return !compare(value, filter.op ?? "eq", filter.value);
 }
@@ -164,6 +177,26 @@ class FakeQueryBuilder implements PromiseLike<BuilderResult> {
     return this;
   }
 
+  gt(column: string, value: unknown): this {
+    this.filters.push({ kind: "cmp", column, op: "gt", value });
+    return this;
+  }
+
+  gte(column: string, value: unknown): this {
+    this.filters.push({ kind: "cmp", column, op: "gte", value });
+    return this;
+  }
+
+  lt(column: string, value: unknown): this {
+    this.filters.push({ kind: "cmp", column, op: "lt", value });
+    return this;
+  }
+
+  lte(column: string, value: unknown): this {
+    this.filters.push({ kind: "cmp", column, op: "lte", value });
+    return this;
+  }
+
   order(column: string, options?: { ascending?: boolean }): this {
     this.orderColumn = column;
     this.orderAscending = options?.ascending ?? true;
@@ -246,6 +279,18 @@ class FakeQueryBuilder implements PromiseLike<BuilderResult> {
       const hit = this.matches();
       const set = new Set(hit);
       this.store.tables[this.table] = table.filter((row) => !set.has(row));
+      // FK 级联：迁移里父表删除都是 on delete cascade。不模拟就会给出「父行删了、子行还在」
+      // 的假绿灯 —— T42 的「清理后文档一并消失」只能靠它被单测看见。
+      const children: Record<string, readonly string[]> = {
+        projects: ["docs", "assets", "doc_versions"],
+      };
+      for (const deleted of hit) {
+        for (const child of children[this.table] ?? []) {
+          const rows = this.store.tables[child];
+          if (rows === undefined) continue;
+          this.store.tables[child] = rows.filter((row) => row.project_id !== deleted.id);
+        }
+      }
       this.store.writes += 1;
       return this.finish(hit);
     }

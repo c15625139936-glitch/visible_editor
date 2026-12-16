@@ -28,6 +28,17 @@ export type ProjectSummary = {
   readonly updatedAtMs: number;
 };
 
+/** T42：回收站保留期。PRD R-03 与 PRJ-05/06 均为 7 天（清单里的「30 天」是漂移）。 */
+export const TRASH_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** 回收站条目：比项目摘要多一个「何时进的回收站」，界面用它算剩余天数。 */
+export type TrashedProjectSummary = {
+  readonly id: ProjectId;
+  readonly name: string;
+  readonly updatedAtMs: number;
+  readonly deletedAtMs: number;
+};
+
 export type DocRecord = {
   readonly projectId: ProjectId;
   readonly doc: Doc;
@@ -100,6 +111,13 @@ export interface DataApi {
     projectId: ProjectId,
     patch: { readonly name?: string; readonly canvas?: { width: number; height: number } },
   ): Promise<DataResult<Project>>;
+
+  deleteProject(projectId: ProjectId): Promise<DataResult<TrashedProjectSummary>>;
+  listTrashedProjects(): Promise<DataResult<TrashedProjectSummary[]>>;
+  restoreProject(projectId: ProjectId): Promise<DataResult<Project>>;
+  purgeTrashedProjects(
+    nowMs?: number,
+  ): Promise<DataResult<{ readonly purged: number }>>;
 
   getDoc(projectId: ProjectId): Promise<DataResult<DocRecord>>;
   saveDoc(

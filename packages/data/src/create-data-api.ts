@@ -1,5 +1,5 @@
 /**
- * `@repo/data` 查询层实现（CHG-033 / T23）：把 T04 冻结的签名接上 Supabase（T41 起 15 个）。
+ * `@repo/data` 查询层实现（CHG-033 / T23）：把 T04 冻结的签名接上 Supabase（T42 起 19 个）。
  *
  * 三条硬约束（派发书核心）：
  * ① `saveDoc` 用 `update … eq(version, expected)` 一条语句同时"判定 + 推进"，禁 upsert、禁先读后写；
@@ -24,7 +24,9 @@ import type {
   Project,
   ProjectId,
   ProjectSummary,
+  TrashedProjectSummary,
 } from "./api";
+import { TRASH_RETENTION_MS } from "./api";
 import type { DataResult } from "./errors";
 import { fail, ok, toDataError, toResult } from "./result";
 import {
@@ -42,6 +44,7 @@ import {
   toDocVersionSummary,
   toProject,
   toProjectSummary,
+  toTrashedProjectSummary,
   type Row,
 } from "./rows";
 
@@ -99,6 +102,7 @@ export const createDataApi: CreateDataApi = (deps) => {
         const { data, error } = await client
           .from("projects")
           .select("id,name,updated_at_ms")
+          .is("deleted_at_ms", null)
           .order("updated_at_ms", { ascending: false });
         if (error) return toResult<ProjectSummary[]>(error);
         return ok(rowsOf(data).map(toProjectSummary));
@@ -146,6 +150,96 @@ export const createDataApi: CreateDataApi = (deps) => {
         return ok(toProject(data as Row));
       } catch (err) {
         return toResult<Project>(err);
+      }
+    },
+
+    async deleteProject(projectId) {
+      try {
+        // 幂等：`is(null)` 让重复软删不改 deleted_at_ms —— 否则用户误点一次就给回收站续命 7 天。
+        const { data, error } = await client
+          .from("projects")
+          .update({ deleted_at_ms: now() })
+          .eq("id", projectId)
+          .is("deleted_at_ms", null)
+          .select("id,name,updated_at_ms,deleted_at_ms")
+          .single();
+        if (error) {
+          const existing = await client
+            .from("projects")
+            .select("id,name,updated_at_ms,deleted_at_ms")
+            .eq("id", projectId)
+            .not("deleted_at_ms", "is", null)
+            .single();
+          // 已在回收站里 -> 原样回给调用方（幂等）；真的不存在才报原来的错（PGRST116 -> NOT_FOUND）。
+          if (existing.error) return toResult<TrashedProjectSummary>(error);
+          return ok(toTrashedProjectSummary(existing.data as Row));
+        }
+        return ok(toTrashedProjectSummary(data as Row));
+      } catch (err) {
+        return toResult<TrashedProjectSummary>(err);
+      }
+    },
+
+    async listTrashedProjects() {
+      try {
+        const { data, error } = await client
+          .from("projects")
+          .select("id,name,updated_at_ms,deleted_at_ms")
+          .not("deleted_at_ms", "is", null)
+          .order("deleted_at_ms", { ascending: false });
+        if (error) return toResult<TrashedProjectSummary[]>(error);
+        return ok(rowsOf(data).map(toTrashedProjectSummary));
+      } catch (err) {
+        return toResult<TrashedProjectSummary[]>(err);
+      }
+    },
+
+    async restoreProject(projectId) {
+      try {
+        // 恢复要刷新 updated_at_ms（PRJ-05 判据）；`not(... is null)` 让"不在回收站里"变成
+        // NOT_FOUND 而不是静默成功 —— 否则"恢复了一个从没删过的项目"看起来像成功。
+        const { data, error } = await client
+          .from("projects")
+          .update({ deleted_at_ms: null, updated_at_ms: now() })
+          .eq("id", projectId)
+          .not("deleted_at_ms", "is", null)
+          .select("*")
+          .single();
+        if (error) return toResult<Project>(error);
+        return ok(toProject(data as Row));
+      } catch (err) {
+        return toResult<Project>(err);
+      }
+    },
+
+    async purgeTrashedProjects(nowMs) {
+      try {
+        const cutoffMs = (nowMs ?? now()) - TRASH_RETENTION_MS;
+        // 手工触发（PRJ-06 原话）而不是 pg_cron：本地栈无调度器，且定时壳将来只是一个调用方。
+        // 到期判据 `<=`：正好满 7 天即到期，边界由单测钉死。
+        const { data, error } = await client
+          .from("projects")
+          .select("id")
+          .not("deleted_at_ms", "is", null)
+          .lte("deleted_at_ms", cutoffMs)
+          .order("deleted_at_ms", { ascending: true });
+        if (error) return toResult<{ readonly purged: number }>(error);
+        let purged = 0;
+        for (const row of rowsOf(data)) {
+          const id = row.id as ProjectId;
+          // 删行即级联删 docs / assets 行（FK on delete cascade）。storage 对象不由 SQL 删，
+          // 属 T38 的清理函数职责，本条记在遗留。
+          const { error: deleteError } = await client
+            .from("projects")
+            .delete()
+            .eq("id", id)
+            .not("deleted_at_ms", "is", null);
+          if (deleteError) return toResult<{ readonly purged: number }>(deleteError);
+          purged += 1;
+        }
+        return ok({ purged });
+      } catch (err) {
+        return toResult<{ readonly purged: number }>(err);
       }
     },
 
