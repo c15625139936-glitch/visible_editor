@@ -7,10 +7,15 @@ import type { AutosaveStatus } from "@repo/data";
 import {
   SHARE_LABEL,
   SHARE_LOCAL_LABEL,
+  SHARE_REVOKE_LABEL,
+  SHARE_REVOKED_NOTE,
+  liveTokenNote,
   localPreviewUrl,
   shareBlocker,
   shareButtonLabel,
+  shareModeOf,
   shareUrl,
+  shortToken,
 } from "./share-flow.ts";
 
 function status(state: AutosaveStatus["state"]): AutosaveStatus {
@@ -63,5 +68,32 @@ describe("shareBlocker", () => {
 
   it("没有保存会话：明说只能走本地预览", () => {
     expect(shareBlocker(null, 0)).toContain("本地预览链接");
+  });
+});
+
+describe("T36-e 分享按钮三态", () => {
+  it("无注入 -> local；有注入无令牌 -> token；有令牌 -> revoke", () => {
+    expect(shareModeOf(false, false)).toBe("local");
+    expect(shareModeOf(false, true)).toBe("local");
+    expect(shareModeOf(true, false)).toBe("token");
+    expect(shareModeOf(true, true)).toBe("revoke");
+  });
+
+  it("三句文案互不相同（撤回态不能被读成「再生成一条」）", () => {
+    expect(shareButtonLabel("revoke")).toBe(SHARE_REVOKE_LABEL);
+    expect(SHARE_REVOKE_LABEL).not.toBe(SHARE_LABEL);
+    expect(SHARE_REVOKE_LABEL).not.toBe(SHARE_LOCAL_LABEL);
+    expect(SHARE_REVOKE_LABEL).toContain("撤回");
+  });
+
+  it("短号只留头尾，且说明里带钉住的版本", () => {
+    const token = "a".repeat(68) + "1234";
+    expect(shortToken(token)).toBe("aaaa…1234");
+    expect(liveTokenNote(token, 7)).toContain("v7");
+    expect(liveTokenNote(token, 7)).not.toContain(token);
+  });
+
+  it("撤回之后的反馈必须说明旧链接会失效（内联告知它就是功能）", () => {
+    expect(SHARE_REVOKED_NOTE).toContain("失效");
   });
 });

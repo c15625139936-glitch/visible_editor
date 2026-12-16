@@ -5,13 +5,21 @@
  * 明确不做：接 T24 自动保存、显示假的"已保存 HH:MM"——保存链路还没开工，
  * 这里出现任何"看起来已保存"的信息都是骗人。
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { applyTheme, readTheme, themeNames, type ThemeName } from "@repo/ui";
 import { useEditor } from "./app-provider.tsx";
 import { readStoredTheme, storeTheme } from "./theme-pref.ts";
 import { encodeDocToUrlParam } from "./share-link.ts";
-import { localPreviewUrl, shareBlocker, shareButtonLabel, shareUrl } from "./share-flow.ts";
+import {
+  SHARE_REVOKED_NOTE,
+  liveTokenNote,
+  localPreviewUrl,
+  shareBlocker,
+  shareButtonLabel,
+  shareModeOf,
+  shareUrl,
+} from "./share-flow.ts";
 import type { DocCommand } from "@repo/editor-core";
 import { filterUnchanged, planAlign, type AlignAction } from "./align-actions.ts";
 
@@ -96,6 +104,9 @@ export function TopBar(props: TopBarProps): ReactNode {
   const [sharing, setSharing] = useState(false);
   /** 分享这条线的即时反馈：阻断原因 / 失败原文 / 成功后的版本号，都落在这里 */
   const [shareNote, setShareNote] = useState<string | null>(null);
+  /** 当前生效的那一条令牌（T36-e）。它决定按钮是「生成」还是「撤回」 */
+  const [liveToken, setLiveToken] = useState<{ token: string; docVersion: number } | null>(null);
+  const [revoking, setRevoking] = useState(false);
   // 主题是「界面偏好」不是「作品数据」：只落 localStorage，不进 doc、不进撤销栈
   const [theme, setTheme] = useState<ThemeName>(() => readStoredTheme(window.localStorage));
 
@@ -131,6 +142,25 @@ export function TopBar(props: TopBarProps): ReactNode {
   };
 
   /**
+   * 进页面（以及拿到 share 之后）先问一次「现在有没有生效令牌」（T36-e）。
+   *
+   * 这一问不是为了"显示得好看"：按钮到底是「生成」还是「撤回」，只能由库里的真实状态决定。
+   * 内存里记一份会漂——另一个标签页生成/撤回、令牌过期、项目被回收，本地那份都不知道。
+   */
+  useEffect(() => {
+    if (share === null) return;
+    let cancelled = false;
+    void share.live().then((result) => {
+      if (cancelled || !result.ok) return;
+      setLiveToken(result.data);
+      if (result.data !== null) setShareNote(liveTokenNote(result.data.token, result.data.docVersion));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [share]);
+
+  /**
    * 本地预览链接：整份 doc 进 URL。**不可撤回、不可分享**，而且 doc 一大就撞
    * Node dev server 的请求行上限（实测 44.8KB 时 431）——所以它只在没有 share 注入时出现，
    * 按钮文案也必须明说「未分享」，不能让用户以为自己拿到了一条分享链接。
@@ -155,11 +185,35 @@ export function TopBar(props: TopBarProps): ReactNode {
       setShareNote(`生成分享链接失败：${result.error.message}`);
       return;
     }
+    setLiveToken({ token: result.data.token, docVersion: result.data.version });
     copyText(shareUrl(PLAYER_BASE, result.data.token));
     setShareNote(
-      `已生成分享链接（钉在 v${String(result.data.version)}）；再点一次会换新链接，旧链接立即失效`,
+      `已生成分享链接（钉在 v${String(result.data.version)}）；按钮会变成「撤回分享链接」，点它旧链接立即失效`,
     );
   };
+
+  /**
+   * 撤回（T36-e）：不需要版本、不需要等保存完成——撤回只写 `revoked_at_ms`。
+   *
+   * 所以这条路径**不经过 `shareBlocker`**：那是"能不能钉版本"的判断，而撤回恰恰相反——
+   * 保存冲突、离线、pending 的时候更该允许撤（用户此刻最可能想收回一条不对的链接）。
+   */
+  const handleShareRevoke = async (): Promise<void> => {
+    if (share === null || liveToken === null || revoking) return;
+    setRevoking(true);
+    setShareNote(null);
+    const result = await share.revoke(liveToken.token);
+    setRevoking(false);
+    if (!result.ok) {
+      setShareNote(`撤回失败：${result.error.message}`);
+      return;
+    }
+    setLiveToken(null);
+    setShareNote(SHARE_REVOKED_NOTE);
+  };
+  /** 按钮此刻是哪一态：无注入=local、有注入无活令牌=token、有活令牌=revoke（见 shareModeOf） */
+  const shareMode = shareModeOf(share !== null, liveToken !== null);
+
   const handleAlign = (action: AlignAction): void => {
     const plans = planAlign(
       selectedElements.map((element) => ({ id: element.id, transform: element.transform })),
@@ -267,14 +321,21 @@ export function TopBar(props: TopBarProps): ReactNode {
       <button
         type="button"
         data-role="editor-topbar-share"
-        data-share-mode={share === null ? "local" : "token"}
+        data-share-mode={shareMode}
         style={{ ...MUTED_STYLE, cursor: "pointer" }}
         onClick={() => {
-          if (share === null) handleShareLocal();
+          if (shareMode === "local") handleShareLocal();
+          else if (shareMode === "revoke") void handleShareRevoke();
           else void handleShareToken();
         }}
       >
-        {copied ? "已复制" : sharing ? "生成中…" : shareButtonLabel(share === null ? "local" : "token")}
+        {copied
+          ? "已复制"
+          : sharing
+            ? "生成中…"
+            : revoking
+              ? "撤回中…"
+              : shareButtonLabel(shareMode)}
       </button>
       {shareNote === null ? null : (
         <span data-role="share-note" style={MUTED_STYLE}>

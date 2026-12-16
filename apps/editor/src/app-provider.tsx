@@ -23,7 +23,7 @@ import type { KeyframeSelection } from "@repo/editor-ui";
 import { getFieldValue, setFieldValue } from "@repo/element-spec";
 import { applyCommand, createStore } from "@repo/editor-core";
 import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
-import { createAutosave, readDraft } from "@repo/data";
+import { createAutosave, isShareTokenLive, readDraft } from "@repo/data";
 import type { Autosave, AutosaveStatus, DataResult, DocVersionSummary, StorageLike } from "@repo/data";
 import { defaultStorage } from "./save-session.ts";
 import { sameValue } from "./value-guards.ts";
@@ -152,6 +152,10 @@ export type ShareSource = {
   /** 当前会话基线版本（0 = 云端尚未建行） */
   readonly currentVersion: () => number;
   readonly create: () => Promise<DataResult<{ readonly token: string; readonly version: number }>>;
+  /** 当前生效的那一条令牌（没有则 null）。一项目一活令牌，所以这是全量而不是"第一页" */
+  readonly live: () => Promise<DataResult<{ readonly token: string; readonly docVersion: number } | null>>;
+  /** 撤回指定令牌；已撤回过的令牌再撤会得到 NOT_FOUND，界面据此换文案而不是报错重试 */
+  readonly revoke: (token: string) => Promise<DataResult<void>>;
 };
 
 const EditorContext = createContext<EditorContextValue | null>(null);
@@ -356,6 +360,22 @@ export function EditorProvider({
         const res = await ops.create(target.projectId, docVersion);
         if (!res.ok) return res;
         return { ok: true as const, data: { token: res.data.token, version: res.data.docVersion } };
+      },
+      // 一项目一活令牌（部分唯一索引），所以这里不翻页：取最近几条，按 isShareTokenLive 挑。
+      // 时钟由调用方给（Date.now()），不读库里的"当前时间"——本地栈的时区/时钟不该影响判定。
+      live: async () => {
+        const res = await ops.list(target.projectId, 5);
+        if (!res.ok) return res;
+        const row = res.data.find((record) => isShareTokenLive(record, Date.now()));
+        return {
+          ok: true as const,
+          data: row === undefined ? null : { token: row.token, docVersion: row.docVersion },
+        };
+      },
+      revoke: async (token) => {
+        const res = await ops.revoke(token);
+        if (!res.ok) return res;
+        return { ok: true as const, data: undefined };
       },
     };
   }, [saveTarget]);

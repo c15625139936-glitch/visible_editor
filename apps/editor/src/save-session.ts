@@ -32,13 +32,17 @@ export interface VersionHistoryOps {
 }
 
 /**
- * T36-c 分享令牌注入形状：只给「按指定版本建一条令牌」。
+ * T36-c/T36-e 分享令牌注入形状：建一条、查什么是生效的、撤回那一条。
  *
- * 不导出 `revokeShareToken`：撤回的难点不在调接口，而在「哪一条令牌归谁」的界面归属，
- * 那要单独一刀（T36-e）。现在导出撤回只会得到一个没有消费者的能力。
+ * T36-c 刻意只导出 `create`，因为当时「哪一条令牌归谁」的界面归属没定。T36-e 定了：
+ * 一个项目同时只有一条生效令牌（`share_tokens_one_live_idx` 的部分唯一索引），
+ * 所以界面不需要"列表管理"，只需要"当前那一条"——`list` 拿到最近几条后由 provider
+ * 按 `isShareTokenLive` 挑出唯一的那条，`revoke` 拿到的就是这条的 token。
  */
 export interface ShareOps {
   readonly create: (projectId: string, docVersion: number) => Promise<DataResult<ShareTokenRecord>>;
+  readonly list: (projectId: string, limit?: number) => Promise<DataResult<ShareTokenRecord[]>>;
+  readonly revoke: (token: string) => Promise<DataResult<ShareTokenRecord>>;
 }
 
 /** T42-b 回收站注入形状。三个动作对应 data 层三个方法，界面不拼 SQL、不猜状态。 */

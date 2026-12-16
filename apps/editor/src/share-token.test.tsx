@@ -7,6 +7,8 @@
  * ② 有 `share` 注入 -> 点击调 `create(projectId, 会话基线版本)`，复制的是 `?s=`；
  * ③ 云端还没建行（getDoc -> NOT_FOUND，版本 0）-> 拦住、给原因，**不建令牌**——
  *    否则会生成一条钉在空版本的链接。
+ * ④（T36-e）库里已有一条生效令牌 -> 按钮变「撤回分享链接」，点它只调 `revoke`、
+ *    不新建令牌，并把"旧链接会失效"写进反馈。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
@@ -53,11 +55,18 @@ function okRec(doc: Doc, version: number): DataResult<DocRecord> {
 
 interface Harness {
   readonly creates: Array<readonly [string, number]>;
+  readonly revokes: string[];
   readonly target: SaveTarget;
 }
 
-function makeTarget(options: { readonly withShare: boolean; readonly version: number }): Harness {
+function makeTarget(options: {
+  readonly withShare: boolean;
+  readonly version: number;
+  /** 库里已存在的生效令牌（`null` = 没有） */
+  readonly liveToken?: string | null;
+}): Harness {
   const creates: Array<readonly [string, number]> = [];
+  const revokes: string[] = [];
   const api = {
     getDoc: async (): Promise<DataResult<DocRecord>> =>
       options.version === 0
@@ -66,6 +75,7 @@ function makeTarget(options: { readonly withShare: boolean; readonly version: nu
     saveDoc: async (_projectId: string, doc: Doc, expectedVersion: number) =>
       okRec(doc, expectedVersion + 1),
   };
+  const liveToken = options.liveToken ?? null;
   const share = {
     create: async (projectId: string, docVersion: number): Promise<DataResult<ShareTokenRecord>> => {
       creates.push([projectId, docVersion] as const);
@@ -81,13 +91,43 @@ function makeTarget(options: { readonly withShare: boolean; readonly version: nu
         },
       };
     },
+    list: async (projectId: string): Promise<DataResult<ShareTokenRecord[]>> => ({
+      ok: true,
+      data:
+        liveToken === null
+          ? []
+          : [
+              {
+                token: liveToken,
+                projectId,
+                docVersion: options.version,
+                createdAtMs: 1000,
+                revokedAtMs: null,
+                expiresAtMs: null,
+              },
+            ],
+    }),
+    revoke: async (token: string): Promise<DataResult<ShareTokenRecord>> => {
+      revokes.push(token);
+      return {
+        ok: true,
+        data: {
+          token,
+          projectId: "demo",
+          docVersion: options.version,
+          createdAtMs: 1000,
+          revokedAtMs: 2000,
+          expiresAtMs: null,
+        },
+      };
+    },
   };
   const target: SaveTarget = {
     projectId: "demo",
     api,
     ...(options.withShare ? { share } : {}),
   };
-  return { creates, target };
+  return { creates, revokes, target };
 }
 
 async function settle(): Promise<void> {
@@ -165,5 +205,28 @@ describe("T36-c 顶栏分享入口", () => {
     expect(harness.creates).toEqual([]);
     expect(prompts).toEqual([]);
     expect(note()).toContain("还没在云端建行");
+  });
+
+  it("④ 已有生效令牌：按钮变「撤回分享链接」，点它只撤回、不新建", async () => {
+    const LIVE = "live-" + "a".repeat(60);
+    const harness = makeTarget({ withShare: true, version: BASELINE, liveToken: LIVE });
+    mountApp(harness.target);
+    await settle();
+
+    expect(shareButton().getAttribute("data-share-mode")).toBe("revoke");
+    expect(shareButton().textContent).toBe("撤回分享链接");
+    // 进页面就该说清「哪一条在生效、钉的哪一版」，否则用户无从判断分享出去的是什么
+    expect(note()).toContain("v3");
+
+    await clickShare();
+    await settle();
+
+    expect(harness.revokes).toEqual([LIVE]);
+    expect(harness.creates).toEqual([]);
+    expect(prompts).toEqual([]);
+    expect(note()).toContain("失效");
+    // 撤回成功之后按钮回到「生成」，而不是继续显示「撤回」
+    expect(shareButton().getAttribute("data-share-mode")).toBe("token");
+    expect(shareButton().textContent).toBe("生成分享链接");
   });
 });
