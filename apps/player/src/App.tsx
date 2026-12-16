@@ -19,6 +19,7 @@ import type { Doc } from "@repo/schema";
 import type { AudioAdapter, ExportProgress } from "@repo/renderer";
 import { createAudioAdapter, SceneRenderer, ExportCancelledError, exportVideo, planFrames } from "@repo/renderer";
 import type { DocResult } from "./doc-source.ts";
+import { exportProgressText } from "./export-status.ts";
 
 type Mode = "present" | "film";
 
@@ -314,7 +315,7 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
       </div>
       <div data-role="player-audio" ref={audioLineRef} style={BAR_STYLE}>audio=idle</div>
       <div data-role="player-export-progress" style={BAR_STYLE}>
-        {progress === null ? `export=${exporting ? "starting" : "idle"}` : `export=${progress.phase} ${String(progress.framesEncoded)}/${String(progress.framesTotal)} ${String(progress.elapsedMs)}ms`}
+        {exportProgressText(progress, exporting)}
       </div>
       {exportLine === "" ? null : <div data-role="player-export-line" style={BAR_STYLE}>{exportLine}</div>}
       <div data-role="player-stage" style={STAGE_STYLE}>
