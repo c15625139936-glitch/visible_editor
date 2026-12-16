@@ -5,7 +5,15 @@
  * 具体引擎在 `@repo/data` 的 `createAutosave`（防抖 / maxWait 上限 / 冲突停手 / 草稿落盘），
  * 这里不重复实现任何一条底线，否则两份口径必然漂移。
  */
-import type { DataApi, DataResult, DocRecord, DocVersionSummary, StorageLike } from "@repo/data";
+import type {
+  DataApi,
+  DataResult,
+  DocRecord,
+  DocVersionSummary,
+  Project,
+  StorageLike,
+  TrashedProjectSummary,
+} from "@repo/data";
 
 /**
  * T41-b 版本历史注入形状：只给「列清单」与「回滚」两个动作，不把整张快照表扔给界面。
@@ -22,12 +30,21 @@ export interface VersionHistoryOps {
   ) => Promise<DataResult<DocRecord>>;
 }
 
+/** T42-b 回收站注入形状。三个动作对应 data 层三个方法，界面不拼 SQL、不猜状态。 */
+export interface TrashOps {
+  readonly list: () => Promise<DataResult<TrashedProjectSummary[]>>;
+  readonly restore: (projectId: string) => Promise<DataResult<Project>>;
+  readonly remove: (projectId: string) => Promise<DataResult<TrashedProjectSummary>>;
+}
+
 export interface SaveTarget {
   readonly api: Pick<DataApi, "getDoc" | "saveDoc">;
   readonly projectId: string;
   readonly storage?: StorageLike | undefined;
   /** 缺省则界面不提供「历史」入口（fixture / 模板态没有云端项目） */
   readonly versions?: VersionHistoryOps | undefined;
+  /** 缺省则界面不提供「回收站」与「移到回收站」入口 */
+  readonly trash?: TrashOps | undefined;
 }
 
 function memoryStorage(): StorageLike {

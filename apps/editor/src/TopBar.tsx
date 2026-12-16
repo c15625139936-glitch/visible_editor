@@ -69,10 +69,17 @@ export interface TopBarProps {
   readonly onNew?: (() => void) | undefined;
   /** 顶栏「历史」：打开版本历史面板；是否显示按钮由 context 的 versionHistory 决定（T41-b） */
   readonly onHistory?: (() => void) | undefined;
+  /** 顶栏「回收站」：打开回收站面板；是否显示由 context 的 trash 决定（T42-b） */
+  readonly onTrash?: (() => void) | undefined;
+  /** 顶栏「移到回收站」：把**当前项目**软删。二次确认的文案由宿主给（t42b） */
+  readonly onMoveToTrash?: (() => void) | undefined;
+  /** 第一次点击后按钮改成这句，制造「再点一次才生效」的确认语义 */
+  readonly moveToTrashLabel?: string | undefined;
 }
 
 export function TopBar(props: TopBarProps): ReactNode {
-  const { doc, scene, canvas, selectedElements, applyDocCommands, versionHistory } = useEditor();
+  const { doc, scene, canvas, selectedElements, applyDocCommands, versionHistory, trash } =
+    useEditor();
   const [copied, setCopied] = useState(false);
 
   const handleShare = (): void => {
@@ -141,6 +148,26 @@ export function TopBar(props: TopBarProps): ReactNode {
           onClick={props.onHistory}
         >
           历史
+        </button>
+      )}
+      {props.onTrash === undefined || trash === null ? null : (
+        <button
+          type="button"
+          data-role="trash-open"
+          style={{ ...MUTED_STYLE, cursor: "pointer" }}
+          onClick={props.onTrash}
+        >
+          回收站
+        </button>
+      )}
+      {props.onMoveToTrash === undefined || trash === null ? null : (
+        <button
+          type="button"
+          data-role="move-to-trash"
+          style={{ ...MUTED_STYLE, cursor: "pointer" }}
+          onClick={props.onMoveToTrash}
+        >
+          {props.moveToTrashLabel ?? "移到回收站"}
         </button>
       )}
       <span data-role="editor-topbar-title" style={TITLE_STYLE}>

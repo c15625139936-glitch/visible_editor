@@ -48,6 +48,12 @@ void loadEditorDoc({
         restore: (pid, targetVersion, expectedVersion) =>
           api.restoreDocVersion(pid, targetVersion, expectedVersion),
       },
+      // T42-b：回收站三个动作同样直连 data 层，app 里不重写清理/恢复判定。
+      trash: {
+        list: () => api.listTrashedProjects(),
+        restore: (pid) => api.restoreProject(pid),
+        remove: (pid) => api.deleteProject(pid),
+      },
     };
   }
 
