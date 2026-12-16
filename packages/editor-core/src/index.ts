@@ -9,4 +9,5 @@ export * from "./commands";
 export * from "./store";
 export * from "./apply";
 export * from "./geometry";
+export * from "./layer";
 export * from "./ids";
