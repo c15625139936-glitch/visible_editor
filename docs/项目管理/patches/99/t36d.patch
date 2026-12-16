@@ -145,7 +145,7 @@ index 9fceef7..308830c 100644
      render(result);
    });
 diff --git a/apps/player/src/share-doc.test.ts b/apps/player/src/share-doc.test.ts
-index ff0f236..f73b41a 100644
+index ff0f236..a70b9b4 100644
 --- a/apps/player/src/share-doc.test.ts
 +++ b/apps/player/src/share-doc.test.ts
 @@ -10,6 +10,8 @@ import { SHARE_NOT_FOUND_MESSAGE, fetchSharedDoc, readShareToken, shareDocEndpoi
@@ -201,7 +201,7 @@ index ff0f236..f73b41a 100644
      expect(result.ok).toBe(true);
      if (result.ok) {
        expect((result.doc as Doc).id).toBe("doc_seed");
-@@ -96,8 +98,38 @@ describe("fetchSharedDoc 的状态翻译", () => {
+@@ -96,8 +98,42 @@ describe("fetchSharedDoc 的状态翻译", () => {
      }
    });
  
@@ -218,9 +218,11 @@ index ff0f236..f73b41a 100644
 +  });
 +
 +  it("请求带 apikey 与 Authorization: Bearer <anonKey>（网关靠它们放行，不是靠令牌）", async () => {
-+    let seen: Headers | null = null;
++    // 用数组而不是 `let seen: Headers | null`：TS 不跨回调追踪赋值，
++    // 声明后立刻被赋 null 的变量在回调之后仍按 `null` 收窄，`seen?.get` 会退化成 `never`。
++    const seen: Headers[] = [];
 +    const spy = ((_input: RequestInfo | URL, init?: RequestInit) => {
-+      seen = new Headers(init?.headers);
++      seen.push(new Headers(init?.headers));
 +      return Promise.resolve(
 +        new Response(JSON.stringify({ doc: DOC_JSON, version: 1 }), {
 +          status: 200,
@@ -230,9 +232,11 @@ index ff0f236..f73b41a 100644
 +    }) as unknown as typeof fetch;
 +    const result = await fetchSharedDoc(TOKEN, CFG, spy);
 +    expect(result.ok).toBe(true);
-+    expect(seen?.get("apikey")).toBe(ANON);
-+    expect(seen?.get("authorization")).toBe(`Bearer ${ANON}`);
-+    expect(seen?.get("accept")).toBe("application/json");
++    expect(seen.length).toBe(1);
++    const first = seen[0];
++    expect(first?.get("apikey")).toBe(ANON);
++    expect(first?.get("authorization")).toBe(`Bearer ${ANON}`);
++    expect(first?.get("accept")).toBe("application/json");
 +  });
 +
    it("200 但 doc 不合法 → 报「文档不合法」，不当可用文档播", async () => {
@@ -312,160 +316,123 @@ index 13d3911..876f516 100644
      });
    } catch (error) {
      return { ok: false, message: `解析分享令牌失败：${error instanceof Error ? error.message : String(error)}` };
-diff --git a/e2e/t36d-share-flow.spec.ts b/e2e/t36d-share-flow.spec.ts
-new file mode 100644
-index 0000000..4d14883
---- /dev/null
-+++ b/e2e/t36d-share-flow.spec.ts
-@@ -0,0 +1,151 @@
-+/**
-+ * T36-d 分享链路 e2e（**真栈**，跑在 ve-r1）。
-+ *
-+ * 这一刀补的是 `T36-b` 留下的空缺：`?s=` 的解析有单测，但「令牌 -> 播放页」这条链
-+ * 从没在真库上跑过。三段判据按用户实际会经历的次序排：
-+ * ① 活令牌：`5174/?s=<token>` 能播出令牌钉住的那一版；
-+ * ② 撤回：库侧撤回后刷新，落到「已失效或已被撤回」（服务端刻意不区分原因）；
-+ * ③ 优先级：**已撤回的令牌 + 合法 `?doc=` 同时出现，必须还是失效**——
-+ *    这是撤回语义的证据。若 `?doc=` 优先，撤回就形同虚设（加个参数就能重播）。
-+ *
-+ * 令牌由本用例直插库，不走编辑器 UI：产生端（`createShareToken`）已有 data 单测 +
-+ * 集成测试覆盖，这里要验的是**消费端**，不该顺带依赖登录态与页面点击。
-+ *
-+ * 前置（由调用方保证）：
-+ *   - ve-r1 的 Supabase 栈起着，且种子项目已保存过至少一次（`doc_versions` 有行）；
-+ *   - 环境里有 `SUPABASE_URL` 与 `SUPABASE_SERVICE_ROLE_KEY`（后者用 sed 从 status 里取）；
-+ *   - 5174 播放页带 `VITE_SUPABASE_URL` 起（否则 fetchSharedDoc 会报「缺少 VITE_SUPABASE_URL」）。
-+ */
-+import { randomUUID } from "node:crypto";
-+import { expect, test } from "@playwright/test";
-+
-+import { PLAYER_URL } from "./env.ts";
-+
-+const SUPABASE_URL = (process.env["SUPABASE_URL"] ?? "").replace(/\/+$/, "");
-+const SERVICE_ROLE = process.env["SUPABASE_SERVICE_ROLE_KEY"] ?? "";
-+/** seed 里的 A 账号项目（见 packages/data/src/testing/clients） */
-+const PROJECT_ID = process.env["T36D_PROJECT_ID"] ?? "aaaaaaaa-0000-0000-0000-000000000001";
-+/** 与 `SHARE_NOT_FOUND_MESSAGE` 逐字一致；跨 app import 会拖进 schema 依赖，这里只钉句子 */
-+const NOT_FOUND = "分享链接已失效或已被撤回";
-+
-+const MINI_DOC = {
-+  version: 1,
-+  id: "t36d-mini",
-+  title: "T36-d 对照文档",
-+  canvas: { width: 1280, height: 720, background: "#FFFFFF", fps: 30 },
-+  scenes: [{ id: "m1", name: "M1", duration: 500, background: "#FFFFFF" }],
-+};
-+const MINI_DOC_PARAM = Buffer.from(JSON.stringify(MINI_DOC), "utf8").toString("base64url");
-+
-+function missingEnv(): string | null {
-+  if (SUPABASE_URL === "") return "缺少 SUPABASE_URL";
-+  if (SERVICE_ROLE === "") return "缺少 SUPABASE_SERVICE_ROLE_KEY";
-+  return null;
-+}
-+
-+async function rest(path: string, init: RequestInit = {}): Promise<Response> {
-+  return fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-+    ...init,
+diff --git a/supabase/functions/share-resolve/index.ts b/supabase/functions/share-resolve/index.ts
+index 7b9d657..b7096f5 100644
+--- a/supabase/functions/share-resolve/index.ts
++++ b/supabase/functions/share-resolve/index.ts
+@@ -9,7 +9,12 @@
+ //
+ // 项目活性直接查 projects.deleted_at_ms：is_project_live(p_id) 只 grant 给 authenticated，
+ // service role 走 rpc 会被 revoke 挡住（0004 第 35–36 行）。
+-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
++//
++// **不 import 任何远端模块。** 原版是 `import { createClient } from "https://esm.sh/..."`，
++// 而 worker 是**在启动阶段**解析这个 import 的：本机取不到 CDN 时整个 worker 起不来，
++// 网关只回 `503 {"code":"BOOT_ERROR","message":"Worker failed to boot"}`——看起来像
++// "服务端挂了"，实际是"这台机器此刻连不上 esm.sh"。真栈 e2e 也不该依赖公网 CDN。
++// 这里总共三次等值查询，PostgREST 一条 fetch 就够，没理由为它引 200KB 的客户端。
+ 
+ const CORS: Record<string, string> = {
+   "Access-Control-Allow-Origin": "*",
+@@ -27,6 +32,23 @@ function json(status: number, body: unknown): Response {
+ }
+ const notFound = (): Response => json(404, { error: "share_not_found" });
+ 
++/** service role 的 PostgREST 读；`null` 表示 HTTP 失败（调用方一律回 500，不区分原因）。 */
++async function restRows<T>(baseUrl: string, serviceKey: string, path: string): Promise<T[] | null> {
++  const response = await fetch(`${baseUrl}/rest/v1/${path}`, {
 +    headers: {
-+      apikey: SERVICE_ROLE,
-+      authorization: `Bearer ${SERVICE_ROLE}`,
-+      "content-type": "application/json",
-+      ...(init.headers ?? {}),
++      // service role key 本身就是 JWT：网关按 bearer 认它，PostgREST 也认
++      apikey: serviceKey,
++      authorization: `Bearer ${serviceKey}`,
++      accept: "application/json",
 +    },
 +  });
-+}
-+
-+async function latestVersion(): Promise<number> {
-+  const res = await rest(
-+    `doc_versions?project_id=eq.${PROJECT_ID}&select=version&order=version.desc&limit=1`,
-+  );
-+  const body = await res.text();
-+  expect(res.status, `读 doc_versions 失败：${body}`).toBe(200);
-+  const rows = JSON.parse(body) as { version: number }[];
-+  const version = rows[0]?.version;
-+  if (version === undefined) {
-+    throw new Error(`种子项目 ${PROJECT_ID} 还没有 doc_versions 行：先在编辑器里保存一次`);
++  if (!response.ok) {
++    await response.text(); // 消费掉 body，避免连接未释放
++    return null;
 +  }
-+  return version;
++  return (await response.json()) as T[];
 +}
 +
-+/**
-+ * 清掉该项目所有仍有效的令牌。
-+ *
-+ * `share_tokens_one_live_idx` 是 (project_id) WHERE revoked_at_ms IS NULL 的**部分唯一索引**：
-+ * 一项目同时只能有一条有效令牌。生产代码 `createShareToken` 的第一步就是"先撤旧、再插新"，
-+ * e2e 直插库必须复刻这一步，否则第二次 POST 直接 409——第一次跑就撞上了，
-+ * 因为库里还躺着早先手工验证 share-resolve 时留下的有效行。
-+ */
-+async function revokeLiveTokens(): Promise<void> {
-+  const res = await rest(`share_tokens?project_id=eq.${PROJECT_ID}&revoked_at_ms=is.null`, {
-+    method: "PATCH",
-+    body: JSON.stringify({ revoked_at_ms: Date.now() }),
-+  });
-+  const body = await res.text();
-+  expect(res.status, `清掉旧的有效令牌失败：${body}`).toBe(204);
-+}
-+
-+async function insertToken(): Promise<{ readonly token: string; readonly version: number }> {
-+  await revokeLiveTokens();
-+  const version = await latestVersion();
-+  // 与 createShareToken 同一构造：两段 randomUUID 拼 72 字符，落在迁移的 32..128 内
-+  const token = `${randomUUID()}${randomUUID()}`;
-+  const res = await rest("share_tokens", {
-+    method: "POST",
-+    body: JSON.stringify({
-+      token,
-+      project_id: PROJECT_ID,
-+      doc_version: version,
-+      created_at_ms: Date.now(),
-+    }),
-+  });
-+  const body = await res.text();
-+  expect(res.status, `插 share_tokens 失败：${body}`).toBe(201);
-+  return { token, version };
-+}
-+
-+async function revokeToken(token: string): Promise<void> {
-+  const res = await rest(`share_tokens?token=eq.${token}`, {
-+    method: "PATCH",
-+    body: JSON.stringify({ revoked_at_ms: Date.now() }),
-+  });
-+  const body = await res.text();
-+  expect(res.status, `撤回令牌失败：${body}`).toBe(204);
-+}
-+
-+test.describe("T36-d 分享链路（真栈）", () => {
-+  const reason = missingEnv();
-+  test.skip(reason !== null, reason ?? "");
-+
-+  test("① 活令牌：5174/?s= 播出令牌钉住的那一版", async ({ page }) => {
-+    const { token, version } = await insertToken();
-+    console.log(`[T36-d] 令牌 ${token.slice(0, 8)}… 钉在 v${String(version)}`);
-+
-+    await page.goto(`${PLAYER_URL}/?s=${token}`);
-+    await expect(page.locator('[data-role="player-error"]')).toHaveCount(0);
-+    await expect(page.locator('[data-role="player-stats"]')).toContainText("scene=1/");
-+    await expect(page.locator('[data-role="player-stage"]')).toBeVisible();
-+  });
-+
-+  test("② 撤回后刷新：落到「已失效或已被撤回」", async ({ page }) => {
-+    const { token } = await insertToken();
-+    await page.goto(`${PLAYER_URL}/?s=${token}`);
-+    await expect(page.locator('[data-role="player-stats"]')).toContainText("scene=1/");
-+
-+    await revokeToken(token);
-+    await page.reload();
-+    await expect(page.locator('[data-role="player-error"]')).toContainText(NOT_FOUND);
-+    await expect(page.locator('[data-role="player-stats"]')).toHaveCount(0);
-+  });
-+
-+  test("③ 优先级：已撤回的令牌 + 合法 ?doc= 同现，仍是失效（doc 不许顶替令牌）", async ({ page }) => {
-+    const { token } = await insertToken();
-+    await revokeToken(token);
-+
-+    await page.goto(`${PLAYER_URL}/?s=${token}&doc=${MINI_DOC_PARAM}`);
-+    await expect(page.locator('[data-role="player-error"]')).toContainText(NOT_FOUND);
-+    // 若 ?doc= 优先，这里会是一条单场景文档在播——正是要排除的那种"撤回失效"
-+    await expect(page.locator('[data-role="player-stage"]')).toHaveCount(0);
-+  });
-+});
+ Deno.serve(async (req: Request): Promise<Response> => {
+   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+   if (req.method !== "GET" && req.method !== "POST") return json(405, { error: "method_not_allowed" });
+@@ -45,43 +67,45 @@ Deno.serve(async (req: Request): Promise<Response> => {
+   const url = Deno.env.get("SUPABASE_URL");
+   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+   if (url === undefined || serviceKey === undefined) return json(500, { error: "misconfigured" });
+-  const db = createClient(url, serviceKey, { auth: { persistSession: false } });
++  const baseUrl = url.replace(/\/+$/, "");
+ 
+-  const { data: row, error: tokenError } = await db
+-    .from("share_tokens")
+-    .select("project_id,doc_version,revoked_at_ms,expires_at_ms")
+-    .eq("token", token)
+-    .maybeSingle();
+-  if (tokenError !== null) return json(500, { error: "lookup_failed" });
+-  if (row === null) return notFound();
++  const tokenRows = await restRows<{
++    project_id: string;
++    doc_version: number;
++    revoked_at_ms: number | null;
++    expires_at_ms: number | null;
++  }>(
++    baseUrl,
++    serviceKey,
++    `share_tokens?select=project_id,doc_version,revoked_at_ms,expires_at_ms&token=eq.${encodeURIComponent(token)}`,
++  );
++  if (tokenRows === null) return json(500, { error: "lookup_failed" });
++  const row = tokenRows[0];
++  if (row === undefined) return notFound();
+ 
+-  const revokedAt = (row as { revoked_at_ms: number | null }).revoked_at_ms;
+-  const expiresAt = (row as { expires_at_ms: number | null }).expires_at_ms;
+   const nowMs = Date.now();
+-  if (revokedAt !== null) return notFound();
+-  if (expiresAt !== null && expiresAt <= nowMs) return notFound();
+-
+-  const projectId = (row as { project_id: string }).project_id;
+-  const version = (row as { doc_version: number }).doc_version;
++  if (row.revoked_at_ms !== null) return notFound();
++  if (row.expires_at_ms !== null && row.expires_at_ms <= nowMs) return notFound();
+ 
+-  const { data: project, error: projectError } = await db
+-    .from("projects")
+-    .select("deleted_at_ms")
+-    .eq("id", projectId)
+-    .maybeSingle();
+-  if (projectError !== null) return json(500, { error: "lookup_failed" });
+-  if (project === null) return notFound();
+-  if ((project as { deleted_at_ms: number | null }).deleted_at_ms !== null) return notFound();
++  const projectRows = await restRows<{ deleted_at_ms: number | null }>(
++    baseUrl,
++    serviceKey,
++    `projects?select=deleted_at_ms&id=eq.${encodeURIComponent(row.project_id)}`,
++  );
++  if (projectRows === null) return json(500, { error: "lookup_failed" });
++  const project = projectRows[0];
++  if (project === undefined) return notFound();
++  if (project.deleted_at_ms !== null) return notFound();
+ 
+   // 钉快照：版本被 100 条保留策略淘汰后分享必须失效，绝不回退到“当前文档”。
+-  const { data: snapshot, error: snapshotError } = await db
+-    .from("doc_versions")
+-    .select("payload")
+-    .eq("project_id", projectId)
+-    .eq("version", version)
+-    .maybeSingle();
+-  if (snapshotError !== null) return json(500, { error: "lookup_failed" });
+-  if (snapshot === null) return notFound();
++  const snapshotRows = await restRows<{ payload: unknown }>(
++    baseUrl,
++    serviceKey,
++    `doc_versions?select=payload&project_id=eq.${encodeURIComponent(row.project_id)}&version=eq.${String(row.doc_version)}`,
++  );
++  if (snapshotRows === null) return json(500, { error: "lookup_failed" });
++  const snapshot = snapshotRows[0];
++  if (snapshot === undefined) return notFound();
+ 
+-  return json(200, { doc: (snapshot as { payload: unknown }).payload, version });
++  return json(200, { doc: snapshot.payload, version: row.doc_version });
+ });
