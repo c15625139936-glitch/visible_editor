@@ -23,8 +23,10 @@ import {
 import type { DocCommand, LayerOp } from "@repo/editor-core";
 import { filterUnchanged, planAlign, type AlignAction } from "./align-actions.ts";
 import { LAYER_ACTIONS, layerCommands } from "./layer-commands.ts";
+import { CANVAS_LOCK_REASON, canvasAspectLabel, canvasSizeLabel } from "./canvas-info.ts";
 
 const BAR_STYLE: CSSProperties = {
+  position: "relative",
   display: "flex",
   alignItems: "center",
   gap: "var(--space-4)",
@@ -110,6 +112,8 @@ export function TopBar(props: TopBarProps): ReactNode {
   const [revoking, setRevoking] = useState(false);
   // 主题是「界面偏好」不是「作品数据」：只落 localStorage，不进 doc、不进撤销栈
   const [theme, setTheme] = useState<ThemeName>(() => readStoredTheme(window.localStorage));
+  /** 画布尺寸的气泡：默认收起，点一下展开理由（不靠 hover 提示，触屏上 title 根本出不来） */
+  const [canvasNote, setCanvasNote] = useState(false);
 
   const handleTheme = (value: string): void => {
     const next = readTheme(value);
@@ -316,6 +320,44 @@ export function TopBar(props: TopBarProps): ReactNode {
       <span data-role="editor-topbar-scene" style={MUTED_STYLE}>
         当前场景：{scene.name}
       </span>
+      {/*
+        画布尺寸：只读。做成 <button> 而不是 <span> 是为了让理由能"点开"——
+        纯 title 提示在触屏与键盘上都拿不到，而"为什么不能改"恰恰是这里唯一需要传达的信息。
+        aria-expanded 让读屏也能知道这块是可展开的说明，不是可编辑的字段。
+      */}
+      <button
+        type="button"
+        data-role="canvas-size"
+        aria-expanded={canvasNote}
+        title={CANVAS_LOCK_REASON}
+        style={{ ...MUTED_STYLE, border: "none", background: "transparent", font: "inherit", padding: 0, cursor: "pointer" }}
+        onClick={() => {
+          setCanvasNote(!canvasNote);
+        }}
+      >
+        {canvasSizeLabel(canvas)} · {canvasAspectLabel(canvas)} · 锁定
+      </button>
+      {canvasNote ? (
+        <span
+          data-role="canvas-lock-note"
+          style={{
+            ...MUTED_STYLE,
+            position: "absolute",
+            top: "100%",
+            left: 0,
+            zIndex: 20,
+            maxWidth: "42ch",
+            marginTop: "var(--space-2)",
+            padding: "var(--space-3)",
+            border: "var(--border-width) solid var(--color-border)",
+            borderRadius: "var(--radius-md, 6px)",
+            backgroundColor: "var(--color-bg-surface)",
+            lineHeight: 1.5,
+          }}
+        >
+          {CANVAS_LOCK_REASON}
+        </span>
+      ) : null}
       <label style={{ ...MUTED_STYLE, display: "flex", alignItems: "center", gap: "4px" }}>
         主题
         <select
