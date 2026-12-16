@@ -1,5 +1,5 @@
 /**
- * `@repo/data` 查询层实现（CHG-033 / T23）：把 T04 冻结的签名接上 Supabase（T42 起 19 个）。
+ * `@repo/data` 查询层实现（CHG-033 / T23）：把 T04 冻结的签名接上 Supabase（T37 起 24 个）。
  *
  * 三条硬约束（派发书核心）：
  * ① `saveDoc` 用 `update … eq(version, expected)` 一条语句同时"判定 + 推进"，禁 upsert、禁先读后写；
@@ -23,11 +23,16 @@ import type {
   DocVersionSummary,
   Project,
   ProjectId,
+  ExportJobPatch,
+  ExportJobRecord,
+  ExportJobSubscription,
+  ExportJobTarget,
   ProjectSummary,
   TrashedProjectSummary,
 } from "./api";
-import { TRASH_RETENTION_MS } from "./api";
+import { EXPORT_MAX_DURATION_MS, TRASH_RETENTION_MS } from "./api";
 import type { DataResult } from "./errors";
+import { exportJobInsertRow, exportJobPatchRow, toExportJobRecord } from "./rows";
 import { fail, ok, toDataError, toResult } from "./result";
 import {
   assetCommitRow,
@@ -452,6 +457,132 @@ export const createDataApi: CreateDataApi = (deps) => {
         return ok(undefined);
       } catch (err) {
         return toResult<void>(err);
+      }
+    },
+    async createExportJob(input) {
+      try {
+        // EXP-03：超长作品必须在**写库之前**拦下。"不创建任务"与"创建后失败"是两件事：
+        // 前者用户在列表里看不到任何行，后者会留一条红记录。
+        if (input.durationMs > EXPORT_MAX_DURATION_MS) {
+          return fail<ExportJobRecord>({
+            code: "VALIDATION",
+            message: `作品时长 ${Math.round(input.durationMs / 1000)}s 超过导出上限 5 分钟，未创建任务`,
+          });
+        }
+        const id = crypto.randomUUID();
+        const timestamp = now();
+        const inserted = await client
+          .from("export_jobs")
+          .insert(
+            exportJobInsertRow({
+              id,
+              projectId: input.projectId,
+              docVersion: input.docVersion,
+              target: input.target,
+              nowMs: timestamp,
+            }),
+          )
+          .select("*")
+          .single();
+        if (inserted.error) return toResult<ExportJobRecord>(inserted.error);
+        return ok(toExportJobRecord(inserted.data as Row));
+      } catch (err) {
+        return toResult<ExportJobRecord>(err);
+      }
+    },
+
+    async listExportJobs(projectId, limit) {
+      try {
+        const { data, error } = await client
+          .from("export_jobs")
+          .select("*")
+          .eq("project_id", projectId)
+          .order("created_at_ms", { ascending: false })
+          .limit(limit ?? 20);
+        if (error) return toResult<ExportJobRecord[]>(error);
+        return ok((data as Row[]).map(toExportJobRecord));
+      } catch (err) {
+        return toResult<ExportJobRecord[]>(err);
+      }
+    },
+
+    async updateExportJob(id, patch) {
+      try {
+        const { data, error } = await client
+          .from("export_jobs")
+          .update(exportJobPatchRow(patch, now()))
+          .eq("id", id)
+          .select("*")
+          .single();
+        if (error) return toResult<ExportJobRecord>(error);
+        return ok(toExportJobRecord(data as Row));
+      } catch (err) {
+        return toResult<ExportJobRecord>(err);
+      }
+    },
+
+    async retryExportJob(id) {
+      try {
+        // EXP-04：重试不换版本——doc_version 是首次创建时钉住的快照锚点，
+        // 换了版本就等于"同一份结果的另一次导出"，那两条产出无法对账。
+        const existing = await client.from("export_jobs").select("*").eq("id", id).single();
+        if (existing.error) return toResult<ExportJobRecord>(existing.error);
+        const row = toExportJobRecord(existing.data as Row);
+        if (row.status === "queued" || row.status === "running") {
+          return fail<ExportJobRecord>({
+            code: "VALIDATION",
+            message: "该任务仍在进行中，不能重试",
+          });
+        }
+        const retried = await client
+          .from("export_jobs")
+          .update({
+            status: "queued",
+            frames_encoded: 0,
+            frames_dropped: 0,
+            error_reason: null,
+            storage_path: null,
+            size_bytes: null,
+            attempts: row.attempts + 1,
+            updated_at_ms: now(),
+          })
+          .eq("id", id)
+          .select("*")
+          .single();
+        if (retried.error) return toResult<ExportJobRecord>(retried.error);
+        return ok(toExportJobRecord(retried.data as Row));
+      } catch (err) {
+        return toResult<ExportJobRecord>(err);
+      }
+    },
+
+    subscribeExportJobs(projectId, onChange) {
+      try {
+        const channel = client
+          .channel(`export_jobs:${projectId}`)
+          .on(
+            "postgres_changes",
+            {
+              event: "*",
+              schema: "public",
+              table: "export_jobs",
+              filter: `project_id=eq.${projectId}`,
+            },
+            (payload) => {
+              const next = (payload as { new?: Row }).new;
+              if (next === undefined) return;
+              // 删行事件没有 new：进度面板只关心"变了"，不需要处理删除。
+              onChange(toExportJobRecord(next));
+            },
+          )
+          .subscribe();
+        return ok({
+          unsubscribe: (): void => {
+            void client.removeChannel(channel);
+          },
+        });
+      } catch (err) {
+        return toResult<ExportJobSubscription>(err);
       }
     },
   };
