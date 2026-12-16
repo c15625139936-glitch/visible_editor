@@ -11,6 +11,10 @@
  * 明确不做（归 T29）：条块拖拽、分割、吸附、播放头拖动。播放头只按 `playheadMs`
  * 画一条线，位置由宿主给，本文件不持有 `t`。
  *
+ * 音频条（TML-10b）：拖动 / 右缘裁 / 左缘裁都照元素那一套出意图，命令换算在
+ * `intent-commands`（TML-10a 之后已真映射）；右键删除走 `onAudioRemove`。
+ * 加音频仍不做——要先选素材，硬造 `src` 是伪造数据。
+ *
  * 也刻意不接线 apps/editor：`EditorProvider` 固定渲染 scenes[0]、没有
  * `selectedSceneId`，接线必须先加那个状态，那是 T31 的场景联动，不属于本刀。
  */
@@ -38,7 +42,7 @@ import type { BlockMoveIntent, BlockSplitIntent, DragResult } from "./interactio
 import { collectSnapPoints, splitTimingAt } from "./snap";
 import type { DragMode } from "./snap";
 import type { AnimatableProperty } from "@repo/schema";
-import type { KeyframeAddTarget, KeyframeRemoveTarget } from "./intent-commands";
+import type { AudioRemoveTarget, KeyframeAddTarget, KeyframeRemoveTarget } from "./intent-commands";
 
 export interface TimelineProps {
   readonly doc: Doc;
@@ -64,6 +68,8 @@ export interface TimelineProps {
   readonly onKeyframeRemove?: ((target: KeyframeRemoveTarget) => void) | undefined;
   /** 单击关键帧圆点选中该帧（L4-c）；不给回调则单击仍是空操作 */
   readonly onKeyframeSelect?: ((target: KeyframeRemoveTarget) => void) | undefined;
+  /** 右键音频条删除（TML-10b）；不给回调则右键为浏览器默认行为 */
+  readonly onAudioRemove?: ((target: AudioRemoveTarget) => void) | undefined;
 }
 
 const LANE_COLUMN_PX = 120;
@@ -288,8 +294,16 @@ function keyframeAddTargetFromRow(
 
 
 export function Timeline(props: TimelineProps): ReactNode {
-  const { doc, selectedSceneId, onSelectScene, onBlockMove, onBlockSplit, onKeyframeAdd, onKeyframeRemove } =
-    props;
+  const {
+    doc,
+    selectedSceneId,
+    onSelectScene,
+    onBlockMove,
+    onBlockSplit,
+    onKeyframeAdd,
+    onKeyframeRemove,
+    onAudioRemove,
+  } = props;
   const pxPerMs = clampPxPerMs(props.pxPerMs ?? DEFAULT_PX_PER_MS);
 
   const tracks = useMemo(() => buildTracks(doc, selectedSceneId), [doc, selectedSceneId]);
@@ -699,6 +713,7 @@ export function Timeline(props: TimelineProps): ReactNode {
                 data-role="timeline-block"
                 data-kind={entry.block.kind}
                 data-lane={entry.block.lane}
+                data-audio-id={entry.block.audioId}
                 title={entry.block.label}
                 onClick={() => {
                   const picked = keyframeRemoveTargetOf(entry.block);
@@ -717,10 +732,22 @@ export function Timeline(props: TimelineProps): ReactNode {
                   splitBlock(event, entry.block);
                 }}
                 onContextMenu={(event) => {
-                  const target = keyframeRemoveTargetOf(entry.block);
-                  if (target === null || onKeyframeRemove === undefined) return;
-                  event.preventDefault();
-                  onKeyframeRemove(target);
+                  const keyframeTarget = keyframeRemoveTargetOf(entry.block);
+                  if (keyframeTarget !== null && onKeyframeRemove !== undefined) {
+                    event.preventDefault();
+                    onKeyframeRemove(keyframeTarget);
+                    return;
+                  }
+                  // TML-10b：音频条右键删除。关键帧那一路优先，因为关键帧块永远不带 audioId
+                  if (
+                    entry.block.kind === "audio" &&
+                    entry.block.audioId !== undefined &&
+                    entry.block.sceneId !== undefined &&
+                    onAudioRemove !== undefined
+                  ) {
+                    event.preventDefault();
+                    onAudioRemove({ sceneId: entry.block.sceneId, audioId: entry.block.audioId });
+                  }
                 }}
                 onPointerDown={
                   sceneDraggable

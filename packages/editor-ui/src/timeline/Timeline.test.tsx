@@ -107,3 +107,34 @@ describe("Timeline 组件（T28-a）", () => {
     expect(countRole(html, "timeline-tick")).toBeLessThan(30);
   });
 });
+
+describe("音频条渲染（TML-10b）", () => {
+  it("音频块带 data-audio-id，e2e 与右键删除都靠它定位", () => {
+    const doc = parseDoc({
+      version: SCHEMA_VERSION,
+      id: "doc-tml10b",
+      title: "音频条渲染",
+      canvas: { width: 1280, height: 720 },
+      scenes: [
+        {
+          id: "s-audio",
+          name: "带音频",
+          duration: 4000,
+          elements: [],
+          audio: [{ id: "cue-1", src: "https://example.com/a.wav", start: 1000, duration: 1500 }],
+        },
+      ],
+    });
+    const html = renderToStaticMarkup(
+      createElement(Timeline, {
+        doc,
+        selectedSceneId: "s-audio",
+        onAudioRemove: () => undefined,
+      }),
+    );
+    expect(countRole(html, "timeline-block")).toBe(2);
+    expect(html).toContain('data-kind="audio"');
+    expect(html).toContain('data-audio-id="cue-1"');
+    expect(html).toContain("音频 1");
+  });
+});

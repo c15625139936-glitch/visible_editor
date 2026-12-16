@@ -10,15 +10,28 @@
  * 拖拽落库（T26-c）：意图 → 命令由 `moveIntentToCommands` 换算，命令由
  * `applyDocCommands` 依次执行再**一次** commit——元素 trim-start 会产出两条命令，
  * 逐条 commit 会让一次拖动占两步历史。
- * 音频条映射返回 ok:false，这里直接不动：命令表里没有 audio.*，不硬造。
+ * 音频条（TML-10b）：move / trim-end / trim-start 与元素同一条路——trim-start 出两条命令，
+ * 同样靠"一次 commit"避免一步拖动占两步历史；右键删除走 `audioRemoveCommand`。
+ * 加音频仍无入口（要先选素材，属 CAN-01）。
  *
  * 外层保留 `data-role="editor-timelinebar"`：T30 装配冒烟断的是「这个区在不在」，
  * 换内部组件不该顺手把区的标识也换掉——区的存在与组件内部结构是两件事。
  */
 import { useCallback } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { Timeline, keyframeAddCommand, keyframeRemoveCommand, moveIntentToCommands } from "@repo/editor-ui";
-import type { BlockMoveIntent, KeyframeAddTarget, KeyframeRemoveTarget } from "@repo/editor-ui";
+import {
+  Timeline,
+  audioRemoveCommand,
+  keyframeAddCommand,
+  keyframeRemoveCommand,
+  moveIntentToCommands,
+} from "@repo/editor-ui";
+import type {
+  AudioRemoveTarget,
+  BlockMoveIntent,
+  KeyframeAddTarget,
+  KeyframeRemoveTarget,
+} from "@repo/editor-ui";
 import { useEditor } from "./app-provider.tsx";
 
 const WRAP_STYLE: CSSProperties = { width: "100%", height: "100%", minWidth: 0 };
@@ -63,6 +76,19 @@ export function TimelineBar(): ReactNode {
     [doc, applyDocCommands, reportCommandError],
   );
 
+  const onAudioRemove = useCallback(
+    (target: AudioRemoveTarget): void => {
+      const mapped = audioRemoveCommand(target);
+      if (!mapped.ok) {
+        reportCommandError("删音频", mapped.reason);
+        return;
+      }
+      if (mapped.commands.length === 0) return;
+      applyDocCommands(mapped.commands, "删音频");
+    },
+    [applyDocCommands, reportCommandError],
+  );
+
   return (
     <div data-role="editor-timelinebar" style={WRAP_STYLE}>
       <Timeline playheadMs={playheadMs} onSeekMs={seekTo}
@@ -72,6 +98,7 @@ export function TimelineBar(): ReactNode {
         onKeyframeAdd={onKeyframeAdd}
         onKeyframeRemove={onKeyframeRemove}
         onKeyframeSelect={selectKeyframe}
+        onAudioRemove={onAudioRemove}
       />
     </div>
   );

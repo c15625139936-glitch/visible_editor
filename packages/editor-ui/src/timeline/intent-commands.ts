@@ -4,10 +4,11 @@
  * T29 抛出的是「像素世界」的语言：全局毫秒 + 吸附命中。命令是「文档世界」的语言：
  * 场景内相对毫秒、关键帧相对元素起点。这一层只做换算与判定，不碰 doc、不碰 React。
  *
- * 明确有一条**不可写**：音频条。18 条命令里没有 audio.*，硬造一条就是伪造契约，
- * 所以这里返回 ok:false 并带上原因，由调用方保持块不动。
+ * 音频条在 TML-10 之前是"不可写"的（命令表没有 audio.*）。TML-10a 补齐了
+ * `audio.add/remove/move/trim/patch`，这里改成真映射；仍不做的只有 `audio.add`——
+ * 新建 cue 要先选素材（素材库入口归 CAN-01），硬造一个默认 `src` 就是伪造数据。
  */
-import type { AnimatableProperty, Doc } from "@repo/schema";
+import type { AnimatableProperty, AudioCue, Doc } from "@repo/schema";
 import type {
   DocCommand,
   EasingName,
@@ -42,6 +43,46 @@ export function sceneStartOf(doc: Doc, sceneId: string): number | null {
   return sceneStarts(doc.scenes)[index] ?? null;
 }
 
+/** 音频条删除目标：只认 (场景, cue id)，不认下标——下标会随删除漂移 */
+export interface AudioRemoveTarget {
+  readonly sceneId: string;
+  readonly audioId: string;
+}
+
+/**
+ * 拖音频条左缘 = 起点与时长同时变，最少要两条命令，而且**顺序有讲究**：
+ * 命令层对非循环音频查"末尾不得越过场景"，中间态越界会让整次拖动失败。
+ * 向右拖（起点后移）先 `audio.trim` 再 `audio.move`；向左拖先 move 再 trim。
+ * 两个中间态都越界、或终态本身越界，返回 null 由调用方给出中文原因，不硬发命令。
+ */
+export function audioTrimStartCommands(
+  sceneId: string,
+  cue: AudioCue,
+  sceneDurationMs: number,
+  localStartMs: number,
+  durationMs: number,
+): DocCommand[] | null {
+  if (!cue.loop && localStartMs + durationMs > sceneDurationMs) return null;
+  const move: DocCommand = { kind: "audio.move", sceneId, cueId: cue.id, startMs: localStartMs };
+  const trim: DocCommand = { kind: "audio.trim", sceneId, cueId: cue.id, durationMs };
+  const moveFirstOk = cue.loop || localStartMs + cue.duration <= sceneDurationMs;
+  if (moveFirstOk) return [move, trim];
+  const trimFirstOk = cue.loop || cue.start + durationMs <= sceneDurationMs;
+  return trimFirstOk ? [trim, move] : null;
+}
+
+/**
+ * 右键音频条 → `audio.remove`。与加音频对称：删不需要素材，所以删现在就能给；
+ * 加要先选素材（CAN-01），不在本刀。
+ */
+export function audioRemoveCommand(target: AudioRemoveTarget): IntentCommandResult {
+  if (target.audioId.length === 0) return { ok: false, reason: "音频条 id 为空" };
+  return {
+    ok: true,
+    commands: [{ kind: "audio.remove", sceneId: target.sceneId, cueId: target.audioId }],
+  };
+}
+
 /**
  * move / trim-start / trim-end 三种模式 → 命令序列。
  *
@@ -50,7 +91,7 @@ export function sceneStartOf(doc: Doc, sceneId: string): number | null {
  * - element trim-start：起点与时长同时变 → **两条命令**，调用方必须合并成一次 commit，
  *   否则一次拖动会占两步历史
  * - keyframe move：关键帧 t 相对元素起点，要连减两级（场景起点 + 元素起点）
- * - 音频 / 场景块：不可写
+ * - 音频 move / trim-end：单条；trim-start：两条（顺序见 audioTrimStartCommands）
  */
 export function moveIntentToCommands(doc: Doc, intent: BlockMoveIntent): IntentCommandResult {
   const sceneStartMs = sceneStartOf(doc, intent.sceneId);
@@ -59,7 +100,52 @@ export function moveIntentToCommands(doc: Doc, intent: BlockMoveIntent): IntentC
   if (scene === undefined) return { ok: false, reason: `场景不存在：${intent.sceneId}` };
 
   if (intent.kind === "audio") {
-    return { ok: false, reason: "音频条没有对应命令（命令表无 audio.*），不可写回" };
+    const audioId = intent.audioId;
+    if (audioId === undefined) return { ok: false, reason: "意图缺 audioId" };
+    const cue = scene.audio.find((item) => item.id === audioId);
+    if (cue === undefined) return { ok: false, reason: `音频条不存在：${audioId}` };
+
+    const localAudioStartMs = Math.round(intent.startMs - sceneStartMs);
+    const audioDurationMs = Math.round(intent.durationMs);
+    // 先拦明显非法的意图：命令层也会拦，但那时用户只看到"失败"，不知道改哪
+    if (localAudioStartMs < 0) return { ok: false, reason: `音频条起点不能为负：${localAudioStartMs}ms` };
+    if (audioDurationMs < 1) return { ok: false, reason: `音频条时长须 ≥1ms：${audioDurationMs}ms` };
+
+    if (intent.mode === "move") {
+      if (localAudioStartMs === cue.start) return { ok: true, commands: [] };
+      return {
+        ok: true,
+        commands: [
+          { kind: "audio.move", sceneId: intent.sceneId, cueId: audioId, startMs: localAudioStartMs },
+        ],
+      };
+    }
+    if (intent.mode === "trim-end") {
+      if (audioDurationMs === cue.duration) return { ok: true, commands: [] };
+      return {
+        ok: true,
+        commands: [
+          { kind: "audio.trim", sceneId: intent.sceneId, cueId: audioId, durationMs: audioDurationMs },
+        ],
+      };
+    }
+    if (localAudioStartMs === cue.start && audioDurationMs === cue.duration) {
+      return { ok: true, commands: [] };
+    }
+    const ordered = audioTrimStartCommands(
+      intent.sceneId,
+      cue,
+      scene.duration,
+      localAudioStartMs,
+      audioDurationMs,
+    );
+    if (ordered === null) {
+      return {
+        ok: false,
+        reason: `拖左缘到 ${localAudioStartMs}ms / 时长 ${audioDurationMs}ms 会越过场景末尾 ${scene.duration}ms（非循环音频），先缩短或后移再拖`,
+      };
+    }
+    return { ok: true, commands: ordered };
   }
   if (intent.kind === "scene") {
     if (intent.mode === "trim-end") {

@@ -80,10 +80,13 @@ export {
 } from "./timeline/tracks";
 export { Timeline, type TimelineProps } from "./timeline/Timeline";
 export {
+  audioRemoveCommand,
+  audioTrimStartCommands,
   moveIntentToCommands,
   sceneStartOf,
   type IntentCommandResult,
 } from "./timeline/intent-commands";
+export type { AudioRemoveTarget } from "./timeline/intent-commands";
 export {
   MIN_BLOCK_MS,
   SNAP_THRESHOLD_PX,

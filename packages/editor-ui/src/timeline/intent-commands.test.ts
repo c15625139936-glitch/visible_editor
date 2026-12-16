@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { safeParseDoc } from "@repo/schema";
 import type { Doc } from "@repo/schema";
-import { moveIntentToCommands } from "./intent-commands";
+import { audioRemoveCommand, audioTrimStartCommands, moveIntentToCommands } from "./intent-commands";
 import type { BlockMoveIntent } from "./interaction";
 
 /** 两个场景：s1 占 0–5000，s2 从 5000 起；s2 里有一个元素、一条音频、一条关键帧轨 */
@@ -124,14 +124,15 @@ describe("moveIntentToCommands（T26-c）", () => {
     expect(cmd.property).toBe("x");
   });
 
-  it("音频块 → ok:false，不硬造命令", () => {
+  it("音频块 move → audio.move（TML-10b 反转 T26-c 的“不可写”）", () => {
     const mapped = moveIntentToCommands(
       makeDoc(),
       intent({ blockId: "audio:cue", kind: "audio", sceneId: "s2", audioId: "cue", mode: "move", startMs: 5200, durationMs: 1000 }),
     );
-    expect(mapped.ok).toBe(false);
-    if (mapped.ok) return;
-    expect(mapped.reason).toContain("audio");
+    expect(mapped.ok).toBe(true);
+    if (!mapped.ok) return;
+    // 5200 是作品毫秒，s2 起于 5000 → 场景内 200ms
+    expect(mapped.commands).toEqual([{ kind: "audio.move", sceneId: "s2", cueId: "cue", startMs: 200 }]);
   });
 
   it("场景块拖进 s1 区间 → scene.move 换到 0", () => {
@@ -337,5 +338,99 @@ describe("keyframeRemoveCommand", () => {
     expect(mapped.ok).toBe(false);
     if (mapped.ok) return;
     expect(mapped.reason).toContain("没有关键帧");
+  });
+});
+
+describe("音频条可写回（TML-10b）", () => {
+  const cue = { id: "cue", src: "https://example.com/a.wav", start: 0, duration: 1000, volume: 1, loop: false, fadeIn: 0, fadeOut: 0 };
+
+  it("move：全局毫秒减场景起点（s2 从 5000 起）", () => {
+    const mapped = moveIntentToCommands(
+      makeDoc(),
+      intent({ blockId: "audio:cue", kind: "audio", sceneId: "s2", audioId: "cue", mode: "move", startMs: 6500, durationMs: 1000 }),
+    );
+    expect(mapped.ok).toBe(true);
+    if (!mapped.ok) return;
+    expect(mapped.commands).toEqual([{ kind: "audio.move", sceneId: "s2", cueId: "cue", startMs: 1500 }]);
+  });
+
+  it("move 原地不动时不产命令（避免空历史）", () => {
+    const mapped = moveIntentToCommands(
+      makeDoc(),
+      intent({ blockId: "audio:cue", kind: "audio", sceneId: "s2", audioId: "cue", mode: "move", startMs: 5000, durationMs: 1000 }),
+    );
+    expect(mapped.ok).toBe(true);
+    if (!mapped.ok) return;
+    expect(mapped.commands).toHaveLength(0);
+  });
+
+  it("trim-end 只改时长", () => {
+    const mapped = moveIntentToCommands(
+      makeDoc(),
+      intent({ blockId: "audio:cue", kind: "audio", sceneId: "s2", audioId: "cue", mode: "trim-end", startMs: 5000, durationMs: 2000 }),
+    );
+    expect(mapped.ok).toBe(true);
+    if (!mapped.ok) return;
+    expect(mapped.commands).toEqual([{ kind: "audio.trim", sceneId: "s2", cueId: "cue", durationMs: 2000 }]);
+  });
+
+  it("trim-start 向右拖（原 cue 顶满场景）：先 trim 再 move，否则中间态越界", () => {
+    // 原 cue 0–4000 顶满场景；拖左缘到 500 / 时长 3500 → move 先行会变成 500+4000 > 4000
+    const full = { ...cue, start: 0, duration: 4000 };
+    expect(audioTrimStartCommands("s2", full, 4000, 500, 3500)?.map((item) => item.kind)).toEqual([
+      "audio.trim",
+      "audio.move",
+    ]);
+    // 不顶满时 move 先行也合法，仍按 move 先行（顺序只由"中间态是否越界"决定）
+    expect(audioTrimStartCommands("s2", cue, 4000, 500, 500)?.map((item) => item.kind)).toEqual([
+      "audio.move",
+      "audio.trim",
+    ]);
+  });
+
+  it("trim-start 向左拖：先 move 再 trim", () => {
+    // 原 cue 1000–2000ms 拉回 0–2000：move 先行（0+1000 ≤ 4000），trim 后 0+2000 也合法
+    expect(audioTrimStartCommands("s2", { ...cue, start: 1000 }, 4000, 0, 2000)?.map((i) => i.kind)).toEqual([
+      "audio.move",
+      "audio.trim",
+    ]);
+  });
+
+  it("终态越场景末尾：不硬发命令，返回 null 让调用方给中文原因", () => {
+    expect(audioTrimStartCommands("s2", cue, 4000, 3500, 1000)).toBeNull();
+  });
+
+  it("循环音频不受末尾约束：move 先行即可", () => {
+    expect(audioTrimStartCommands("s2", { ...cue, loop: true }, 4000, 3000, 5000)?.map((i) => i.kind)).toEqual([
+      "audio.move",
+      "audio.trim",
+    ]);
+  });
+
+  it("意图缺 audioId / cue 不存在 / 起点为负 / 时长为 0 都给中文原因", () => {
+    const doc = makeDoc();
+    const cases: Array<[Partial<BlockMoveIntent>, string]> = [
+      [{ audioId: undefined }, "缺 audioId"],
+      [{ audioId: "ghost" }, "音频条不存在"],
+      [{ startMs: 4000 }, "起点不能为负"],
+      [{ durationMs: 0 }, "时长须 ≥1ms"],
+    ];
+    for (const [over, expected] of cases) {
+      const mapped = moveIntentToCommands(
+        doc,
+        intent({ blockId: "audio:cue", kind: "audio", sceneId: "s2", audioId: "cue", mode: "move", startMs: 6500, durationMs: 1000, ...over }),
+      );
+      expect(mapped.ok).toBe(false);
+      if (mapped.ok) return;
+      expect(mapped.reason).toContain(expected);
+    }
+  });
+
+  it("右键删除：audioRemoveCommand 出 audio.remove", () => {
+    expect(audioRemoveCommand({ sceneId: "s2", audioId: "cue" })).toEqual({
+      ok: true,
+      commands: [{ kind: "audio.remove", sceneId: "s2", cueId: "cue" }],
+    });
+    expect(audioRemoveCommand({ sceneId: "s2", audioId: "" }).ok).toBe(false);
   });
 });
