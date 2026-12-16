@@ -143,8 +143,14 @@ interface FrameHarnessEncodeResult {
   readonly queuePeak: number;
 }
 
-/** 排队超过这个数就等它消化：无限堆内存会把编码耗时变成 GC 耗时 */
-const ENCODE_QUEUE_LIMIT = 8;
+/**
+ * 排队超过这个数就等它消化：无限堆内存会把编码耗时变成 GC 耗时。
+ *
+ * T40-d 从 8 提到 16：T40-c 的读数里 `queuePeak` 到了 82/90，说明这条 8 的阈值几乎全程触发，
+ * 每帧都要 `setTimeout(4ms)`——那不是背压，是**人为饿编码器**，量出来的单帧成本里混进了定时器。
+ * 提到 16 之后只有队列真的堆起来才等，读数才更接近"编码器自己有多快"。
+ */
+const ENCODE_QUEUE_LIMIT = 16;
 
 /**
  * 真编码成本（T40-c）。
