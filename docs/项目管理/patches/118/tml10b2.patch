@@ -1,0 +1,469 @@
+diff --git a/apps/editor/src/InspectorPanel.tsx b/apps/editor/src/InspectorPanel.tsx
+index 457a210..3418278 100644
+--- a/apps/editor/src/InspectorPanel.tsx
++++ b/apps/editor/src/InspectorPanel.tsx
+@@ -8,10 +8,14 @@
+  * 关键帧区只在「选中的帧属于当前场景」时出现：选中态跨场景留着会让右栏显示
+  * 一条画布之外的轨，比不显示更糟。命中不了（帧已被删/已移动）时 `readKeyframeValue`
+  * 返回 null，同样整块收起。
++ *
++ * 音频区（TML-10b2）同理：只在选中音频条仍属当前场景时出现；四项音量 / 循环 /
++ * 淡入 / 淡出都走 `audio.patch`，一次改动一条命令。
+  */
+ import type { CSSProperties, ReactNode } from "react";
+ import {
+   Inspector,
++  audioPatchCommand,
+   keyframeSetEasingCommand,
+   keyframeSetValueCommand,
+   readKeyframeEasing,
+@@ -85,6 +89,8 @@ export function InspectorPanel(): ReactNode {
+     doc,
+     selectedSceneId,
+     selectedKeyframe,
++    selectedAudioId,
++    selectAudio,
+     applyDocCommands,
+     reportCommandError,
+     selectedElement,
+@@ -98,6 +104,116 @@ export function InspectorPanel(): ReactNode {
+   const keyframeValue = keyframe === null ? null : readKeyframeValue(doc, keyframe);
+   const keyframeEasing = keyframe === null ? null : readKeyframeEasing(doc, keyframe);
+ 
++
++  const audioTarget =
++    selectedAudioId === null ? null : { sceneId: selectedSceneId, audioId: selectedAudioId };
++  const cue =
++    audioTarget === null
++      ? undefined
++      : doc.scenes.find((item) => item.id === audioTarget.sceneId)?.audio.find(
++          (item) => item.id === audioTarget.audioId,
++        );
++
++  const patchCue = (path: string, value: unknown): void => {
++    if (audioTarget === null) return;
++    const mapped = audioPatchCommand(doc, audioTarget, path, value);
++    if (!mapped.ok) {
++      reportCommandError("改音频属性", mapped.reason);
++      return;
++    }
++    if (mapped.commands.length === 0) return;
++    applyDocCommands(mapped.commands, "改音频属性");
++  };
++
++  const audioEditor =
++    audioTarget === null || cue === undefined ? null : (
++      <section data-role="audio-editor" style={SECTION_STYLE}>
++        <h3 style={TITLE_STYLE}>
++          音频 · {cue.id} · {String(cue.start)}–{String(cue.start + cue.duration)}ms
++        </h3>
++        <div style={FIELD_STYLE}>
++          <label htmlFor="audio-volume">音量</label>
++          <input
++            id="audio-volume"
++            data-role="audio-volume"
++            key={`vol:${cue.id}:${String(cue.volume)}`}
++            type="number"
++            min="0"
++            max="1"
++            step="0.05"
++            defaultValue={String(cue.volume)}
++            style={INPUT_STYLE}
++            onBlur={(event) => {
++              patchCue("volume", Number(event.target.value));
++            }}
++            onKeyDown={(event) => {
++              if (event.key === "Enter") event.currentTarget.blur();
++            }}
++          />
++        </div>
++        <div style={FIELD_STYLE}>
++          <label htmlFor="audio-loop">循环</label>
++          <input
++            id="audio-loop"
++            data-role="audio-loop"
++            type="checkbox"
++            checked={cue.loop}
++            onChange={(event) => {
++              patchCue("loop", event.target.checked);
++            }}
++          />
++        </div>
++        <div style={FIELD_STYLE}>
++          <label htmlFor="audio-fade-in">淡入 ms</label>
++          <input
++            id="audio-fade-in"
++            data-role="audio-fade-in"
++            key={`fi:${cue.id}:${String(cue.fadeIn)}`}
++            type="number"
++            min="0"
++            step="10"
++            defaultValue={String(cue.fadeIn)}
++            style={INPUT_STYLE}
++            onBlur={(event) => {
++              patchCue("fadeIn", Number(event.target.value));
++            }}
++            onKeyDown={(event) => {
++              if (event.key === "Enter") event.currentTarget.blur();
++            }}
++          />
++        </div>
++        <div style={FIELD_STYLE}>
++          <label htmlFor="audio-fade-out">淡出 ms</label>
++          <input
++            id="audio-fade-out"
++            data-role="audio-fade-out"
++            key={`fo:${cue.id}:${String(cue.fadeOut)}`}
++            type="number"
++            min="0"
++            step="10"
++            defaultValue={String(cue.fadeOut)}
++            style={INPUT_STYLE}
++            onBlur={(event) => {
++              patchCue("fadeOut", Number(event.target.value));
++            }}
++            onKeyDown={(event) => {
++              if (event.key === "Enter") event.currentTarget.blur();
++            }}
++          />
++        </div>
++        <button
++          type="button"
++          data-role="audio-deselect"
++          style={INPUT_STYLE}
++          onClick={() => {
++            selectAudio(null);
++          }}
++        >
++          取消选中音频
++        </button>
++      </section>
++    );
++
+   const keyframeEditor =
+     keyframe === null || keyframeValue === null ? null : (
+       <section data-role="keyframe-editor" style={SECTION_STYLE}>
+@@ -166,7 +282,8 @@ export function InspectorPanel(): ReactNode {
+     return (
+       <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
+         {keyframeEditor}
+-        {keyframeEditor === null ? (
++        {audioEditor}
++        {keyframeEditor === null && audioEditor === null ? (
+           <div data-role="editor-inspector-empty" style={EMPTY_STYLE}>
+             未选中元素
+           </div>
+@@ -179,6 +296,7 @@ export function InspectorPanel(): ReactNode {
+   return (
+     <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
+       {keyframeEditor}
++      {audioEditor}
+       <Inspector
+         element={selectedElement}
+         type={selectedElement.type}
+diff --git a/apps/editor/src/TimelineBar.tsx b/apps/editor/src/TimelineBar.tsx
+index 40a50bd..8bf6d88 100644
+--- a/apps/editor/src/TimelineBar.tsx
++++ b/apps/editor/src/TimelineBar.tsx
+@@ -37,8 +37,16 @@ import { useEditor } from "./app-provider.tsx";
+ const WRAP_STYLE: CSSProperties = { width: "100%", height: "100%", minWidth: 0 };
+ 
+ export function TimelineBar(): ReactNode {
+-  const { doc, selectedSceneId, playheadMs, seekTo, applyDocCommands, reportCommandError, selectKeyframe } =
+-    useEditor();
++  const {
++    doc,
++    selectedSceneId,
++    playheadMs,
++    seekTo,
++    applyDocCommands,
++    reportCommandError,
++    selectKeyframe,
++    selectAudio,
++  } = useEditor();
+   const sceneId = selectedSceneId;
+ 
+   const onBlockMove = useCallback(
+@@ -99,6 +107,7 @@ export function TimelineBar(): ReactNode {
+         onKeyframeRemove={onKeyframeRemove}
+         onKeyframeSelect={selectKeyframe}
+         onAudioRemove={onAudioRemove}
++        onAudioSelect={selectAudio}
+       />
+     </div>
+   );
+diff --git a/apps/editor/src/app-provider.tsx b/apps/editor/src/app-provider.tsx
+index b3fc25f..8313e35 100644
+--- a/apps/editor/src/app-provider.tsx
++++ b/apps/editor/src/app-provider.tsx
+@@ -81,6 +81,10 @@ export interface EditorContextValue {
+   selectedKeyframe: KeyframeSelection | null;
+   /** 选中 / 取消选中一条关键帧（单击时间轴圆点触发） */
+   selectKeyframe: (target: KeyframeSelection | null) => void;
++  /** TML-10b2 选中的音频条 id；null 表示未选（右栏不显示音频区） */
++  selectedAudioId: string | null;
++  /** 选中 / 取消选中一条音频条（单击时间轴音频块触发） */
++  selectAudio: (target: { readonly sceneId: string; readonly audioId: string } | null) => void;
+   /** T33-c 2a 保存状态；未注入 saveTarget 时为 null（界面不展示保存徽标） */
+   saveStatus: AutosaveStatus | null;
+   /** T33-c 2b 冲突时服务器版本号；无冲突为 null */
+@@ -190,6 +194,11 @@ export function EditorProvider({
+     initialSelectedId === null ? [] : [initialSelectedId],
+   );
+   const [selectedKeyframe, setSelectedKeyframe] = useState<KeyframeSelection | null>(null);
++  /** TML-10b2：选中的音频条（只存 id，本体每次从 doc 查，避免持有副本） */
++  const [selectedAudio, setSelectedAudio] = useState<{
++    readonly sceneId: string;
++    readonly audioId: string;
++  } | null>(null);
+   const [selectedSceneId, setSelectedSceneId] = useState<string>(() =>
+     firstSceneIdOf(store.getDoc()),
+   );
+@@ -226,6 +235,14 @@ export function EditorProvider({
+     setSelectedElementIds(alive);
+   }, [scene, selectedElementIds]);
+ 
++  // TML-10b2：选中的音频条被删（或换场景 / 换文档）时清掉，否则右栏会改一条不存在的 cue
++  useEffect(() => {
++    if (selectedAudio === null) return;
++    const owner = doc.scenes.find((item) => item.id === selectedAudio.sceneId);
++    if (owner !== undefined && owner.audio.some((cue) => cue.id === selectedAudio.audioId)) return;
++    setSelectedAudio(null);
++  }, [doc, selectedAudio]);
++
+   // store 是文档与历史深度的唯一通知源；卸载时退订
+   useEffect(
+     () =>
+@@ -574,6 +591,13 @@ export function EditorProvider({
+     setSelectedKeyframe(target);
+   }, []);
+ 
++  const selectAudio = useCallback(
++    (target: { readonly sceneId: string; readonly audioId: string } | null): void => {
++      setSelectedAudio(target);
++    },
++    [],
++  );
++
+   const value = useMemo<EditorContextValue>(
+     () => ({
+       doc,
+@@ -592,6 +616,8 @@ export function EditorProvider({
+       selectMany,
+       selectedKeyframe,
+       selectKeyframe,
++      selectedAudioId: selectedAudio === null ? null : selectedAudio.audioId,
++      selectAudio,
+       saveStatus,
+       saveConflict,
+       saveDraftOffer,
+@@ -626,6 +652,8 @@ export function EditorProvider({
+       selectMany,
+       selectedKeyframe,
+       selectKeyframe,
++      selectedAudio,
++      selectAudio,
+       saveStatus,
+       saveConflict,
+       saveDraftOffer,
+diff --git a/packages/editor-ui/src/index.ts b/packages/editor-ui/src/index.ts
+index 1c68815..d4ff708 100644
+--- a/packages/editor-ui/src/index.ts
++++ b/packages/editor-ui/src/index.ts
+@@ -80,13 +80,14 @@ export {
+ } from "./timeline/tracks";
+ export { Timeline, type TimelineProps } from "./timeline/Timeline";
+ export {
++  audioPatchCommand,
+   audioRemoveCommand,
+   audioTrimStartCommands,
+   moveIntentToCommands,
+   sceneStartOf,
+   type IntentCommandResult,
+ } from "./timeline/intent-commands";
+-export type { AudioRemoveTarget } from "./timeline/intent-commands";
++export type { AudioPatchTarget, AudioRemoveTarget } from "./timeline/intent-commands";
+ export {
+   MIN_BLOCK_MS,
+   SNAP_THRESHOLD_PX,
+diff --git a/packages/editor-ui/src/timeline/Timeline.tsx b/packages/editor-ui/src/timeline/Timeline.tsx
+index 600f9fb..96d5310 100644
+--- a/packages/editor-ui/src/timeline/Timeline.tsx
++++ b/packages/editor-ui/src/timeline/Timeline.tsx
+@@ -70,6 +70,8 @@ export interface TimelineProps {
+   readonly onKeyframeSelect?: ((target: KeyframeRemoveTarget) => void) | undefined;
+   /** 右键音频条删除（TML-10b）；不给回调则右键为浏览器默认行为 */
+   readonly onAudioRemove?: ((target: AudioRemoveTarget) => void) | undefined;
++  /** 单击音频条选中它（TML-10b2 右栏改属性）；不给回调则单击仍是空操作 */
++  readonly onAudioSelect?: ((target: AudioRemoveTarget) => void) | undefined;
+ }
+ 
+ const LANE_COLUMN_PX = 120;
+@@ -303,6 +305,7 @@ export function Timeline(props: TimelineProps): ReactNode {
+     onKeyframeAdd,
+     onKeyframeRemove,
+     onAudioRemove,
++    onAudioSelect,
+   } = props;
+   const pxPerMs = clampPxPerMs(props.pxPerMs ?? DEFAULT_PX_PER_MS);
+ 
+@@ -716,6 +719,16 @@ export function Timeline(props: TimelineProps): ReactNode {
+                 data-audio-id={entry.block.audioId}
+                 title={entry.block.label}
+                 onClick={() => {
++                  // TML-10b2：音频块单击 → 右栏属性（先于场景选中，音频不属于任何元素）
++                  if (
++                    entry.block.kind === "audio" &&
++                    entry.block.audioId !== undefined &&
++                    entry.block.sceneId !== undefined &&
++                    onAudioSelect !== undefined
++                  ) {
++                    onAudioSelect({ sceneId: entry.block.sceneId, audioId: entry.block.audioId });
++                    return;
++                  }
+                   const picked = keyframeRemoveTargetOf(entry.block);
+                   if (picked !== null && props.onKeyframeSelect !== undefined) {
+                     props.onKeyframeSelect(picked);
+diff --git a/packages/editor-ui/src/timeline/intent-commands.test.ts b/packages/editor-ui/src/timeline/intent-commands.test.ts
+index 65a215f..8a8028a 100644
+--- a/packages/editor-ui/src/timeline/intent-commands.test.ts
++++ b/packages/editor-ui/src/timeline/intent-commands.test.ts
+@@ -1,7 +1,7 @@
+ import { describe, expect, it } from "vitest";
+ import { safeParseDoc } from "@repo/schema";
+ import type { Doc } from "@repo/schema";
+-import { audioRemoveCommand, audioTrimStartCommands, moveIntentToCommands } from "./intent-commands";
++import { audioPatchCommand, audioRemoveCommand, audioTrimStartCommands, moveIntentToCommands } from "./intent-commands";
+ import type { BlockMoveIntent } from "./interaction";
+ 
+ /** 两个场景：s1 占 0–5000，s2 从 5000 起；s2 里有一个元素、一条音频、一条关键帧轨 */
+@@ -434,3 +434,64 @@ describe("音频条可写回（TML-10b）", () => {
+     expect(audioRemoveCommand({ sceneId: "s2", audioId: "" }).ok).toBe(false);
+   });
+ });
++
++describe("audioPatchCommand（TML-10b2 右栏）", () => {
++  const target = { sceneId: "s2", audioId: "cue" };
++
++  it("四个字段各出一条 audio.patch", () => {
++    const doc = makeDoc();
++    for (const [path, value] of [["volume", 0.35], ["loop", true], ["fadeIn", 120], ["fadeOut", 400]] as const) {
++      const mapped = audioPatchCommand(doc, target, path, value);
++      expect(mapped.ok).toBe(true);
++      if (!mapped.ok) return;
++      expect(mapped.commands).toEqual([{ kind: "audio.patch", sceneId: "s2", cueId: "cue", path, value }]);
++    }
++  });
++
++  it("与原值相同 → 空命令（不产生空历史）", () => {
++    const doc = makeDoc();
++    const mapped = audioPatchCommand(doc, target, "volume", 1);
++    expect(mapped.ok).toBe(true);
++    if (!mapped.ok) return;
++    expect(mapped.commands).toHaveLength(0);
++  });
++
++  it("右栏不开放 src / start / duration / id", () => {
++    const doc = makeDoc();
++    for (const path of ["src", "start", "duration", "id"]) {
++      const mapped = audioPatchCommand(doc, target, path, 1);
++      expect(mapped.ok).toBe(false);
++      if (mapped.ok) return;
++      expect(mapped.reason).toContain("右栏不开放该字段");
++    }
++  });
++
++  it("音量越界、淡入超场景时长、类型不对都给中文原因", () => {
++    const doc = makeDoc();
++    const cases: Array<[string, unknown, string]> = [
++      ["volume", 1.5, "音量须在 0–1"],
++      ["volume", -0.1, "音量须在 0–1"],
++      ["loop", "yes", "循环只能是开 / 关"],
++      ["fadeIn", 10.5, "非负整数毫秒"],
++      ["fadeOut", 5000, "不能超过场景时长"],
++    ];
++    for (const [path, value, expected] of cases) {
++      const mapped = audioPatchCommand(doc, target, path, value);
++      expect(mapped.ok).toBe(false);
++      if (mapped.ok) return;
++      expect(mapped.reason).toContain(expected);
++    }
++  });
++
++  it("场景或 cue 不存在 → 中文 NOT_FOUND 口径", () => {
++    const doc = makeDoc();
++    const noScene = audioPatchCommand(doc, { sceneId: "s9", audioId: "cue" }, "volume", 0.5);
++    expect(noScene.ok).toBe(false);
++    if (noScene.ok) return;
++    expect(noScene.reason).toContain("场景不存在");
++    const noCue = audioPatchCommand(doc, { sceneId: "s2", audioId: "ghost" }, "volume", 0.5);
++    expect(noCue.ok).toBe(false);
++    if (noCue.ok) return;
++    expect(noCue.reason).toContain("音频条不存在");
++  });
++});
+diff --git a/packages/editor-ui/src/timeline/intent-commands.ts b/packages/editor-ui/src/timeline/intent-commands.ts
+index f0b599c..fda07bb 100644
+--- a/packages/editor-ui/src/timeline/intent-commands.ts
++++ b/packages/editor-ui/src/timeline/intent-commands.ts
+@@ -43,6 +43,60 @@ export function sceneStartOf(doc: Doc, sceneId: string): number | null {
+   return sceneStarts(doc.scenes)[index] ?? null;
+ }
+ 
++/** 音频属性补丁：右栏 Inspector 用，只开放 4 个可视化字段（`src` 归素材库） */
++export interface AudioPatchTarget {
++  readonly sceneId: string;
++  readonly audioId: string;
++}
++
++const AUDIO_PANEL_PATHS = new Set(["volume", "loop", "fadeIn", "fadeOut"]);
++
++/**
++ * 右栏改音频属性 → `audio.patch`。
++ *
++ * 值域在这里先拦一次（音量 0–1、淡入淡出非负整数且不超场景时长），
++ * 因为 `audio.patch` 的失败只会说"场景校验失败"，界面上看不出该改哪一项。
++ * 与当前值相同返回空命令（不 produce 空历史）。
++ */
++export function audioPatchCommand(
++  doc: Doc,
++  target: AudioPatchTarget,
++  path: string,
++  value: unknown,
++): IntentCommandResult {
++  if (!AUDIO_PANEL_PATHS.has(path)) {
++    return { ok: false, reason: `右栏不开放该字段：${path}` };
++  }
++  const scene = doc.scenes.find((item) => item.id === target.sceneId);
++  if (scene === undefined) return { ok: false, reason: `场景不存在：${target.sceneId}` };
++  const cue = scene.audio.find((item) => item.id === target.audioId);
++  if (cue === undefined) return { ok: false, reason: `音频条不存在：${target.audioId}` };
++
++  if (path === "volume") {
++    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
++      return { ok: false, reason: `音量须在 0–1 之间：${String(value)}` };
++    }
++  }
++  if (path === "loop") {
++    if (typeof value !== "boolean") return { ok: false, reason: "循环只能是开 / 关" };
++  }
++  if (path === "fadeIn" || path === "fadeOut") {
++    if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
++      return { ok: false, reason: `淡入淡出须是非负整数毫秒：${String(value)}` };
++    }
++    if (value > scene.duration) {
++      return { ok: false, reason: `淡入淡出不能超过场景时长 ${scene.duration}ms：${String(value)}ms` };
++    }
++  }
++
++  const current = (cue as unknown as Record<string, unknown>)[path];
++  if (current === value) return { ok: true, commands: [] };
++  return {
++    ok: true,
++    commands: [{ kind: "audio.patch", sceneId: target.sceneId, cueId: target.audioId, path, value }],
++  };
++}
++
+ /** 音频条删除目标：只认 (场景, cue id)，不认下标——下标会随删除漂移 */
+ export interface AudioRemoveTarget {
+   readonly sceneId: string;
