@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { LIMITS } from "@repo/schema";
-import { NEW_TEXT_TEXT, planElementRemove, planTextElementAdd } from "./element-manage.ts";
+import { NEW_TEXT_TEXT, planElementLock, planElementRemove, planTextElementAdd } from "./element-manage.ts";
 
 describe("删除", () => {
   it("普通元素可删", () => {
@@ -66,5 +66,34 @@ describe("新建文本", () => {
     const plan = planTextElementAdd({ ...base, sceneDurationMs: 0 });
     if (!plan.ok) return;
     expect(plan.element.timing.duration).toBe(1);
+  });
+});
+
+describe("锁定 / 解锁（ELM-02）", () => {
+  const s1 = "s1";
+
+  it("普通元素可以锁：产一条 element.flags", () => {
+    const plan = planElementLock({ elements: [{ id: "t1", locked: false }], sceneId: s1, elementId: "t1", locked: true });
+    expect(plan).toEqual({
+      ok: true,
+      command: { kind: "element.flags", sceneId: s1, elementId: "t1", locked: true },
+    });
+  });
+
+  it("锁定的元素可以解——这是它唯一能出来的路", () => {
+    const plan = planElementLock({ elements: [{ id: "t1", locked: true }], sceneId: s1, elementId: "t1", locked: false });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.command.locked).toBe(false);
+  });
+
+  it("同值拒绝：不产命令，撤销栈里不留空步", () => {
+    const plan = planElementLock({ elements: [{ id: "t1", locked: true }], sceneId: s1, elementId: "t1", locked: true });
+    expect(plan.ok).toBe(false);
+    if (!plan.ok) expect(plan.reason).toContain("已锁定");
+  });
+
+  it("找不到元素拒绝", () => {
+    expect(planElementLock({ elements: [], sceneId: s1, elementId: "zz", locked: true }).ok).toBe(false);
   });
 });
