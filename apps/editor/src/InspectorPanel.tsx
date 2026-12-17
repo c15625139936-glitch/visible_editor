@@ -33,6 +33,7 @@ const PANEL_STYLE: CSSProperties = {
 };
 
 import { planElementRemove, planTextElementAdd } from "./element-manage.ts";
+import { ArrangeBar } from "./ArrangeBar.tsx";
 
 const EMPTY_STYLE: CSSProperties = {
   color: "var(--color-text-muted)",
@@ -289,6 +290,9 @@ export function InspectorPanel(): ReactNode {
       <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
         {keyframeEditor}
         {audioEditor}
+        <section style={SECTION_STYLE}>
+          <ArrangeBar />
+        </section>
         {keyframeEditor === null && audioEditor === null ? (
           <div data-role="editor-inspector-empty" style={EMPTY_STYLE}>
             <p style={{ margin: 0 }}>未选中元素</p>
@@ -326,6 +330,9 @@ export function InspectorPanel(): ReactNode {
     <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
       {keyframeEditor}
       {audioEditor}
+      <section style={{ ...SECTION_STYLE, borderBottom: "var(--border-width) solid var(--color-border)" }}>
+        <ArrangeBar />
+      </section>
       <section data-role="element-actions" style={{ display: "flex", gap: "var(--space-2)", paddingBottom: "var(--space-2)" }}>
         <button
           type="button"
