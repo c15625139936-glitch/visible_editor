@@ -32,9 +32,30 @@ import type {
   KeyframeAddTarget,
   KeyframeRemoveTarget,
 } from "@repo/editor-ui";
+import { uniqueSceneId } from "@repo/editor-core";
 import { useEditor } from "./app-provider.tsx";
+import { planSceneSplit } from "./scene-split.ts";
 
 const WRAP_STYLE: CSSProperties = { width: "100%", height: "100%", minWidth: 0 };
+
+/** 底栏顶部那一行小工具条：目前只有「切割」，为此单独开区而不塞进顶栏（顶栏是全局排） */
+const TOOLBAR_STYLE: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: "var(--space-2)",
+  padding: "2px var(--space-2)",
+};
+
+const TOOL_BUTTON_STYLE: CSSProperties = {
+  border: "var(--border-width) solid var(--color-border)",
+  borderRadius: "4px",
+  padding: "1px 8px",
+  background: "transparent",
+  color: "inherit",
+  font: "inherit",
+  fontSize: "var(--font-size-xs, 11px)",
+  cursor: "pointer",
+};
 
 export function TimelineBar(): ReactNode {
   const {
@@ -97,8 +118,43 @@ export function TimelineBar(): ReactNode {
     [applyDocCommands, reportCommandError],
   );
 
+  /**
+   * 按播放头切当前场景（`SCN-03`）。切点换算、边界拒绝都在 `planSceneSplit`；
+   * 跨切点的元素/音频由 `scene.split` 命令自己 点名报出来（它点名更细）。
+   *
+   * 切完**不改选中**：左段还是原来那条场景、id 不变，用户接着在左段上干活即可；
+   * 跳到右段反而是"切完发现画布跳走了"的困惑。
+   */
+  const onSceneSplit = useCallback((): void => {
+    if (sceneId === null) {
+      reportCommandError("切割场景", "先选一条场景再切割");
+      return;
+    }
+    const plan = planSceneSplit({ doc, sceneId, newSceneId: uniqueSceneId(doc, "scene"), playheadMs });
+    if (!plan.ok) {
+      reportCommandError("切割场景", plan.reason);
+      return;
+    }
+    applyDocCommands([plan.command], "scene.split");
+  }, [doc, sceneId, playheadMs, applyDocCommands, reportCommandError]);
+
   return (
-    <div data-role="editor-timelinebar" style={WRAP_STYLE}>
+    <div data-role="editor-timelinebar" style={{ ...WRAP_STYLE, display: "flex", flexDirection: "column" }}>
+      <div data-role="timeline-toolbar" style={TOOLBAR_STYLE}>
+        <button
+          type="button"
+          data-role="scene-split"
+          title="把当前场景从播放头处切成两段；跨切点的元素与音频会拦下并点名"
+          style={TOOL_BUTTON_STYLE}
+          onClick={onSceneSplit}
+        >
+          切割
+        </button>
+        <span style={{ fontSize: "var(--font-size-xs, 11px)", opacity: 0.6 }}>
+          播放头 {String(playheadMs)}ms
+        </span>
+      </div>
+      <div style={{ flex: 1, minHeight: 0 }}>
       <Timeline playheadMs={playheadMs} onSeekMs={seekTo}
         doc={doc}
         selectedSceneId={sceneId}
@@ -109,6 +165,7 @@ export function TimelineBar(): ReactNode {
         onAudioRemove={onAudioRemove}
         onAudioSelect={selectAudio}
       />
+      </div>
     </div>
   );
 }
