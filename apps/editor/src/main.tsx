@@ -63,6 +63,12 @@ void loadEditorDoc({
         remove: (pid) => api.deleteProject(pid),
       },
       // T36-c：分享令牌。docVersion 由 provider 从会话基线填，main 只做方法名映射。
+      // CAN-01b：素材库。publicUrl 给的是长期地址（迁移 0008 把 assets 桶转 public 之后才有意义）；
+      // 这里不提供签名 URL 的原因是它五分钟过期，写进 doc 的作品之后会静默。
+      assets: {
+        list: (pid) => api.listAssets(pid),
+        publicUrl: (assetId) => api.getPublicAssetUrl(assetId),
+      },
       share: {
         create: (pid, docVersion) => api.createShareToken({ projectId: pid, docVersion }),
         list: (pid, limit) => api.listShareTokens(pid, limit),

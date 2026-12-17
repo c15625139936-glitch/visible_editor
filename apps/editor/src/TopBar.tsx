@@ -83,6 +83,8 @@ export interface TopBarProps {
   readonly onNew?: (() => void) | undefined;
   /** 顶栏「历史」：打开版本历史面板；是否显示按钮由 context 的 versionHistory 决定（T41-b） */
   readonly onHistory?: (() => void) | undefined;
+  /** 顶栏「素材库」：打开素材库抽屉；是否显示由 context 的 assets 决定（CAN-01b） */
+  readonly onAssets?: (() => void) | undefined;
   /** 顶栏「回收站」：打开回收站面板；是否显示由 context 的 trash 决定（T42-b） */
   readonly onTrash?: (() => void) | undefined;
   /** 顶栏「移到回收站」：把**当前项目**软删。二次确认的文案由宿主给（t42b） */
@@ -101,6 +103,7 @@ export function TopBar(props: TopBarProps): ReactNode {
     versionHistory,
     trash,
     share,
+    assets,
     saveStatus,
   } = useEditor();
   const [copied, setCopied] = useState(false);
@@ -292,6 +295,16 @@ export function TopBar(props: TopBarProps): ReactNode {
           onClick={props.onHistory}
         >
           历史
+        </button>
+      )}
+      {props.onAssets === undefined || assets === null ? null : (
+        <button
+          type="button"
+          data-role="assets-open"
+          style={{ ...MUTED_STYLE, cursor: "pointer" }}
+          onClick={props.onAssets}
+        >
+          素材库
         </button>
       )}
       {props.onTrash === undefined || trash === null ? null : (

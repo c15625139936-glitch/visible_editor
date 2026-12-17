@@ -24,7 +24,15 @@ import { getFieldValue, setFieldValue } from "@repo/element-spec";
 import { applyCommand, createStore } from "@repo/editor-core";
 import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
 import { createAutosave, isShareTokenLive, readDraft } from "@repo/data";
-import type { Autosave, AutosaveStatus, DataResult, DocVersionSummary, StorageLike } from "@repo/data";
+import type {
+  AssetPublicUrl,
+  AssetSummary,
+  Autosave,
+  AutosaveStatus,
+  DataResult,
+  DocVersionSummary,
+  StorageLike,
+} from "@repo/data";
 import { defaultStorage } from "./save-session.ts";
 import { sameValue } from "./value-guards.ts";
 import type { SaveTarget } from "./save-session.ts";
@@ -47,6 +55,12 @@ export interface TrashSource {
   readonly list: () => Promise<DataResult<TrashListingItem[]>>;
   readonly restore: (projectId: string) => Promise<DataResult<{ readonly restored: true }>>;
   readonly removeCurrent: () => Promise<DataResult<{ readonly deletedAtMs: number }>>;
+}
+
+export interface AssetsSource {
+  readonly list: () => Promise<DataResult<AssetSummary[]>>;
+  /** 长期地址（`/object/public/…`）；签名 URL 不能进文档，见 docs 122 */
+  readonly url: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
 }
 
 export interface EditorContextValue {
@@ -102,6 +116,8 @@ export interface EditorContextValue {
   trash: TrashSource | null;
   /** T36-c 分享入口；未注入 `saveTarget.share` 时为 null（顶栏只能复制本地预览链接） */
   share: ShareSource | null;
+  /** CAN-01b 素材库；未注入 `saveTarget.assets` 时为 null（顶栏不出现「素材库」按钮） */
+  assets: AssetsSource | null;
   /** 面板单字段写回（落元素本体） */
   patchField: (elementId: string, path: string, value: unknown) => void;
   /** 批量写回：同一元素的多条路径合并成一次 doc 变更（拖动落地用） */
@@ -358,6 +374,17 @@ export function EditorProvider({
       },
     };
   }, [saveTarget, store]);
+
+  /** CAN-01b：素材库两个动作，projectId 由宿主闭包固定，界面拿不到别的项目 */
+  const assets = useMemo<AssetsSource | null>(() => {
+    const target = saveTarget;
+    const ops = target?.assets;
+    if (target === undefined || ops === undefined) return null;
+    return {
+      list: () => ops.list(target.projectId),
+      url: (assetId: string) => ops.publicUrl(assetId),
+    };
+  }, [saveTarget]);
 
   /** T36-c：分享令牌。版本号在**调用那一刻**从会话基线取，界面拿不到可缓存的旧值。 */
   const share = useMemo<ShareSource | null>(() => {
@@ -637,6 +664,7 @@ export function EditorProvider({
       versionHistory,
       trash,
       share,
+      assets,
     }),
     [
       doc,
@@ -673,6 +701,7 @@ export function EditorProvider({
       versionHistory,
       trash,
       share,
+      assets,
     ],
   );
 

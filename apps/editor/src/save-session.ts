@@ -6,6 +6,8 @@
  * 这里不重复实现任何一条底线，否则两份口径必然漂移。
  */
 import type {
+  AssetPublicUrl,
+  AssetSummary,
   DataApi,
   DataResult,
   DocRecord,
@@ -52,6 +54,12 @@ export interface TrashOps {
   readonly remove: (projectId: string) => Promise<DataResult<TrashedProjectSummary>>;
 }
 
+/** CAN-01b：素材库两个动作。`publicUrl` 给的是**能进文档**的长期地址，不是签名 URL */
+export interface AssetOps {
+  readonly list: (projectId: string) => Promise<DataResult<AssetSummary[]>>;
+  readonly publicUrl: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
+}
+
 export interface SaveTarget {
   readonly api: Pick<DataApi, "getDoc" | "saveDoc">;
   readonly projectId: string;
@@ -62,6 +70,8 @@ export interface SaveTarget {
   readonly trash?: TrashOps | undefined;
   /** 缺省则顶栏只能复制本地预览链接（整份 doc 塞进 URL），按钮文案会明说「未分享」 */
   readonly share?: ShareOps | undefined;
+  /** 缺省则顶栏不出现「素材库」入口（fixture / 模板态没有云端项目，也就没有素材） */
+  readonly assets?: AssetOps | undefined;
 }
 
 function memoryStorage(): StorageLike {
