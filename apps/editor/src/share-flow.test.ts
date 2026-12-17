@@ -6,13 +6,17 @@ import { describe, expect, it } from "vitest";
 import type { AutosaveStatus } from "@repo/data";
 import {
   SHARE_LABEL,
+  SHARE_TOKEN_TTL_MS,
   SHARE_LOCAL_LABEL,
   SHARE_REVOKE_LABEL,
   SHARE_REVOKED_NOTE,
+  formatExpiresAt,
   liveTokenNote,
   localPreviewUrl,
   shareBlocker,
   shareButtonLabel,
+  shareCreatedNote,
+  shareExpiresAt,
   shareModeOf,
   shareUrl,
   shortToken,
@@ -89,8 +93,30 @@ describe("T36-e 分享按钮三态", () => {
   it("短号只留头尾，且说明里带钉住的版本", () => {
     const token = "a".repeat(68) + "1234";
     expect(shortToken(token)).toBe("aaaa…1234");
-    expect(liveTokenNote(token, 7)).toContain("v7");
-    expect(liveTokenNote(token, 7)).not.toContain(token);
+    expect(liveTokenNote(token, 7, null)).toContain("v7");
+    expect(liveTokenNote(token, 7, null)).not.toContain(token);
+  });
+
+  it("限时链接说明里带到期时刻；旧链接（不限期）必须直说，不能伪装成 7 天", () => {
+    const token = "a".repeat(68) + "1234";
+    const expiring = liveTokenNote(token, 7, 1_700_000_000_000);
+    expect(expiring).toContain("有效期至");
+    expect(expiring).toContain(formatExpiresAt(1_700_000_000_000));
+    // 到期时刻的格式固定到分钟：yyyy-MM-dd HH:mm，本地时区
+    expect(formatExpiresAt(1_700_000_000_000)).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+
+    const legacy = liveTokenNote(token, 7, null);
+    expect(legacy).toContain("不限期");
+    expect(legacy).not.toContain("有效期至");
+  });
+
+  it("新链接默认 7 天：TTL 是 7×24h，且到期时刻 = 现在 + TTL", () => {
+    expect(SHARE_TOKEN_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
+    expect(shareExpiresAt(1_000)).toBe(1_000 + SHARE_TOKEN_TTL_MS);
+    const note = shareCreatedNote(3, 1_000 + SHARE_TOKEN_TTL_MS);
+    expect(note).toContain("v3");
+    expect(note).toContain("有效期至");
+    expect(note).toContain("撤回");
   });
 
   it("撤回之后的反馈必须说明旧链接会失效（内联告知它就是功能）", () => {

@@ -51,9 +51,54 @@ export function shortToken(token: string): string {
   return token.length <= 12 ? token : `${token.slice(0, 4)}…${token.slice(-4)}`;
 }
 
-/** 生效中的令牌说明：必须带上钉住的版本，否则用户无从判断分享的是哪一版 */
-export function liveTokenNote(token: string, docVersion: number): string {
-  return `当前在生效：${shortToken(token)}（钉在 v${String(docVersion)}）`;
+/**
+ * T36-g 分享令牌的默认有效期：**7 天**。
+ *
+ * 为什么不是"不限期"：令牌是**能打开作品的凭据**。永久链接一旦被转发出去就再也收不回——
+ * 撤回只在用户自己想起来时才发生。7 天覆盖"发出去、对方过几天再看"的真实场景，
+ * 又不至于让一条链接在半年后仍然能打开用户的作品。
+ *
+ * 为什么放在界面层而不是数据层：库里现存令牌（含本项目所有历史行）都是
+ * `expiresAtMs: null`（不限期），数据层的**默认必须保持 null**，否则会静默改写历史语义；
+ * "新生成的默认 7 天"是产品决定，由调用方显式传 `expiresAtMs`。
+ * 于是两类链接在界面上必须分开说：新链接「有效期至 X」，旧链接「不限期」。
+ * 写死"7 天内有效"会撒谎——那对老链接不成立。
+ */
+export const SHARE_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** 新建令牌的到期时刻（毫秒）。纯加法，便于单测把"7 天"这个数钉死 */
+export function shareExpiresAt(nowMs: number): number {
+  return nowMs + SHARE_TOKEN_TTL_MS;
+}
+
+function pad2(n: number): string {
+  return n < 10 ? `0${String(n)}` : String(n);
+}
+
+/**
+ * 到期时刻的可读形式 `YYYY-MM-DD HH:mm`，**取本地时区**：
+ * "什么时候失效"是给人看的，用户换算 UTC 只会更难判断。
+ * 只到分钟——秒位对"还能用多久"没有意义，却会让文案多出 5 个字符。
+ */
+export function formatExpiresAt(expiresAtMs: number): string {
+  const d = new Date(expiresAtMs);
+  return `${String(d.getFullYear())}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/**
+ * 生效中的令牌说明：必须带上钉住的版本**和还能用多久**。
+ * 少了版本，用户不知道分享的是哪一版；少了到期，不知道这条链接什么时候会自己失效。
+ * `expiresAtMs === null` 是历史行（不限期），必须直说"旧链接"，不能伪装成 7 天。
+ */
+export function liveTokenNote(token: string, docVersion: number, expiresAtMs: number | null): string {
+  const pinned = `当前在生效：${shortToken(token)}（钉在 v${String(docVersion)}）`;
+  if (expiresAtMs === null) return `${pinned}　旧链接：不限期`;
+  return `${pinned}　有效期至 ${formatExpiresAt(expiresAtMs)}`;
+}
+
+/** 刚生成完的那句：同样要说清"钉在哪一版、哪天失效"，否则用户只有"生成成功"没有"生成到什么时候" */
+export function shareCreatedNote(docVersion: number, expiresAtMs: number): string {
+  return `已生成分享链接（钉在 v${String(docVersion)}，有效期至 ${formatExpiresAt(expiresAtMs)}）；按钮会变成「撤回分享链接」，点它旧链接立即失效`;
 }
 
 export const SHARE_REVOKED_NOTE = "已撤回：旧链接现在打开会显示「已失效或已被撤回」";

@@ -42,7 +42,15 @@ export interface VersionHistoryOps {
  * 按 `isShareTokenLive` 挑出唯一的那条，`revoke` 拿到的就是这条的 token。
  */
 export interface ShareOps {
-  readonly create: (projectId: string, docVersion: number) => Promise<DataResult<ShareTokenRecord>>;
+  /**
+   * T36-g：`expiresAtMs` 由调用方给（新链接 = 现在 + 7 天）。
+   * 数据层的默认仍然是 null，界面对老链接照样显示「不限期」。
+   */
+  readonly create: (
+    projectId: string,
+    docVersion: number,
+    expiresAtMs: number | null,
+  ) => Promise<DataResult<ShareTokenRecord>>;
   readonly list: (projectId: string, limit?: number) => Promise<DataResult<ShareTokenRecord[]>>;
   readonly revoke: (token: string) => Promise<DataResult<ShareTokenRecord>>;
 }

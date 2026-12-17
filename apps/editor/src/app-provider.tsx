@@ -24,6 +24,7 @@ import { getFieldValue, setFieldValue } from "@repo/element-spec";
 import { applyCommand, createStore } from "@repo/editor-core";
 import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
 import { createAutosave, isShareTokenLive, readDraft } from "@repo/data";
+import { shareExpiresAt } from "./share-flow.ts";
 import type {
   AssetPublicUrl,
   AssetSummary,
@@ -178,9 +179,17 @@ export type VersionHistorySource = {
 export type ShareSource = {
   /** 当前会话基线版本（0 = 云端尚未建行） */
   readonly currentVersion: () => number;
-  readonly create: () => Promise<DataResult<{ readonly token: string; readonly version: number }>>;
+  readonly create: () => Promise<
+    DataResult<{ readonly token: string; readonly version: number; readonly expiresAtMs: number }>
+  >;
   /** 当前生效的那一条令牌（没有则 null）。一项目一活令牌，所以这是全量而不是"第一页" */
-  readonly live: () => Promise<DataResult<{ readonly token: string; readonly docVersion: number } | null>>;
+  /**
+   * `expiresAtMs` 原样回传（T36-g）：null = 历史链接（不限期），数字 = 到期时刻。
+   * 界面据此分开说两种话——把老链接也说成"7 天内有效"是撒谎。
+   */
+  readonly live: () => Promise<
+    DataResult<{ readonly token: string; readonly docVersion: number; readonly expiresAtMs: number | null } | null>
+  >;
   /** 撤回指定令牌；已撤回过的令牌再撤会得到 NOT_FOUND，界面据此换文案而不是报错重试 */
   readonly revoke: (token: string) => Promise<DataResult<void>>;
 };
@@ -411,9 +420,15 @@ export function EditorProvider({
             error: { code: "VALIDATION" as const, message: "作品尚未保存到云端，无法生成分享链接" },
           };
         }
-        const res = await ops.create(target.projectId, docVersion);
+        // T36-g：新链接默认 7 天。到期时刻取**调用这一刻**，与 docVersion 同一个时点；
+        // 不能提前算好缓存，否则"有效期"会从某个更早的时刻开始数。
+        const expiresAtMs = shareExpiresAt(Date.now());
+        const res = await ops.create(target.projectId, docVersion, expiresAtMs);
         if (!res.ok) return res;
-        return { ok: true as const, data: { token: res.data.token, version: res.data.docVersion } };
+        return {
+          ok: true as const,
+          data: { token: res.data.token, version: res.data.docVersion, expiresAtMs },
+        };
       },
       // 一项目一活令牌（部分唯一索引），所以这里不翻页：取最近几条，按 isShareTokenLive 挑。
       // 时钟由调用方给（Date.now()），不读库里的"当前时间"——本地栈的时区/时钟不该影响判定。
@@ -423,7 +438,10 @@ export function EditorProvider({
         const row = res.data.find((record) => isShareTokenLive(record, Date.now()));
         return {
           ok: true as const,
-          data: row === undefined ? null : { token: row.token, docVersion: row.docVersion },
+          data:
+            row === undefined
+              ? null
+              : { token: row.token, docVersion: row.docVersion, expiresAtMs: row.expiresAtMs },
         };
       },
       revoke: async (token) => {
