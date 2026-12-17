@@ -103,3 +103,27 @@ export function assetSizeLabel(byteSize: number): string {
   if (byteSize >= 1024 * 1024) return `${(byteSize / (1024 * 1024)).toFixed(1)}MB`;
   return `${Math.max(1, Math.round(byteSize / 1024))}KB`;
 }
+
+/**
+ * 这条素材被哪些音频条引用（`CAN-01c`）。
+ *
+ * 为什么必须在 UI 层拦：`deleteAsset` 会把**库行与 Storage 对象一起删**，而 doc 里的 `src`
+ * 是公开 URL。删掉之后作品照样能打开、时间轴上照样有那一块，只是播放时没有声音——
+ * 这种"静默损坏"比直接报错恶劣得多，所以删除前要先把引用找出来。
+ *
+ * 匹配方式：URL 里含 `/<assetId>/` 这一段（`…/object/public/assets/<projectId>/<assetId>/<fileName>`）。
+ * 不解析完整 URL，是因为 `src` 也可能被用户手填成任意地址——那种引用本来就不属于任何素材。
+ */
+export function assetReferences(
+  doc: { readonly scenes: readonly { readonly id: string; readonly audio: readonly { readonly id: string; readonly src: string }[] }[] },
+  assetId: string,
+): { readonly sceneId: string; readonly cueId: string }[] {
+  const needle = `/${assetId}/`;
+  const hits: { sceneId: string; cueId: string }[] = [];
+  for (const scene of doc.scenes) {
+    for (const cue of scene.audio) {
+      if (cue.src.includes(needle)) hits.push({ sceneId: scene.id, cueId: cue.id });
+    }
+  }
+  return hits;
+}

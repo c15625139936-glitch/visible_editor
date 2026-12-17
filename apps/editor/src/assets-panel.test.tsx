@@ -34,7 +34,7 @@ function mount(props: Parameters<typeof AssetsPanel>[0]): void {
   });
 }
 
-const base = { loading: false, error: null, busy: false, onClose: () => undefined };
+const base = { loading: false, error: null, busy: false, onRemove: () => undefined, onClose: () => undefined };
 
 beforeEach(() => {
   container = document.createElement("div");
@@ -86,5 +86,21 @@ describe("素材库抽屉", () => {
     });
     expect(document.querySelector<HTMLButtonElement>('[data-role="asset-insert"]')?.disabled).toBe(true);
     expect(document.querySelector('[data-role="assets-error"]')?.textContent).toContain("网络断了");
+  });
+
+  it("删素材要两次点击：第一次只换文案，第二次才真回传", () => {
+    const onRemove = vi.fn();
+    mount({ ...base, items: [asset("a1", "bgm.wav", 1000)], onInsert: () => undefined, onRemove });
+    const button = document.querySelector<HTMLButtonElement>('[data-role="asset-remove"]');
+    expect(button?.textContent).toBe("删");
+    act(() => {
+      button?.click();
+    });
+    expect(onRemove).not.toHaveBeenCalled();
+    expect(document.querySelector<HTMLButtonElement>('[data-role="asset-remove"]')?.textContent).toBe("确认删");
+    act(() => {
+      document.querySelector<HTMLButtonElement>('[data-role="asset-remove"]')?.click();
+    });
+    expect(onRemove).toHaveBeenCalledWith("a1");
   });
 });

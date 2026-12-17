@@ -61,6 +61,8 @@ export interface AssetsSource {
   readonly list: () => Promise<DataResult<AssetSummary[]>>;
   /** 长期地址（`/object/public/…`）；签名 URL 不能进文档，见 docs 122 */
   readonly url: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
+  /** 删素材。已经在 doc 里被引用的素材由调用方（面板）先拦，这一层不管引用 */
+  readonly remove: (assetId: string) => Promise<DataResult<void>>;
 }
 
 export interface EditorContextValue {
@@ -383,6 +385,7 @@ export function EditorProvider({
     return {
       list: () => ops.list(target.projectId),
       url: (assetId: string) => ops.publicUrl(assetId),
+      remove: (assetId: string) => ops.remove(assetId),
     };
   }, [saveTarget]);
 

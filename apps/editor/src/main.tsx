@@ -68,6 +68,7 @@ void loadEditorDoc({
       assets: {
         list: (pid) => api.listAssets(pid),
         publicUrl: (assetId) => api.getPublicAssetUrl(assetId),
+        remove: (assetId) => api.deleteAsset(assetId),
       },
       share: {
         create: (pid, docVersion) => api.createShareToken({ projectId: pid, docVersion }),
