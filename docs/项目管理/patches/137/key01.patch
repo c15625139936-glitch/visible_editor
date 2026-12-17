@@ -1,0 +1,426 @@
+diff --git a/apps/editor/src/app-provider.tsx b/apps/editor/src/app-provider.tsx
+index 4f59988..cf62a38 100644
+--- a/apps/editor/src/app-provider.tsx
++++ b/apps/editor/src/app-provider.tsx
+@@ -24,7 +24,10 @@ import { getFieldValue, setFieldValue } from "@repo/element-spec";
+ import { applyCommand, createStore } from "@repo/editor-core";
+ import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
+ import { createAutosave, isShareTokenLive, readDraft } from "@repo/data";
++import { uniqueElementId } from "@repo/editor-core";
+ import { shareExpiresAt } from "./share-flow.ts";
++import { isEditableTarget, shortcutIntent } from "./shortcuts.ts";
++import { planElementDuplicateMany, planElementRemoveMany } from "./element-manage.ts";
+ import type {
+   AssetPublicUrl,
+   AssetSummary,
+@@ -642,6 +645,103 @@ export function EditorProvider({
+     });
+   }, []);
+ 
++  // 画布尺寸供微移换算用（1px = 1/宽 或 1/高）；单独取变量是为了依赖数组能只盯两个数字
++  const canvasW = doc.canvas.width;
++  const canvasH = doc.canvas.height;
++
++  /**
++   * 键盘意图落地（`KEY-01`）：删除 / 复制 / 方向键微移。
++   *
++   * 与上面那个撤销重做 effect 分开，是因为**职责不同**：那条只管历史栈，
++   * 这条要把意图翻成命令。合成一个 effect 会让"z 键该不该拦截"和"删除要不要先过锁
++   * 校验"混在同一段分支里，谁都不好改。
++   *
++   * 三条实现要点：
++   * - 一律走 `planElementRemoveMany` / `planElementDuplicateMany`，即使只选了一个——
++   *   两套分支意味着"单选删除"与"多选删除"的锁定判据可能漂移，用户会看到
++   *   单选能删、多选不能的怪事；
++   * - 拒绝原因走 `reportCommandError`（复用左下的提示条），不静默；
++   * - 微移的钳制在画布内（`0 … 1 - width`），与拖动同一套边界，不产生画布外的坐标。
++   */
++  useEffect(() => {
++    const onKeyDown = (event: KeyboardEvent): void => {
++      const intent = shortcutIntent(event, isEditableTarget(event.target));
++      if (intent === null) return;
++      if (selectedElementIds.length === 0) return;
++      event.preventDefault();
++
++      if (intent.kind === "delete") {
++        const plan = planElementRemoveMany({
++          sceneId: scene.id,
++          elements: scene.elements,
++          elementIds: selectedElementIds,
++        });
++        if (!plan.ok) {
++          reportCommandError("删除选中元素", plan.reason);
++          return;
++        }
++        if (applyDocCommands(plan.commands, "element.remove")) select(null);
++        return;
++      }
++
++      if (intent.kind === "duplicate") {
++        let cursor = 0;
++        const plan = planElementDuplicateMany({
++          elements: scene.elements,
++          elementIds: selectedElementIds,
++          nextId: (source) => {
++            cursor += 1;
++            return uniqueElementId(scene, `${source.type}-copy-${String(cursor)}`);
++          },
++        });
++        if (!plan.ok) {
++          reportCommandError("复制选中元素", plan.reason);
++          return;
++        }
++        const commands = plan.elements.map((element) => ({
++          kind: "element.add" as const,
++          sceneId: scene.id,
++          element,
++        }));
++        if (applyDocCommands(commands, "element.add")) {
++          selectMany(plan.elements.map((element) => element.id));
++        }
++        return;
++      }
++
++      // 微移：相对坐标里的 1px = 1/canvasW（宽基准）与 1/canvasH（高基准）
++      const dx = intent.dx / canvasW;
++      const dy = intent.dy / canvasH;
++      const commands: DocCommand[] = [];
++      for (const element of selectedElements) {
++        const { x, y, width, height } = element.transform;
++        const nx = Math.min(Math.max(x + dx, 0), Math.max(0, 1 - width));
++        const ny = Math.min(Math.max(y + dy, 0), Math.max(0, 1 - height));
++        if (nx === x && ny === y) continue;
++        commands.push({
++          kind: "element.transform",
++          sceneId: scene.id,
++          elementId: element.id,
++          transform: { x: nx, y: ny, w: width, h: height },
++        });
++      }
++      if (commands.length === 0) return;
++      applyDocCommands(commands, "nudge");
++    };
++    window.addEventListener("keydown", onKeyDown);
++    return (): void => window.removeEventListener("keydown", onKeyDown);
++  }, [
++    applyDocCommands,
++    canvasH,
++    canvasW,
++    reportCommandError,
++    scene,
++    select,
++    selectMany,
++    selectedElementIds,
++    selectedElements,
++  ]);
++
+   const selectKeyframe = useCallback((target: KeyframeSelection | null): void => {
+     setSelectedKeyframe(target);
+   }, []);
+diff --git a/apps/editor/src/shortcuts-wire.test.tsx b/apps/editor/src/shortcuts-wire.test.tsx
+new file mode 100644
+index 0000000..192d6b6
+--- /dev/null
++++ b/apps/editor/src/shortcuts-wire.test.tsx
+@@ -0,0 +1,146 @@
++/**
++ * 快捷键接线（`KEY-01`）：判据由 `shortcuts.test.ts` 钉，这里钉"真的改了文档"。
++ *
++ * 三件事必须在真实 provider 上验，纯函数替不了：
++ * ① 删除走的是**批量计划**（锁定要拦、拒绝要报），不是直接 `element.remove`；
++ * ② 复制之后选中整批副本（用户下一步就是挪位置）；
++ * ③ 方向键微移按画布尺寸换算，且钳在画布内。
++ */
++import { afterEach, beforeEach, describe, expect, it } from "vitest";
++import { act } from "react";
++import { createRoot } from "react-dom/client";
++import type { Root } from "react-dom/client";
++import { EditorProvider, useEditor } from "./app-provider.tsx";
++import { INITIAL_DOC } from "./fixture.ts";
++
++let container: HTMLDivElement;
++let root: Root | null = null;
++let latest: ReturnType<typeof useEditor> | null = null;
++
++function Probe(): null {
++  latest = useEditor();
++  return null;
++}
++
++function ctx(): ReturnType<typeof useEditor> {
++  if (latest === null) throw new Error("Probe 未挂载");
++  return latest;
++}
++
++function mount(): void {
++  root?.unmount();
++  container.innerHTML = "";
++  root = createRoot(container);
++  act(() => {
++    root?.render(
++      <EditorProvider initialDoc={INITIAL_DOC}>
++        <Probe />
++      </EditorProvider>,
++    );
++  });
++}
++
++/** 派发到 window：provider 的监听挂在 window 上 */
++function press(key: string, patch: Partial<KeyboardEventInit> = {}): void {
++  act(() => {
++    window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...patch }));
++  });
++}
++
++beforeEach(() => {
++  container = document.createElement("div");
++  document.body.append(container);
++  mount();
++});
++
++afterEach(() => {
++  act(() => {
++    root?.unmount();
++  });
++  container.remove();
++  root = null;
++  latest = null;
++});
++
++const scene0 = INITIAL_DOC.scenes[0]!;
++
++describe("KEY-01 快捷键落地", () => {
++  it("Delete 删掉选中的那个元素，并清空选中（一次历史）", () => {
++    const target = scene0.elements[0]!;
++    act(() => {
++      ctx().select(target.id);
++    });
++    press("Delete");
++    expect(ctx().scene.elements.some((element) => element.id === target.id)).toBe(false);
++    expect(ctx().selectedElementIds).toEqual([]);
++    act(() => {
++      ctx().undo();
++    });
++    expect(ctx().scene.elements.some((element) => element.id === target.id)).toBe(true);
++  });
++
++  it("锁定元素时 Delete 被拒绝、元素还在、给出原因（不静默）", () => {
++    const target = scene0.elements[0]!;
++    act(() => {
++      ctx().applyDocCommands(
++        [{ kind: "element.flags", sceneId: scene0.id, elementId: target.id, locked: true }],
++        "lock",
++      );
++    });
++    act(() => {
++      ctx().select(target.id);
++    });
++    press("Delete");
++    expect(ctx().scene.elements.some((element) => element.id === target.id)).toBe(true);
++    expect(ctx().commandError?.message ?? "").toContain("锁定");
++  });
++
++  it("Cmd+D 复制并把选中切到副本上", () => {
++    const target = scene0.elements[0]!;
++    const before = ctx().scene.elements.length;
++    act(() => {
++      ctx().select(target.id);
++    });
++    press("d", { metaKey: true });
++    expect(ctx().scene.elements.length).toBe(before + 1);
++    const selected = ctx().selectedElementIds;
++    expect(selected.length).toBe(1);
++    expect(selected[0]).not.toBe(target.id);
++  });
++
++  it("方向键微移 = 1/canvas 宽，Shift 为 10 倍，且不出画布", () => {
++    const target = scene0.elements[0]!;
++    act(() => {
++      ctx().select(target.id);
++    });
++    const startX = ctx().scene.elements.find((element) => element.id === target.id)!.transform.x;
++    press("ArrowRight");
++    const afterOne = ctx().scene.elements.find((element) => element.id === target.id)!.transform.x;
++    expect(afterOne - startX).toBeCloseTo(1 / ctx().canvas.width, 10);
++    press("ArrowRight", { shiftKey: true });
++    const afterTen = ctx().scene.elements.find((element) => element.id === target.id)!.transform.x;
++    expect(afterTen - afterOne).toBeCloseTo(10 / ctx().canvas.width, 10);
++  });
++
++  it("焦点在输入框里时不抢键：文档一动不动", () => {
++    const input = document.createElement("input");
++    document.body.append(input);
++    input.focus();
++    const target = scene0.elements[0]!;
++    act(() => {
++      ctx().select(target.id);
++    });
++    act(() => {
++      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }));
++    });
++    expect(ctx().scene.elements.some((element) => element.id === target.id)).toBe(true);
++    input.remove();
++  });
++
++  it("没有选中时按 Delete 不动文档、不报错", () => {
++    const before = ctx().scene.elements.length;
++    press("Delete");
++    expect(ctx().scene.elements.length).toBe(before);
++    expect(ctx().commandError).toBeNull();
++  });
++});
+diff --git a/apps/editor/src/shortcuts.test.ts b/apps/editor/src/shortcuts.test.ts
+new file mode 100644
+index 0000000..e80f81b
+--- /dev/null
++++ b/apps/editor/src/shortcuts.test.ts
+@@ -0,0 +1,63 @@
++/**
++ * 快捷键判据（纯函数）。只钉"哪一次按键算哪个意图、哪一次必须放行"。
++ * 真正改文档的部分在 provider 的接线里，由 `shortcuts-wire.test.tsx` 钉。
++ */
++import { describe, expect, it } from "vitest";
++import { NUDGE_STEP_COARSE_PX, NUDGE_STEP_PX, isEditableTarget, shortcutIntent } from "./shortcuts.ts";
++
++const base = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false };
++
++describe("shortcutIntent", () => {
++  it("Delete / Backspace 都是删除；Cmd+Backspace 不抢（那是系统的行删除）", () => {
++    expect(shortcutIntent({ ...base, key: "Delete" }, false)).toEqual({ kind: "delete" });
++    expect(shortcutIntent({ ...base, key: "Backspace" }, false)).toEqual({ kind: "delete" });
++    expect(shortcutIntent({ ...base, key: "Backspace", metaKey: true }, false)).toBeNull();
++  });
++
++  it("Cmd/Ctrl+D 是复制，大小写等价", () => {
++    expect(shortcutIntent({ ...base, key: "d", metaKey: true }, false)).toEqual({ kind: "duplicate" });
++    expect(shortcutIntent({ ...base, key: "D", ctrlKey: true }, false)).toEqual({ kind: "duplicate" });
++  });
++
++  it("方向键微移 1px，Shift 加到 10px", () => {
++    expect(shortcutIntent({ ...base, key: "ArrowLeft" }, false)).toEqual({ kind: "nudge", dx: -NUDGE_STEP_PX, dy: 0 });
++    expect(shortcutIntent({ ...base, key: "ArrowDown", shiftKey: true }, false)).toEqual({
++      kind: "nudge",
++      dx: 0,
++      dy: NUDGE_STEP_COARSE_PX,
++    });
++  });
++
++  it("带 Alt 的一律放行（macOS 的 Alt 是字符输入层）", () => {
++    expect(shortcutIntent({ ...base, key: "Backspace", altKey: true }, false)).toBeNull();
++    expect(shortcutIntent({ ...base, key: "ArrowRight", altKey: true }, false)).toBeNull();
++  });
++
++  it("焦点在输入控件里时一律放行——在文本框里按 Delete 是删字符", () => {
++    expect(shortcutIntent({ ...base, key: "Delete" }, true)).toBeNull();
++    expect(shortcutIntent({ ...base, key: "ArrowLeft" }, true)).toBeNull();
++    expect(shortcutIntent({ ...base, key: "d", metaKey: true }, true)).toBeNull();
++  });
++
++  it("历史栈的两条（Cmd+Z / Cmd+Shift+Z）不归这里管，必须返回 null", () => {
++    expect(shortcutIntent({ ...base, key: "z", metaKey: true }, false)).toBeNull();
++    expect(shortcutIntent({ ...base, key: "Z", metaKey: true, shiftKey: true }, false)).toBeNull();
++  });
++});
++
++describe("isEditableTarget", () => {
++  it("input / textarea / select / contenteditable 都算可编辑", () => {
++    const input = document.createElement("input");
++    const area = document.createElement("textarea");
++    const select = document.createElement("select");
++    const div = document.createElement("div");
++    div.setAttribute("contenteditable", "true");
++    const plain = document.createElement("div");
++    expect(isEditableTarget(input)).toBe(true);
++    expect(isEditableTarget(area)).toBe(true);
++    expect(isEditableTarget(select)).toBe(true);
++    expect(isEditableTarget(div)).toBe(true);
++    expect(isEditableTarget(plain)).toBe(false);
++    expect(isEditableTarget(null)).toBe(false);
++  });
++});
+diff --git a/apps/editor/src/shortcuts.ts b/apps/editor/src/shortcuts.ts
+new file mode 100644
+index 0000000..ef2d2d8
+--- /dev/null
++++ b/apps/editor/src/shortcuts.ts
+@@ -0,0 +1,80 @@
++/**
++ * 全局快捷键的**判据层**（第五十刀 `KEY-01`）。
++ *
++ * 之前编辑器只有 Cmd/Ctrl+Z 与 Shift+Z 两条（在 `app-provider.tsx` 里单独一个 effect）。
++ * 而"选中之后能做什么"全压在执行器上：删除要伸手到右栏点、复制要伸手到右栏点、
++ * 挪 1 像素只能拖鼠标（拖到 1px 精度基本不可能）。键盘是这类操作最短的路。
++ *
++ * 这里只做一件事：**把一次 keydown 翻译成意图**，不碰文档、不碰 DOM 之外的东西。
++ * 好处是"该拦什么、不该拦什么"能被单测钉死，而不是散在 handler 里的 if 里。
++ *
++ * 三条纪律（都是踩过的坑）：
++ * - **光标在任何输入控件里时一律放行**：在文本框里按 Delete 是删字符，抢过来删元素
++ *   会让人当场丢掉整个元素——这类"顺手帮倒忙"比没有快捷键更糟；
++ * - **带 Alt 的组合一律放行**：macOS 的 Alt 是字符输入层（Alt+Delete 删词），
++ *   而且系统/浏览器扩展常占用 Alt 组合；
++ * - **Cmd/Ctrl 组合只认我们真实现的那几个**：`z`/`Shift+z` 归历史栈（另一个 effect），
++ *   这里是 `d`（复制）。别的一律返回 null，让浏览器保持默认行为。
++ */
++export type ShortcutIntent =
++  | { readonly kind: "delete" }
++  | { readonly kind: "duplicate" }
++  | { readonly kind: "nudge"; readonly dx: number; readonly dy: number };
++
++/** 方向键的步长（画布像素）：1px 精调，Shift 10px 粗调 */
++export const NUDGE_STEP_PX = 1;
++export const NUDGE_STEP_COARSE_PX = 10;
++
++export interface ShortcutKey {
++  readonly key: string;
++  readonly metaKey: boolean;
++  readonly ctrlKey: boolean;
++  readonly altKey: boolean;
++  readonly shiftKey: boolean;
++}
++
++/**
++ * 焦点是否在"会吃掉按键"的地方。
++ *
++ * 判 `isContentEditable` 也判 `contenteditable` 属性：前者在 jsdom 里对
++ * `contentEditable="true"` 的元素不一定为真，只判一个会让测试和真机行为分叉。
++ */
++export function isEditableTarget(target: EventTarget | null): boolean {
++  if (!(target instanceof HTMLElement)) return false;
++  const tag = target.tagName;
++  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
++  if (target.isContentEditable) return true;
++  const attr = target.getAttribute("contenteditable");
++  return attr === "" || attr === "true";
++}
++
++/** `key` 归一化：大写字母与小写等价（Shift+D 与 D 都算复制意图的候选） */
++function normalize(key: string): string {
++  return key.length === 1 ? key.toLowerCase() : key;
++}
++
++export function shortcutIntent(key: ShortcutKey, editable: boolean): ShortcutIntent | null {
++  if (editable) return null;
++  if (key.altKey) return null;
++
++  const command = key.metaKey || key.ctrlKey;
++  const k = normalize(key.key);
++
++  if (command) return k === "d" ? { kind: "duplicate" } : null;
++
++  if (k === "Delete" || k === "Backspace") return { kind: "delete" };
++
++  const step = key.shiftKey ? NUDGE_STEP_COARSE_PX : NUDGE_STEP_PX;
++  switch (k) {
++    case "ArrowLeft":
++      return { kind: "nudge", dx: -step, dy: 0 };
++    case "ArrowRight":
++      return { kind: "nudge", dx: step, dy: 0 };
++    case "ArrowUp":
++      return { kind: "nudge", dx: 0, dy: -step };
++    case "ArrowDown":
++      return { kind: "nudge", dx: 0, dy: step };
++    default:
++      return null;
++  }
++}

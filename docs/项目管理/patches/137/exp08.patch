@@ -1,0 +1,417 @@
+diff --git a/apps/editor/src/TopBar.tsx b/apps/editor/src/TopBar.tsx
+index 2a51107..db44639 100644
+--- a/apps/editor/src/TopBar.tsx
++++ b/apps/editor/src/TopBar.tsx
+@@ -11,6 +11,7 @@ import { applyTheme, readTheme, themeNames, type ThemeName } from "@repo/ui";
+ import { useEditor } from "./app-provider.tsx";
+ import { readStoredTheme, storeTheme } from "./theme-pref.ts";
+ import { encodeDocToUrlParam } from "./share-link.ts";
++import { planExportLink } from "./export-link.ts";
+ import {
+   SHARE_REVOKED_NOTE,
+   liveTokenNote,
+@@ -91,6 +92,8 @@ export function TopBar(props: TopBarProps): ReactNode {
+   const [revoking, setRevoking] = useState(false);
+   // 主题是「界面偏好」不是「作品数据」：只落 localStorage，不进 doc、不进撤销栈
+   const [theme, setTheme] = useState<ThemeName>(() => readStoredTheme(window.localStorage));
++  /** 「导出视频」的即时反馈：被拒的原因，或"已打开播放页"（`EXP-08`） */
++  const [exportNote, setExportNote] = useState<string | null>(null);
+   /** 画布尺寸的气泡：默认收起，点一下展开理由（不靠 hover 提示，触屏上 title 根本出不来） */
+   const [canvasNote, setCanvasNote] = useState(false);
+ 
+@@ -200,6 +203,36 @@ export function TopBar(props: TopBarProps): ReactNode {
+     setLiveToken(null);
+     setShareNote(SHARE_REVOKED_NOTE);
+   };
++  /**
++   * 导出视频（`EXP-08`）：导出能力在播放页，这里只负责把人送过去并带上 `export=1`。
++   *
++   * 链接形态跟随分享态：**有活令牌就用令牌**（撤得回、按版本钉住），没有才退回
++   * 本地快照。两种链接都带 `export=1`，播放页据此在文档就绪后自动开导一次。
++   *
++   * 为什么用 `window.open` 而不是自己 `location.href`：编辑现场不能被导航掉——
++   * 用户还要继续改。新标签页打开，编辑状态、撤销栈、未保存内容全留在原地。
++   */
++  const handleExportVideo = (): void => {
++    const plan = planExportLink(
++      PLAYER_BASE,
++      liveToken === null
++        ? { kind: "local", docParam: encodeDocToUrlParam(doc) }
++        : { kind: "share", token: liveToken.token },
++    );
++    if (!plan.ok) {
++      setExportNote(plan.reason);
++      return;
++    }
++    const opened = window.open(plan.url, "_blank", "noopener,noreferrer");
++    setExportNote(
++      opened === null
++        ? "浏览器拦了新标签页：允许弹窗后重试，或复制分享链接自己加 &export=1"
++        : liveToken === null
++          ? "已在新标签页开始导出（用的是本地快照，撤回不了）"
++          : "已在新标签页开始导出（用的是分享令牌钉住的版本）",
++    );
++  };
++
+   /** 按钮此刻是哪一态：无注入=local、有注入无活令牌=token、有活令牌=revoke（见 shareModeOf） */
+   const shareMode = shareModeOf(share !== null, liveToken !== null);
+ 
+@@ -354,6 +387,23 @@ export function TopBar(props: TopBarProps): ReactNode {
+           {shareNote}
+         </span>
+       )}
++      {/*
++        导出视频：常驻，不随分享态出现/消失。分享是"发给别人"，导出是"我要一个文件"，
++        两件事互不依赖——没有云端保存也必须能导（本地快照那条路）。
++      */}
++      <button
++        type="button"
++        data-role="editor-export-video"
++        style={{ ...MUTED_STYLE, cursor: "pointer" }}
++        onClick={handleExportVideo}
++      >
++        导出视频
++      </button>
++      {exportNote === null ? null : (
++        <span data-role="export-note" style={MUTED_STYLE}>
++          {exportNote}
++        </span>
++      )}
+       <span data-role="editor-topbar-save" style={{ ...MUTED_STYLE, ...SPACER_STYLE }}>
+         保存状态：未接入
+       </span>
+diff --git a/apps/editor/src/export-button.test.tsx b/apps/editor/src/export-button.test.tsx
+new file mode 100644
+index 0000000..cf3e742
+--- /dev/null
++++ b/apps/editor/src/export-button.test.tsx
+@@ -0,0 +1,65 @@
++/**
++ * 「导出视频」按钮接线（`EXP-08`，jsdom）。
++ *
++ * 只验"点了会发生什么"：有没有在新标签页打开、URL 对不对、失败原因有没有落在界面上。
++ * 真正的导出发生在播放页（`?export=1` 自动开导），不在这个测试的射程内。
++ */
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { act } from "react";
++import { createRoot } from "react-dom/client";
++import type { Root } from "react-dom/client";
++import { App } from "./App.tsx";
++
++let container: HTMLDivElement;
++let root: Root | null = null;
++let openSpy: ReturnType<typeof vi.fn>;
++
++beforeEach(() => {
++  openSpy = vi.fn(() => null);
++  vi.spyOn(window, "open").mockImplementation(openSpy as unknown as typeof window.open);
++  container = document.createElement("div");
++  document.body.append(container);
++  root = createRoot(container);
++  act(() => {
++    root?.render(<App />);
++  });
++});
++
++afterEach(() => {
++  act(() => {
++    root?.unmount();
++  });
++  container.remove();
++  root = null;
++  vi.restoreAllMocks();
++});
++
++function clickExport(): HTMLElement {
++  const button = document.querySelector<HTMLElement>('[data-role="editor-export-video"]');
++  if (button === null) throw new Error("顶栏没有「导出视频」按钮");
++  act(() => {
++    button.click();
++  });
++  return button;
++}
++
++describe("EXP-08 导出视频入口", () => {
++  it("按钮常驻顶栏，文案是「导出视频」", () => {
++    expect(clickExport().textContent).toBe("导出视频");
++  });
++
++  it("没有活令牌：新标签页开本地快照链接，带 export=1", () => {
++    clickExport();
++    expect(openSpy).toHaveBeenCalledTimes(1);
++    const [url, target] = openSpy.mock.calls[0] as [string, string];
++    expect(target).toBe("_blank");
++    expect(url.startsWith("http://localhost:5174/?doc=")).toBe(true);
++    expect(url.endsWith("&export=1")).toBe(true);
++  });
++
++  it("弹窗被拦（open 返回 null）要说清楚，而不是假装成功了", () => {
++    clickExport();
++    const note = document.querySelector('[data-role="export-note"]');
++    expect(note?.textContent).toContain("浏览器拦了新标签页");
++  });
++});
+diff --git a/apps/editor/src/export-link.test.ts b/apps/editor/src/export-link.test.ts
+new file mode 100644
+index 0000000..3af0aa5
+--- /dev/null
++++ b/apps/editor/src/export-link.test.ts
+@@ -0,0 +1,41 @@
++import { describe, expect, it } from "vitest";
++import { LOCAL_DOC_PARAM_MAX, planExportLink } from "./export-link.ts";
++
++describe("EXP-08 导出链接", () => {
++  it("有活令牌：走 ?s= 并带 export=1", () => {
++    expect(planExportLink("http://localhost:5174/", { kind: "share", token: "abc-_9" })).toEqual({
++      ok: true,
++      url: "http://localhost:5174/?s=abc-_9&export=1",
++    });
++  });
++
++  it("令牌做 URL 编码（`-_` 不该被二次解释）", () => {
++    const plan = planExportLink("http://x", { kind: "share", token: "a/b+c=" });
++    expect(plan.ok && plan.url).toBe("http://x/?s=a%2Fb%2Bc%3D&export=1");
++  });
++
++  it("没有令牌：退回 ?doc=，同样带 export=1", () => {
++    expect(planExportLink("http://x/", { kind: "local", docParam: "eyJhIjoxfQ" })).toEqual({
++      ok: true,
++      url: "http://x/?doc=eyJhIjoxfQ&export=1",
++    });
++  });
++
++  it("恰好等于上限放行，超一个字符就拒绝并给出「先分享」的出路", () => {
++    const justFit = "a".repeat(LOCAL_DOC_PARAM_MAX);
++    expect(planExportLink("http://x", { kind: "local", docParam: justFit }).ok).toBe(true);
++    const tooBig = planExportLink("http://x", { kind: "local", docParam: `${justFit}a` });
++    expect(tooBig.ok).toBe(false);
++    expect(tooBig.ok ? "" : tooBig.reason).toContain("先分享再导出");
++  });
++
++  it("空令牌 / 空快照不放行：不生成一条注定打不开的链接", () => {
++    expect(planExportLink("http://x", { kind: "share", token: "  " }).ok).toBe(false);
++    expect(planExportLink("http://x", { kind: "local", docParam: "" }).ok).toBe(false);
++  });
++
++  it("base 尾斜杠折叠成一个", () => {
++    const plan = planExportLink("http://x///", { kind: "share", token: "t" });
++    expect(plan.ok && plan.url).toBe("http://x/?s=t&export=1");
++  });
++});
+diff --git a/apps/editor/src/export-link.ts b/apps/editor/src/export-link.ts
+new file mode 100644
+index 0000000..00cbe93
+--- /dev/null
++++ b/apps/editor/src/export-link.ts
+@@ -0,0 +1,61 @@
++/**
++ * 编辑器 →「导出视频」链接（`EXP-08`）。
++ *
++ * 导出本身住在播放页（`exportVideo` 要真 canvas + MediaRecorder，编辑器不该把渲染
++ * 流水线再装一份）。所以这里只做一件事：**把"用哪份文档、到播放页就开导"编进 URL**。
++ *
++ * 三条口径：
++ * 1. 有活令牌走 `?s=`（撤得回、可分享），没有才退回 `?doc=`（自带快照，不可撤回）；
++ * 2. 追加 `&export=1`。**只认 `export=1`**——`export=true`、`export=0` 一律当没写，
++ *    免得多一个"看起来像开了"的参数；
++ * 3. 本地 `?doc=` 有硬上限：Node dev server 请求行 16KB，实测 44804 字符回 `431`。
++ *    超大作品**不截断、不静默降级**，直接拒绝并让人先分享——截断会导出一个残缺视频，
++ *    比导不出来更坏。
++ */
++
++/** 播放页认的开关：存在且等于 `1` 才自动开始导出 */
++export const EXPORT_PARAM = "export";
++export const EXPORT_PARAM_ON = "1";
++
++/**
++ * `?doc=` 的长度上限。留 2% 余量给 `&export=1` 与协议头：
++ * 实测 44804 字符回 431，取 44000 作硬线（再长的作品本来也不该走 URL）。
++ */
++export const LOCAL_DOC_PARAM_MAX = 44000;
++
++export type ExportSource =
++  | { readonly kind: "share"; readonly token: string }
++  | { readonly kind: "local"; readonly docParam: string };
++
++export type ExportPlan =
++  | { readonly ok: true; readonly url: string }
++  | { readonly ok: false; readonly reason: string };
++
++function trimSlash(base: string): string {
++  return base.replace(/\/+$/, "");
++}
++
++/**
++ * 生成播放页的导出链接。失败时给**人能照做的下一步**，不是错误码：
++ * 「作品太大装不下」后面必须跟着"先分享"这条出路。
++ */
++export function planExportLink(playerBase: string, source: ExportSource): ExportPlan {
++  if (source.kind === "share") {
++    if (source.token.trim() === "") return { ok: false, reason: "令牌是空的：先重新生成分享链接" };
++    return {
++      ok: true,
++      url: `${trimSlash(playerBase)}/?s=${encodeURIComponent(source.token)}&${EXPORT_PARAM}=${EXPORT_PARAM_ON}`,
++    };
++  }
++  if (source.docParam === "") return { ok: false, reason: "文档快照是空的：没有可导出的内容" };
++  if (source.docParam.length > LOCAL_DOC_PARAM_MAX) {
++    return {
++      ok: false,
++      reason: `作品太大装不下（快照 ${String(source.docParam.length)} 字符，上限 ${String(LOCAL_DOC_PARAM_MAX)}）：先分享再导出`,
++    };
++  }
++  return {
++    ok: true,
++    url: `${trimSlash(playerBase)}/?doc=${source.docParam}&${EXPORT_PARAM}=${EXPORT_PARAM_ON}`,
++  };
++}
+diff --git a/apps/player/src/App.tsx b/apps/player/src/App.tsx
+index 403e3d8..ec8539f 100644
+--- a/apps/player/src/App.tsx
++++ b/apps/player/src/App.tsx
+@@ -68,9 +68,14 @@ interface AppProps {
+   readonly docResult: DocResult;
+   /** `?t=` 起始毫秒，供判据精确定格；缺省 0 */
+   readonly startMs?: number | undefined;
++  /**
++   * `?export=1`（`EXP-08`）：文档就绪后**自动开始一次导出**。
++   * 这是"用户从编辑器点了导出视频"的意思，不是页面默认行为——不带这个参数永远不导。
++   */
++  readonly autoExport?: boolean | undefined;
+ }
+ 
+-export function App({ docResult, startMs = 0 }: AppProps): ReactNode {
++export function App({ docResult, startMs = 0, autoExport = false }: AppProps): ReactNode {
+   if (!docResult.ok) {
+     return (
+       <div data-role="player-error" style={ERROR_STYLE}>
+@@ -79,10 +84,18 @@ export function App({ docResult, startMs = 0 }: AppProps): ReactNode {
+       </div>
+     );
+   }
+-  return <Player doc={docResult.doc} startMs={startMs} />;
++  return <Player doc={docResult.doc} startMs={startMs} autoExport={autoExport} />;
+ }
+ 
+-function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number }): ReactNode {
++function Player({
++  doc,
++  startMs,
++  autoExport,
++}: {
++  readonly doc: Doc;
++  readonly startMs: number;
++  readonly autoExport: boolean;
++}): ReactNode {
+   const totalMs = doc.scenes.reduce((sum, scene) => sum + scene.duration, 0);
+   const maxMs = Math.max(totalMs - 1, 0);
+ 
+@@ -296,6 +309,25 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number
+     }
+   };
+ 
++  /**
++   * `?export=1` 的自动导出（`EXP-08`）。
++   *
++   * 只跑一次：`didAutoExportRef` 挡住 StrictMode 的双次 effect 与任何后续重渲染
++   * （重复导出会连续下载两个文件，且白烧一遍编码）。
++   *
++   * **不依赖 `runExport`**：它每次渲染都是新函数，进依赖数组会变成"每次渲染都跑"。
++   * 这里要的语义是"挂载后、doc 已就绪时跑一次"，所以只依赖 `autoExport`。
++   *
++   * 已知边界：浏览器可能在没有用户手势时拦下载。这里不做任何"再试一次"的花招，
++   * 页面上「导出视频」按钮始终在，用户点一下就能拿到同一个产物。
++   */
++  const didAutoExportRef = useRef(false);
++  useEffect(() => {
++    if (!autoExport || didAutoExportRef.current) return;
++    didAutoExportRef.current = true;
++    void runExport();
++  }, [autoExport]);
++
+   return (
+     <div data-role="player-shell" ref={shellRef} style={SHELL_STYLE}>
+       <PlaybackControls
+diff --git a/apps/player/src/doc-route.test.ts b/apps/player/src/doc-route.test.ts
+index f9a5457..9ff62fd 100644
+--- a/apps/player/src/doc-route.test.ts
++++ b/apps/player/src/doc-route.test.ts
+@@ -2,7 +2,7 @@
+  * T36-d 入口裁决：令牌优先是**写死的规则**，不是 main.tsx 里的求值顺序。
+  */
+ import { describe, expect, it } from "vitest";
+-import { resolvePlayerSource } from "./doc-route.ts";
++import { readExportIntent, resolvePlayerSource } from "./doc-route.ts";
+ 
+ const TOKEN = "a".repeat(72);
+ const DOC = "QUJD";
+@@ -57,3 +57,16 @@ describe("T40-e：`#doc=` 同样让位于令牌", () => {
+     expect(source.kind).toBe("doc");
+   });
+ });
++
++describe("readExportIntent（EXP-08）", () => {
++  it("export=1 才算开", () => {
++    expect(readExportIntent("?s=x&export=1")).toBe(true);
++    expect(readExportIntent("?doc=y&export=1")).toBe(true);
++  });
++
++  it("export=0 / export=true / export= / 不写：都不开", () => {
++    for (const search of ["?s=x&export=0", "?s=x&export=true", "?s=x&export=", "?s=x"]) {
++      expect(readExportIntent(search)).toBe(false);
++    }
++  });
++});
+diff --git a/apps/player/src/doc-route.ts b/apps/player/src/doc-route.ts
+index cf88d14..e8c8849 100644
+--- a/apps/player/src/doc-route.ts
++++ b/apps/player/src/doc-route.ts
+@@ -36,3 +36,17 @@ export function resolvePlayerSource(search: string, hash = ""): PlayerSource {
+   if (token === null) return { kind: "doc" };
+   return { kind: "share", token, ignoredDocParam: readDocParam(search, hash) !== "" };
+ }
++
++/**
++ * 是否"打开就开导"（`EXP-08`）。
++ *
++ * **只认 `export=1`**：`export=true` / `export=0` / `export=` 一律当没写。
++ * 理由：这个参数会让页面一打开就下载文件，不是纯展示开关；模糊匹配（`parseBoolean`
++ * 那类）会把 `export=0` 也当开——用户写 0 的意思显然是"别导"。
++ *
++ * 也只从 query 读，不从 `#doc=` 那半边读：URL fragment 本来是给超长 doc 用的，
++ * 把行为开关也塞进去，会让"链接太长"和"会不会自动导出"两件事纠缠在一起。
++ */
++export function readExportIntent(search: string): boolean {
++  return (new URLSearchParams(search).get("export") ?? "") === "1";
++}
+diff --git a/apps/player/src/main.tsx b/apps/player/src/main.tsx
+index 9adc7e1..a56bed8 100644
+--- a/apps/player/src/main.tsx
++++ b/apps/player/src/main.tsx
+@@ -1,7 +1,7 @@
+ import { StrictMode } from "react";
+ import { createRoot } from "react-dom/client";
+ import { App } from "./App.tsx";
+-import { resolvePlayerSource } from "./doc-route.ts";
++import { readExportIntent, resolvePlayerSource } from "./doc-route.ts";
+ import { readDocResult, readStartMs, type DocResult } from "./doc-source.ts";
+ import { fetchSharedDoc } from "./share-doc.ts";
+ 
+@@ -13,6 +13,8 @@ const search = window.location.search;
+ /** `#doc=` 承载超长文档：fragment 不进请求行，绕开 dev server 的 16KB 请求行上限（T40-e） */
+ const hash = window.location.hash;
+ const startMs = readStartMs(search);
++/** `?export=1`：从编辑器「导出视频」进来，文档就绪后自动开导一次（`EXP-08`） */
++const autoExport = readExportIntent(search);
+ 
+ const rawEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+ const SUPABASE_URL = rawEnv["VITE_SUPABASE_URL"] ?? "";
+@@ -22,7 +24,7 @@ const SUPABASE_ANON_KEY = rawEnv["VITE_SUPABASE_ANON_KEY"] ?? "";
+ function render(docResult: DocResult): void {
+   root.render(
+     <StrictMode>
+-      <App docResult={docResult} startMs={startMs} />
++      <App docResult={docResult} startMs={startMs} autoExport={autoExport} />
+     </StrictMode>,
+   );
+ }
