@@ -1,0 +1,229 @@
+diff --git a/apps/editor/src/InspectorPanel.tsx b/apps/editor/src/InspectorPanel.tsx
+index d9a0836..d5a709f 100644
+--- a/apps/editor/src/InspectorPanel.tsx
++++ b/apps/editor/src/InspectorPanel.tsx
+@@ -32,7 +32,7 @@ const PANEL_STYLE: CSSProperties = {
+   backgroundColor: "var(--color-bg-surface)",
+ };
+ 
+-import { planElementLock, planElementRemove, planTextElementAdd } from "./element-manage.ts";
++import { planElementDuplicate, planElementLock, planElementRemove, planTextElementAdd } from "./element-manage.ts";
+ import { ArrangeBar } from "./ArrangeBar.tsx";
+ 
+ const EMPTY_STYLE: CSSProperties = {
+@@ -376,6 +376,29 @@ export function InspectorPanel(): ReactNode {
+         >
+           {selectedElement.locked ? "解锁" : "锁定"}
+         </button>
++        <button
++          type="button"
++          data-role="element-duplicate"
++          title="复制一块同名元素，错开 0.02、落在最上层"
++          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
++          onClick={() => {
++            // 复制品要立刻能拖：新建后直接选中它，否则用户还得在画布上再点一次才找得到
++            const plan = planElementDuplicate({
++              elements: scene.elements,
++              elementId,
++              newElementId: uniqueElementId(scene, selectedElement.type),
++            });
++            if (!plan.ok) {
++              reportCommandError("复制元素", plan.reason);
++              return;
++            }
++            if (applyDocCommands([{ kind: "element.add", sceneId: scene.id, element: plan.element }], "element.add")) {
++              select(plan.element.id);
++            }
++          }}
++        >
++          复制元素
++        </button>
+       </section>
+       <Inspector
+         element={selectedElement}
+diff --git a/apps/editor/src/element-manage.test.ts b/apps/editor/src/element-manage.test.ts
+index d5affb3..ec3fccb 100644
+--- a/apps/editor/src/element-manage.test.ts
++++ b/apps/editor/src/element-manage.test.ts
+@@ -7,7 +7,15 @@
+  */
+ import { describe, expect, it } from "vitest";
+ import { LIMITS } from "@repo/schema";
+-import { NEW_TEXT_TEXT, planElementLock, planElementRemove, planTextElementAdd } from "./element-manage.ts";
++import type { TextElement } from "@repo/schema";
++import {
++  ELEMENT_NAME_MAX,
++  NEW_TEXT_TEXT,
++  planElementDuplicate,
++  planElementLock,
++  planElementRemove,
++  planTextElementAdd,
++} from "./element-manage.ts";
+ 
+ describe("删除", () => {
+   it("普通元素可删", () => {
+@@ -97,3 +105,73 @@ describe("锁定 / 解锁（ELM-02）", () => {
+     expect(planElementLock({ elements: [], sceneId: s1, elementId: "zz", locked: true }).ok).toBe(false);
+   });
+ });
++
++/** 造一块合法的文字元素：复制用例全部基于它，避免每个用例手写 20 个字段 */
++function textElement(overrides: Partial<TextElement> = {}): TextElement {
++  const plan = planTextElementAdd({ sceneId: "s1", elementId: "t1", sceneDurationMs: 3000, elements: [] });
++  if (!plan.ok) throw new Error("基准元素构造失败");
++  return { ...plan.element, ...overrides };
++}
++
++describe("复制元素（ELM-03）", () => {
++  it("复制 = 换个 id 再 add 一次：除 id / 名字 / 错位 / zIndex 外字段原样带走", () => {
++    const src = textElement({ locked: false });
++    const plan = planElementDuplicate({ elements: [src], elementId: "t1", newElementId: "t2" });
++    expect(plan.ok).toBe(true);
++    if (!plan.ok) return;
++    const copy = plan.element;
++    // 联合类型收窄：这条用例只对文字块断言内容字段
++    if (copy.type !== "text") throw new Error("复制品的类型应与源一致");
++    expect(copy.id).toBe("t2");
++    expect(copy.name).toBe(`${src.name ?? "文字"} 副本`);
++    expect(copy.text).toBe(src.text);
++    expect(copy.style).toEqual(src.style);
++    expect(plan.element.timing).toEqual(src.timing);
++    // 错位 0.02，不重叠在源块正上方
++    expect(plan.element.transform.x).toBeCloseTo(src.transform.x + 0.02, 5);
++    expect(plan.element.transform.y).toBeCloseTo(src.transform.y + 0.02, 5);
++    // 落在最上层：源块 zIndex=1 → 副本 2
++    expect(plan.element.zIndex).toBe(src.zIndex + 1);
++  });
++
++  it("错位夹在画布内：贴着右下角的块复制后不越界", () => {
++    const src = textElement({ transform: { x: 0.9, y: 0.9, width: 0.1, height: 0.1, rotation: 0 } });
++    const plan = planElementDuplicate({ elements: [src], elementId: "t1", newElementId: "t2" });
++    if (!plan.ok) return;
++    expect(plan.element.transform.x).toBeLessThanOrEqual(1 - 0.1 + 1e-9);
++    expect(plan.element.transform.y).toBeLessThanOrEqual(1 - 0.1 + 1e-9);
++  });
++
++  it("锁定的源拒绝：复制品若继承了锁定，用户会以为按钮坏了", () => {
++    const src = textElement({ locked: true });
++    const plan = planElementDuplicate({ elements: [src], elementId: "t1", newElementId: "t2" });
++    expect(plan.ok).toBe(false);
++    if (!plan.ok) expect(plan.reason).toContain("先解锁");
++  });
++
++  it("副本一定不带锁定（即使源字段曾经是 true 的路径）", () => {
++    const src = textElement({ locked: false });
++    const plan = planElementDuplicate({ elements: [src], elementId: "t1", newElementId: "t2" });
++    if (!plan.ok) return;
++    expect(plan.element.locked).toBe(false);
++  });
++
++  it("名字超长时截断后缀而不是砍源名（schema max 120）", () => {
++    const src = textElement({ name: "名".repeat(120) });
++    const plan = planElementDuplicate({ elements: [src], elementId: "t1", newElementId: "t2" });
++    if (!plan.ok) return;
++    expect((plan.element.name ?? "").length).toBeLessThanOrEqual(ELEMENT_NAME_MAX);
++    expect(plan.element.name ?? "").toContain("副本");
++  });
++
++  it("元素数到上限拒绝", () => {
++    const src = textElement();
++    const many = Array.from({ length: LIMITS.elementsPerScene - 1 }, () => src);
++    const plan = planElementDuplicate({ elements: [...many, src], elementId: "t1", newElementId: "t2" });
++    expect(plan.ok).toBe(false);
++  });
++
++  it("找不到源元素拒绝", () => {
++    expect(planElementDuplicate({ elements: [], elementId: "zz", newElementId: "t2" }).ok).toBe(false);
++  });
++});
+diff --git a/apps/editor/src/element-manage.ts b/apps/editor/src/element-manage.ts
+index 14226e2..2ce9d3a 100644
+--- a/apps/editor/src/element-manage.ts
++++ b/apps/editor/src/element-manage.ts
+@@ -12,7 +12,7 @@
+  *    默认给「新文本」，用户直接往上打字就行。
+  */
+ import { LIMITS } from "@repo/schema";
+-import type { TextElement } from "@repo/schema";
++import type { Element, TextElement } from "@repo/schema";
+ 
+ export type RemovePlan = { readonly ok: true } | { readonly ok: false; readonly reason: string };
+ 
+@@ -125,3 +125,77 @@ export function planElementLock(input: {
+     command: { kind: "element.flags", sceneId: input.sceneId, elementId: input.elementId, locked: input.locked },
+   };
+ }
++
++/** 元素名上限：与 `Element.name` 的 schema 约束一致（max 120） */
++export const ELEMENT_NAME_MAX = 120;
++
++/** 复制时新元素的名字后缀。单独截断后缀、不砍源名，源名可能已贴着上限 */
++const DUPLICATE_SUFFIX = " 副本";
++
++const TYPE_LABELS: Record<Element["type"], string> = {
++  text: "文字",
++  image: "图片",
++  video: "视频",
++  shape: "形状",
++};
++
++/** 复制时相对源元素的错位量：完全重合会让用户以为"点了没反应" */
++const DUPLICATE_OFFSET = 0.02;
++
++export type DuplicateElementPlan =
++  | { readonly ok: true; readonly element: Element }
++  | { readonly ok: false; readonly reason: string };
++
++/**
++ * 复制元素（`ELM-03`）。命令层没有 `element.duplicate`，也不需要新增一条：
++ * `element.add` 收的就是"一条完整合法元素"，复制 = 把源元素换个 `id` 再 `add` 一次。
++ * 这样逆命令自动成立（`element.remove`），撤销栈一行不用改。
++ *
++ * 四处判断，各有理由：
++ * 1. **找不到**：无效选中（文档刚变过）；
++ * 2. **源已锁定**：复制品若继承 `locked`，用户点完「复制」得到一块动不了的块，只会
++ *    以为按钮坏了；若把副本解锁，又违背"锁定的东西别动"的直觉 —— 所以拒绝并指路先解锁；
++ * 3. **到上限**：`LIMITS.elementsPerScene`，复制会越界；
++ * 4. **错位与夹取**：`x/y` 平移 0.02 但夹在 `[0, 1-宽/高]` 内，否则新块会露到画布外。
++ *
++ * `zIndex` 取场景最大值 +1（与「新建文本」同一条口径：新东西在最上面），
++ * 但副本**不继承** `locked`（同 2 的反面），其余字段原样带走。
++ */
++export function planElementDuplicate(input: {
++  readonly elements: readonly Element[];
++  readonly elementId: string;
++  readonly newElementId: string;
++}): DuplicateElementPlan {
++  const source = input.elements.find((element) => element.id === input.elementId);
++  if (source === undefined) return { ok: false, reason: "找不到要复制的元素" };
++  if (source.locked) return { ok: false, reason: "元素已锁定，先解锁再复制（复制品会立刻可拖动）" };
++  if (input.elements.length >= LIMITS.elementsPerScene) {
++    return {
++      ok: false,
++      reason: `本场景元素已到上限 ${String(LIMITS.elementsPerScene)}，先删一个再复制`,
++    };
++  }
++  let maxZ = 0;
++  for (const element of input.elements) {
++    if (element.zIndex > maxZ) maxZ = element.zIndex;
++  }
++  const label = source.name ?? TYPE_LABELS[source.type];
++  const base = label
++    .slice(0, Math.max(1, ELEMENT_NAME_MAX - DUPLICATE_SUFFIX.length))
++    .trimEnd();
++  const { x, y, width, height } = source.transform;
++  return {
++    ok: true,
++    element: {
++      ...source,
++      id: input.newElementId,
++      name: `${base}${DUPLICATE_SUFFIX}`,
++      transform: {
++        ...source.transform,
++        x: Math.min(x + DUPLICATE_OFFSET, Math.max(0, 1 - width)),
++        y: Math.min(y + DUPLICATE_OFFSET, Math.max(0, 1 - height)),
++      },
++      zIndex: Math.min(10000, maxZ + 1),
++    },
++  };
++}

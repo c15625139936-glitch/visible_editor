@@ -1,0 +1,150 @@
+diff --git a/apps/editor/src/SceneList.tsx b/apps/editor/src/SceneList.tsx
+index 1389df0..1397b4b 100644
+--- a/apps/editor/src/SceneList.tsx
++++ b/apps/editor/src/SceneList.tsx
+@@ -10,7 +10,7 @@ import { useState } from "react";
+ import type { CSSProperties, ReactNode } from "react";
+ import { uniqueSceneId } from "@repo/editor-core";
+ import { useEditor } from "./app-provider.tsx";
+-import { planSceneDuplicate, planSceneRemove, planSceneRename } from "./scene-manage.ts";
++import { planSceneDuplicate, planSceneMove, planSceneRemove, planSceneRename } from "./scene-manage.ts";
+ 
+ const ACTION_STYLE: CSSProperties = {
+   border: "none",
+@@ -83,6 +83,16 @@ export function SceneList(): ReactNode {
+     if (applyDocCommands([{ kind: "scene.remove", sceneId }], "scene.remove")) selectScene(plan.nextSceneId);
+   };
+ 
++  const move = (sceneId: string, direction: "up" | "down"): void => {
++    const plan = planSceneMove({ scenes: doc.scenes, sceneId, direction });
++    if (!plan.ok) {
++      // 边界上按钮已禁用，走到这里说明列表刚变过——仍然要说一句，不静默
++      reportCommandError(direction === "up" ? "上移场景" : "下移场景", plan.reason);
++      return;
++    }
++    applyDocCommands([{ kind: "scene.move", sceneId, toIndex: plan.toIndex }], "scene.move");
++  };
++
+   return (
+     <nav data-role="editor-scenelist" aria-label="场景列表" style={LIST_STYLE}>
+       {doc.scenes.map((scene, index) => (
+@@ -121,6 +131,32 @@ export function SceneList(): ReactNode {
+               {index + 1}. {scene.name}
+             </span>
+           )}
++          <button
++            type="button"
++            data-role="scene-move-up"
++            style={ACTION_STYLE}
++            disabled={index === 0}
++            title={index === 0 ? "已经是第一条场景" : "上移到前一位"}
++            onClick={(event) => {
++              event.stopPropagation();
++              move(scene.id, "up");
++            }}
++          >
++            ↑
++          </button>
++          <button
++            type="button"
++            data-role="scene-move-down"
++            style={ACTION_STYLE}
++            disabled={index === doc.scenes.length - 1}
++            title={index === doc.scenes.length - 1 ? "已经是最后一条场景" : "下移到后一位"}
++            onClick={(event) => {
++              event.stopPropagation();
++              move(scene.id, "down");
++            }}
++          >
++            ↓
++          </button>
+           <button
+             type="button"
+             data-role="scene-rename"
+diff --git a/apps/editor/src/scene-manage.test.ts b/apps/editor/src/scene-manage.test.ts
+index 9c83f9c..7f4a3f4 100644
+--- a/apps/editor/src/scene-manage.test.ts
++++ b/apps/editor/src/scene-manage.test.ts
+@@ -6,7 +6,7 @@
+  */
+ import { describe, expect, it } from "vitest";
+ import { LIMITS } from "@repo/schema";
+-import { SCENE_NAME_MAX, planSceneDuplicate, planSceneRemove, planSceneRename } from "./scene-manage.ts";
++import { SCENE_NAME_MAX, planSceneDuplicate, planSceneMove, planSceneRemove, planSceneRename } from "./scene-manage.ts";
+ 
+ const s = (id: string, name = id) => ({ id, name });
+ 
+@@ -71,3 +71,35 @@ describe("删除", () => {
+     if (!plan.ok) expect(plan.reason).toContain("至少要保留");
+   });
+ });
++
++describe("场景上下移（SCN-02）", () => {
++  const scenes = [
++    { id: "s1", name: "封面" },
++    { id: "s2", name: "内容" },
++    { id: "s3", name: "片尾" },
++  ];
++
++  it("中间的场景上移 / 下移都给出目标下标", () => {
++    expect(planSceneMove({ scenes, sceneId: "s2", direction: "up" })).toEqual({ ok: true, toIndex: 0 });
++    expect(planSceneMove({ scenes, sceneId: "s2", direction: "down" })).toEqual({ ok: true, toIndex: 2 });
++  });
++
++  it("边界拒绝：第一条不能再上移、最后一条不能再下移（不产空步）", () => {
++    const up = planSceneMove({ scenes, sceneId: "s1", direction: "up" });
++    const down = planSceneMove({ scenes, sceneId: "s3", direction: "down" });
++    expect(up.ok).toBe(false);
++    expect(down.ok).toBe(false);
++    if (!up.ok) expect(up.reason).toContain("第一条");
++    if (!down.ok) expect(down.reason).toContain("最后一条");
++  });
++
++  it("只有一条场景时两个方向都拒绝", () => {
++    const one = [{ id: "s1", name: "封面" }];
++    expect(planSceneMove({ scenes: one, sceneId: "s1", direction: "up" }).ok).toBe(false);
++    expect(planSceneMove({ scenes: one, sceneId: "s1", direction: "down" }).ok).toBe(false);
++  });
++
++  it("找不到场景拒绝", () => {
++    expect(planSceneMove({ scenes, sceneId: "zz", direction: "up" }).ok).toBe(false);
++  });
++});
+diff --git a/apps/editor/src/scene-manage.ts b/apps/editor/src/scene-manage.ts
+index fbc307b..527a146 100644
+--- a/apps/editor/src/scene-manage.ts
++++ b/apps/editor/src/scene-manage.ts
+@@ -83,3 +83,33 @@ export function planSceneRemove(input: {
+   if (next === undefined) return { ok: false, reason: "找不到要删除的场景" };
+   return { ok: true, nextSceneId: next.id };
+ }
++
++export type MoveDirection = "up" | "down";
++
++export type MovePlan =
++  | { readonly ok: true; readonly toIndex: number }
++  | { readonly ok: false; readonly reason: string };
++
++/**
++ * 场景上下移（`SCN-02`）。`scene.move` 从 T26 就有命令，界面一直没有入口
++ * ——而"第 3 幕得挪到第 1 幕前面"是这个编辑器里最常见的一次不能做的操作。
++ *
++ * 三处拒绝，都是为了让"点了没反应"变成"点了有一句话"：
++ * 1. 找不到场景（选中态已失效）；
++ * 2. 已经在边界（第一条再上移 / 最后一条再下移）—— 不产命令，否则撤销栈多一个空步；
++ * 3. 上表是对 `doc.scenes` 现读，所以不需要同步本地列表。
++ *
++ * 这里**只算目标下标**，真正搬动交给 `scene.move`：`toIndex` 是搬过去之后的落点。
++ */
++export function planSceneMove(input: {
++  readonly scenes: readonly SceneListItem[];
++  readonly sceneId: string;
++  readonly direction: MoveDirection;
++}): MovePlan {
++  const index = input.scenes.findIndex((scene) => scene.id === input.sceneId);
++  if (index < 0) return { ok: false, reason: "找不到要移动的场景" };
++  const toIndex = input.direction === "up" ? index - 1 : index + 1;
++  if (toIndex < 0) return { ok: false, reason: "已经是第一条场景" };
++  if (toIndex >= input.scenes.length) return { ok: false, reason: "已经是最后一条场景" };
++  return { ok: true, toIndex };
++}
