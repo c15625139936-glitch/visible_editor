@@ -20,9 +20,6 @@ import {
   shareModeOf,
   shareUrl,
 } from "./share-flow.ts";
-import type { DocCommand, LayerOp } from "@repo/editor-core";
-import { filterUnchanged, planAlign, type AlignAction } from "./align-actions.ts";
-import { LAYER_ACTIONS, layerCommands } from "./layer-commands.ts";
 import { CANVAS_LOCK_REASON, canvasAspectLabel, canvasSizeLabel } from "./canvas-info.ts";
 
 const BAR_STYLE: CSSProperties = {
@@ -52,32 +49,6 @@ const SPACER_STYLE: CSSProperties = { marginLeft: "auto" };
 /** 播放页地址：一期两个端口分开跑（editor 5173 / player 5174），部署时改环境变量 */
 const PLAYER_BASE = "http://localhost:5174";
 
-/** 对齐 / 分布按钮：min = 最少选中数（对齐 2、分布 3） */
-const ALIGN_ACTIONS: readonly { action: AlignAction; label: string; min: number }[] = [
-  { action: "left", label: "左", min: 2 },
-  { action: "hcenter", label: "水平中", min: 2 },
-  { action: "right", label: "右", min: 2 },
-  { action: "top", label: "上", min: 2 },
-  { action: "vcenter", label: "垂直中", min: 2 },
-  { action: "bottom", label: "下", min: 2 },
-  { action: "distribute-x", label: "横分布", min: 3 },
-  { action: "distribute-y", label: "竖分布", min: 3 },
-];
-
-const ALIGN_GROUP_STYLE: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: "4px",
-};
-
-const ALIGN_BUTTON_STYLE: CSSProperties = {
-  padding: "2px 6px",
-  border: "var(--border-width) solid var(--color-border)",
-  borderRadius: "4px",
-  backgroundColor: "transparent",
-  font: "inherit",
-};
-
 export interface TopBarProps {
   /** 顶栏「新建」：打开模板面板由宿主负责，顶栏不认识模板数据（T43-b） */
   readonly onNew?: (() => void) | undefined;
@@ -98,7 +69,6 @@ export function TopBar(props: TopBarProps): ReactNode {
     doc,
     scene,
     canvas,
-    selectedElements,
     applyDocCommands,
     versionHistory,
     trash,
@@ -222,58 +192,12 @@ export function TopBar(props: TopBarProps): ReactNode {
   /** 按钮此刻是哪一态：无注入=local、有注入无活令牌=token、有活令牌=revoke（见 shareModeOf） */
   const shareMode = shareModeOf(share !== null, liveToken !== null);
 
-  const handleAlign = (action: AlignAction): void => {
-    const plans = planAlign(
-      selectedElements.map((element) => ({ id: element.id, transform: element.transform })),
-      action,
-      { width: canvas.width, height: canvas.height },
-    );
-    if (plans.length === 0) return;
-    // locked 元素参与几何（仍作 union 基准），但不接收位移：拖拽/缩放/旋转都在交互层
-    // 拦住了，对齐这条路不能成为绕过 `locked` 的例外（T16-c4）
-    const movable = plans.filter((plan) => {
-      const target = selectedElements.find((element) => element.id === plan.id);
-      return target !== undefined && !target.locked;
-    });
-    if (movable.length === 0) return;
-    // 计划与现值一致的也要剔掉（T26-c2）：重复点同一个钮不该在撤销栈里留空步
-    const changed = filterUnchanged(movable, selectedElements);
-    if (changed.length === 0) return;
-    // N 个元素各发一条 element.transform，塞进一次 applyDocCommands：
-    // 一次 commit = 一次 undo，且不新增命令 kind（不改契约）
-    applyDocCommands(
-      changed.map(
-        (plan): DocCommand => ({
-          kind: "element.transform",
-          sceneId: scene.id,
-          elementId: plan.id,
-          transform: { x: plan.x, y: plan.y, w: plan.width, h: plan.height },
-        }),
-      ),
-      "align " + action,
-    );
-  };
-
   /**
-   * 层级（T15-a）：四条操作都编译成一条或多条 `element.reorder`，塞进一次 `applyDocCommands`
-   * —— 一次点击 = 一条历史。No-op（全选 / 已在顶 / 已在底）时 `layerCommands` 返回空数组，
-   * 这里直接不发命令，按钮那边也据此置灰。
+   * 对齐与层级两条链（`UI-01`）已整体搬到右栏 `ArrangeBar.tsx`：
+   * 它们是选中态操作，放顶栏既挤坏全局信息，又常驻一排不可用的灰钮。
+   * DOM 契约（`editor-align-group` / `ui-align-*` / `editor-layer-group` / `ui-layer-*`）
+   * 随组件一起搬走，没有改名，既有 e2e 仍按原选择器命得中。
    */
-  const layerIds = scene.elements.map((element) => element.id);
-  const selectedIds = selectedElements.map((element) => element.id);
-  const layerDisabled = useMemo(() => {
-    const disabled: Record<string, boolean> = {};
-    for (const item of LAYER_ACTIONS) {
-      disabled[item.op] = layerCommands(scene.id, layerIds, selectedIds, item.op).length === 0;
-    }
-    return disabled;
-  }, [scene.id, layerIds, selectedIds]);
-
-  const handleLayer = (op: LayerOp): void => {
-    const commands = layerCommands(scene.id, layerIds, selectedIds, op);
-    if (commands.length === 0) return;
-    applyDocCommands(commands, "layer " + op);
-  };
 
   return (
     <header data-role="editor-topbar" style={BAR_STYLE}>
@@ -419,44 +343,6 @@ export function TopBar(props: TopBarProps): ReactNode {
           {shareNote}
         </span>
       )}
-      <span data-role="editor-align-group" style={ALIGN_GROUP_STYLE}>
-        {ALIGN_ACTIONS.map((item) => (
-          <button
-            key={item.action}
-            type="button"
-            data-role={"ui-align-" + item.action}
-            disabled={selectedElements.length < item.min}
-            style={{
-              ...ALIGN_BUTTON_STYLE,
-              ...MUTED_STYLE,
-              cursor: selectedElements.length < item.min ? "default" : "pointer",
-              opacity: selectedElements.length < item.min ? 0.4 : 1,
-            }}
-            onClick={() => { handleAlign(item.action); }}
-          >
-            {item.label}
-          </button>
-        ))}
-      </span>
-      <span data-role="editor-layer-group" style={ALIGN_GROUP_STYLE}>
-        {LAYER_ACTIONS.map((item) => (
-          <button
-            key={item.op}
-            type="button"
-            data-role={item.role}
-            disabled={layerDisabled[item.op]}
-            style={{
-              ...ALIGN_BUTTON_STYLE,
-              ...MUTED_STYLE,
-              cursor: layerDisabled[item.op] ? "default" : "pointer",
-              opacity: layerDisabled[item.op] ? 0.4 : 1,
-            }}
-            onClick={() => { handleLayer(item.op); }}
-          >
-            {item.label}
-          </button>
-        ))}
-      </span>
       <span data-role="editor-topbar-save" style={{ ...MUTED_STYLE, ...SPACER_STYLE }}>
         保存状态：未接入
       </span>
