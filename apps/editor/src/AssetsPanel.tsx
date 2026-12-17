@@ -17,6 +17,7 @@ import type { AssetSummary } from "@repo/data";
 import { uniqueAudioCueId } from "@repo/editor-core";
 import { useEditor } from "./app-provider.tsx";
 import { assetDurationLabel, assetReferences, assetSizeLabel, planAudioInsertion } from "./asset-insert.ts";
+import { planAssetUpload } from "./asset-upload.ts";
 
 const PANEL_STYLE = {
   position: "absolute",
@@ -51,11 +52,13 @@ export interface AssetsPanelProps {
   readonly onInsert: (assetId: string) => void;
   /** 删除：两次点击才生效（库里的删除是硬删，不能一次点掉） */
   readonly onRemove: (assetId: string) => void;
+  /** 选到文件：判断与上传都在宿主里，哑组件只管"把用户选的文件交出去" */
+  readonly onUpload: (file: File) => void;
   readonly onClose: () => void;
 }
 
 export function AssetsPanel(props: AssetsPanelProps): ReactNode {
-  const { items, loading, error, busy, onInsert, onRemove, onClose } = props;
+  const { items, loading, error, busy, onInsert, onRemove, onUpload, onClose } = props;
   /** 待确认删除的素材 id；null 表示没有确认态 */
   const [confirming, setConfirming] = useState<string | null>(null);
   return (
@@ -79,6 +82,40 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
         </p>
       )}
 
+      <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", marginTop: "var(--space-3)" }}>
+        <label
+          data-role="asset-upload"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            border: "var(--border-width) solid var(--color-border)",
+            borderRadius: "4px",
+            padding: "2px 8px",
+            cursor: busy ? "wait" : "pointer",
+            opacity: busy ? 0.5 : 1,
+          }}
+        >
+          上传音频
+          <input
+            type="file"
+            accept="audio/*"
+            data-role="asset-upload-input"
+            disabled={busy}
+            style={{ display: "none" }}
+            onChange={(event) => {
+              const picked = event.target.files?.[0];
+              // 清空 value：同一个文件连选两次时 change 不会触发，用户会以为按钮坏了
+              event.target.value = "";
+              if (picked === undefined) return;
+              onUpload(picked);
+            }}
+          />
+        </label>
+        <span style={{ color: "var(--color-text-muted)", fontSize: "var(--font-size-xs, 11px)" }}>
+          单条 ≤ 50MB，只收音频
+        </span>
+      </div>
+
       {loading ? (
         <p data-role="assets-loading" style={{ color: "var(--color-text-muted)", marginTop: "var(--space-3)" }}>
           正在读取素材…
@@ -87,7 +124,7 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
 
       {!loading && error === null && items.length === 0 ? (
         <p data-role="assets-empty" style={{ color: "var(--color-text-muted)", marginTop: "var(--space-3)" }}>
-          这个项目还没有音频素材。上传入口还没开，素材库只列出已经就绪的文件。
+          这个项目还没有音频素材。点上面「上传音频」把文件传进来，传完就会出现在这里。
         </p>
       ) : null}
 
@@ -185,6 +222,30 @@ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
     [assets, doc, reportCommandError],
   );
 
+  const handleUpload = useCallback(
+    (file: File): void => {
+      if (assets === null) return;
+      // 三类拒绝放在上传之前：放到 begin 之后会留一条 pending 行，用户看不见但库里占着
+      const plan = planAssetUpload({ fileName: file.name, mimeType: file.type, byteSize: file.size });
+      if (!plan.ok) {
+        reportCommandError("上传素材", plan.reason);
+        return;
+      }
+      setBusy(true);
+      setError(null);
+      void assets.upload(file).then((res) => {
+        setBusy(false);
+        if (!res.ok) {
+          reportCommandError("上传素材", res.error.message);
+          return;
+        }
+        // 重新拉一次列表：新素材的 fileName / 大小 / 时长都由库算，前端不拼这条记录
+        load();
+      });
+    },
+    [assets, load, reportCommandError],
+  );
+
   const handleInsert = useCallback(
     (assetId: string): void => {
       if (assets === null) return;
@@ -225,6 +286,7 @@ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
       loading={items === null && error === null}
       error={error}
       busy={busy}
+      onUpload={handleUpload}
       onInsert={handleInsert}
       onRemove={handleRemove}
       onClose={props.onClose}
