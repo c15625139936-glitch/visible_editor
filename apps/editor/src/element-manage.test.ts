@@ -7,7 +7,15 @@
  */
 import { describe, expect, it } from "vitest";
 import { LIMITS } from "@repo/schema";
-import { NEW_TEXT_TEXT, planElementLock, planElementRemove, planTextElementAdd } from "./element-manage.ts";
+import type { TextElement } from "@repo/schema";
+import {
+  ELEMENT_NAME_MAX,
+  NEW_TEXT_TEXT,
+  planElementDuplicate,
+  planElementLock,
+  planElementRemove,
+  planTextElementAdd,
+} from "./element-manage.ts";
 
 describe("删除", () => {
   it("普通元素可删", () => {
@@ -95,5 +103,75 @@ describe("锁定 / 解锁（ELM-02）", () => {
 
   it("找不到元素拒绝", () => {
     expect(planElementLock({ elements: [], sceneId: s1, elementId: "zz", locked: true }).ok).toBe(false);
+  });
+});
+
+/** 造一块合法的文字元素：复制用例全部基于它，避免每个用例手写 20 个字段 */
+function textElement(overrides: Partial<TextElement> = {}): TextElement {
+  const plan = planTextElementAdd({ sceneId: "s1", elementId: "t1", sceneDurationMs: 3000, elements: [] });
+  if (!plan.ok) throw new Error("基准元素构造失败");
+  return { ...plan.element, ...overrides };
+}
+
+describe("复制元素（ELM-03）", () => {
+  it("复制 = 换个 id 再 add 一次：除 id / 名字 / 错位 / zIndex 外字段原样带走", () => {
+    const src = textElement({ locked: false });
+    const plan = planElementDuplicate({ elements: [src], elementId: "t1", newElementId: "t2" });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    const copy = plan.element;
+    // 联合类型收窄：这条用例只对文字块断言内容字段
+    if (copy.type !== "text") throw new Error("复制品的类型应与源一致");
+    expect(copy.id).toBe("t2");
+    expect(copy.name).toBe(`${src.name ?? "文字"} 副本`);
+    expect(copy.text).toBe(src.text);
+    expect(copy.style).toEqual(src.style);
+    expect(plan.element.timing).toEqual(src.timing);
+    // 错位 0.02，不重叠在源块正上方
+    expect(plan.element.transform.x).toBeCloseTo(src.transform.x + 0.02, 5);
+    expect(plan.element.transform.y).toBeCloseTo(src.transform.y + 0.02, 5);
+    // 落在最上层：源块 zIndex=1 → 副本 2
+    expect(plan.element.zIndex).toBe(src.zIndex + 1);
+  });
+
+  it("错位夹在画布内：贴着右下角的块复制后不越界", () => {
+    const src = textElement({ transform: { x: 0.9, y: 0.9, width: 0.1, height: 0.1, rotation: 0 } });
+    const plan = planElementDuplicate({ elements: [src], elementId: "t1", newElementId: "t2" });
+    if (!plan.ok) return;
+    expect(plan.element.transform.x).toBeLessThanOrEqual(1 - 0.1 + 1e-9);
+    expect(plan.element.transform.y).toBeLessThanOrEqual(1 - 0.1 + 1e-9);
+  });
+
+  it("锁定的源拒绝：复制品若继承了锁定，用户会以为按钮坏了", () => {
+    const src = textElement({ locked: true });
+    const plan = planElementDuplicate({ elements: [src], elementId: "t1", newElementId: "t2" });
+    expect(plan.ok).toBe(false);
+    if (!plan.ok) expect(plan.reason).toContain("先解锁");
+  });
+
+  it("副本一定不带锁定（即使源字段曾经是 true 的路径）", () => {
+    const src = textElement({ locked: false });
+    const plan = planElementDuplicate({ elements: [src], elementId: "t1", newElementId: "t2" });
+    if (!plan.ok) return;
+    expect(plan.element.locked).toBe(false);
+  });
+
+  it("名字超长时截断后缀而不是砍源名（schema max 120）", () => {
+    const src = textElement({ name: "名".repeat(120) });
+    const plan = planElementDuplicate({ elements: [src], elementId: "t1", newElementId: "t2" });
+    if (!plan.ok) return;
+    expect((plan.element.name ?? "").length).toBeLessThanOrEqual(ELEMENT_NAME_MAX);
+    expect(plan.element.name ?? "").toContain("副本");
+  });
+
+  it("元素数到上限拒绝", () => {
+    const src = textElement();
+    const many = Array.from({ length: LIMITS.elementsPerScene - 1 }, () => src);
+    const plan = planElementDuplicate({ elements: [...many, src], elementId: "t1", newElementId: "t2" });
+    expect(plan.ok).toBe(false);
+  });
+
+  it("找不到源元素拒绝", () => {
+    expect(planElementDuplicate({ elements: [], elementId: "zz", newElementId: "t2" }).ok).toBe(false);
   });
 });

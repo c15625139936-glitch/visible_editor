@@ -12,7 +12,7 @@
  *    默认给「新文本」，用户直接往上打字就行。
  */
 import { LIMITS } from "@repo/schema";
-import type { TextElement } from "@repo/schema";
+import type { Element, TextElement } from "@repo/schema";
 
 export type RemovePlan = { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
@@ -123,5 +123,79 @@ export function planElementLock(input: {
   return {
     ok: true,
     command: { kind: "element.flags", sceneId: input.sceneId, elementId: input.elementId, locked: input.locked },
+  };
+}
+
+/** 元素名上限：与 `Element.name` 的 schema 约束一致（max 120） */
+export const ELEMENT_NAME_MAX = 120;
+
+/** 复制时新元素的名字后缀。单独截断后缀、不砍源名，源名可能已贴着上限 */
+const DUPLICATE_SUFFIX = " 副本";
+
+const TYPE_LABELS: Record<Element["type"], string> = {
+  text: "文字",
+  image: "图片",
+  video: "视频",
+  shape: "形状",
+};
+
+/** 复制时相对源元素的错位量：完全重合会让用户以为"点了没反应" */
+const DUPLICATE_OFFSET = 0.02;
+
+export type DuplicateElementPlan =
+  | { readonly ok: true; readonly element: Element }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * 复制元素（`ELM-03`）。命令层没有 `element.duplicate`，也不需要新增一条：
+ * `element.add` 收的就是"一条完整合法元素"，复制 = 把源元素换个 `id` 再 `add` 一次。
+ * 这样逆命令自动成立（`element.remove`），撤销栈一行不用改。
+ *
+ * 四处判断，各有理由：
+ * 1. **找不到**：无效选中（文档刚变过）；
+ * 2. **源已锁定**：复制品若继承 `locked`，用户点完「复制」得到一块动不了的块，只会
+ *    以为按钮坏了；若把副本解锁，又违背"锁定的东西别动"的直觉 —— 所以拒绝并指路先解锁；
+ * 3. **到上限**：`LIMITS.elementsPerScene`，复制会越界；
+ * 4. **错位与夹取**：`x/y` 平移 0.02 但夹在 `[0, 1-宽/高]` 内，否则新块会露到画布外。
+ *
+ * `zIndex` 取场景最大值 +1（与「新建文本」同一条口径：新东西在最上面），
+ * 但副本**不继承** `locked`（同 2 的反面），其余字段原样带走。
+ */
+export function planElementDuplicate(input: {
+  readonly elements: readonly Element[];
+  readonly elementId: string;
+  readonly newElementId: string;
+}): DuplicateElementPlan {
+  const source = input.elements.find((element) => element.id === input.elementId);
+  if (source === undefined) return { ok: false, reason: "找不到要复制的元素" };
+  if (source.locked) return { ok: false, reason: "元素已锁定，先解锁再复制（复制品会立刻可拖动）" };
+  if (input.elements.length >= LIMITS.elementsPerScene) {
+    return {
+      ok: false,
+      reason: `本场景元素已到上限 ${String(LIMITS.elementsPerScene)}，先删一个再复制`,
+    };
+  }
+  let maxZ = 0;
+  for (const element of input.elements) {
+    if (element.zIndex > maxZ) maxZ = element.zIndex;
+  }
+  const label = source.name ?? TYPE_LABELS[source.type];
+  const base = label
+    .slice(0, Math.max(1, ELEMENT_NAME_MAX - DUPLICATE_SUFFIX.length))
+    .trimEnd();
+  const { x, y, width, height } = source.transform;
+  return {
+    ok: true,
+    element: {
+      ...source,
+      id: input.newElementId,
+      name: `${base}${DUPLICATE_SUFFIX}`,
+      transform: {
+        ...source.transform,
+        x: Math.min(x + DUPLICATE_OFFSET, Math.max(0, 1 - width)),
+        y: Math.min(y + DUPLICATE_OFFSET, Math.max(0, 1 - height)),
+      },
+      zIndex: Math.min(10000, maxZ + 1),
+    },
   };
 }
