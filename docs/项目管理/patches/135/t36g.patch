@@ -1,0 +1,355 @@
+diff --git a/apps/editor/src/TopBar.tsx b/apps/editor/src/TopBar.tsx
+index ed13f48..2a51107 100644
+--- a/apps/editor/src/TopBar.tsx
++++ b/apps/editor/src/TopBar.tsx
+@@ -17,6 +17,7 @@ import {
+   localPreviewUrl,
+   shareBlocker,
+   shareButtonLabel,
++  shareCreatedNote,
+   shareModeOf,
+   shareUrl,
+ } from "./share-flow.ts";
+@@ -81,7 +82,12 @@ export function TopBar(props: TopBarProps): ReactNode {
+   /** 分享这条线的即时反馈：阻断原因 / 失败原文 / 成功后的版本号，都落在这里 */
+   const [shareNote, setShareNote] = useState<string | null>(null);
+   /** 当前生效的那一条令牌（T36-e）。它决定按钮是「生成」还是「撤回」 */
+-  const [liveToken, setLiveToken] = useState<{ token: string; docVersion: number } | null>(null);
++  /** T36-g：多带一个 expiresAtMs（null = 旧链接不限期），顶栏要分开说两种话 */
++  const [liveToken, setLiveToken] = useState<{
++    token: string;
++    docVersion: number;
++    expiresAtMs: number | null;
++  } | null>(null);
+   const [revoking, setRevoking] = useState(false);
+   // 主题是「界面偏好」不是「作品数据」：只落 localStorage，不进 doc、不进撤销栈
+   const [theme, setTheme] = useState<ThemeName>(() => readStoredTheme(window.localStorage));
+@@ -131,7 +137,10 @@ export function TopBar(props: TopBarProps): ReactNode {
+     void share.live().then((result) => {
+       if (cancelled || !result.ok) return;
+       setLiveToken(result.data);
+-      if (result.data !== null) setShareNote(liveTokenNote(result.data.token, result.data.docVersion));
++      if (result.data !== null)
++        setShareNote(
++          liveTokenNote(result.data.token, result.data.docVersion, result.data.expiresAtMs),
++        );
+     });
+     return () => {
+       cancelled = true;
+@@ -163,11 +172,13 @@ export function TopBar(props: TopBarProps): ReactNode {
+       setShareNote(`生成分享链接失败：${result.error.message}`);
+       return;
+     }
+-    setLiveToken({ token: result.data.token, docVersion: result.data.version });
++    setLiveToken({
++      token: result.data.token,
++      docVersion: result.data.version,
++      expiresAtMs: result.data.expiresAtMs,
++    });
+     copyText(shareUrl(PLAYER_BASE, result.data.token));
+-    setShareNote(
+-      `已生成分享链接（钉在 v${String(result.data.version)}）；按钮会变成「撤回分享链接」，点它旧链接立即失效`,
+-    );
++    setShareNote(shareCreatedNote(result.data.version, result.data.expiresAtMs));
+   };
+ 
+   /**
+diff --git a/apps/editor/src/app-provider.tsx b/apps/editor/src/app-provider.tsx
+index a204fb7..4f59988 100644
+--- a/apps/editor/src/app-provider.tsx
++++ b/apps/editor/src/app-provider.tsx
+@@ -24,6 +24,7 @@ import { getFieldValue, setFieldValue } from "@repo/element-spec";
+ import { applyCommand, createStore } from "@repo/editor-core";
+ import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
+ import { createAutosave, isShareTokenLive, readDraft } from "@repo/data";
++import { shareExpiresAt } from "./share-flow.ts";
+ import type {
+   AssetPublicUrl,
+   AssetSummary,
+@@ -178,9 +179,17 @@ export type VersionHistorySource = {
+ export type ShareSource = {
+   /** 当前会话基线版本（0 = 云端尚未建行） */
+   readonly currentVersion: () => number;
+-  readonly create: () => Promise<DataResult<{ readonly token: string; readonly version: number }>>;
++  readonly create: () => Promise<
++    DataResult<{ readonly token: string; readonly version: number; readonly expiresAtMs: number }>
++  >;
+   /** 当前生效的那一条令牌（没有则 null）。一项目一活令牌，所以这是全量而不是"第一页" */
+-  readonly live: () => Promise<DataResult<{ readonly token: string; readonly docVersion: number } | null>>;
++  /**
++   * `expiresAtMs` 原样回传（T36-g）：null = 历史链接（不限期），数字 = 到期时刻。
++   * 界面据此分开说两种话——把老链接也说成"7 天内有效"是撒谎。
++   */
++  readonly live: () => Promise<
++    DataResult<{ readonly token: string; readonly docVersion: number; readonly expiresAtMs: number | null } | null>
++  >;
+   /** 撤回指定令牌；已撤回过的令牌再撤会得到 NOT_FOUND，界面据此换文案而不是报错重试 */
+   readonly revoke: (token: string) => Promise<DataResult<void>>;
+ };
+@@ -411,9 +420,15 @@ export function EditorProvider({
+             error: { code: "VALIDATION" as const, message: "作品尚未保存到云端，无法生成分享链接" },
+           };
+         }
+-        const res = await ops.create(target.projectId, docVersion);
++        // T36-g：新链接默认 7 天。到期时刻取**调用这一刻**，与 docVersion 同一个时点；
++        // 不能提前算好缓存，否则"有效期"会从某个更早的时刻开始数。
++        const expiresAtMs = shareExpiresAt(Date.now());
++        const res = await ops.create(target.projectId, docVersion, expiresAtMs);
+         if (!res.ok) return res;
+-        return { ok: true as const, data: { token: res.data.token, version: res.data.docVersion } };
++        return {
++          ok: true as const,
++          data: { token: res.data.token, version: res.data.docVersion, expiresAtMs },
++        };
+       },
+       // 一项目一活令牌（部分唯一索引），所以这里不翻页：取最近几条，按 isShareTokenLive 挑。
+       // 时钟由调用方给（Date.now()），不读库里的"当前时间"——本地栈的时区/时钟不该影响判定。
+@@ -423,7 +438,10 @@ export function EditorProvider({
+         const row = res.data.find((record) => isShareTokenLive(record, Date.now()));
+         return {
+           ok: true as const,
+-          data: row === undefined ? null : { token: row.token, docVersion: row.docVersion },
++          data:
++            row === undefined
++              ? null
++              : { token: row.token, docVersion: row.docVersion, expiresAtMs: row.expiresAtMs },
+         };
+       },
+       revoke: async (token) => {
+diff --git a/apps/editor/src/main.tsx b/apps/editor/src/main.tsx
+index 028d87c..889e3db 100644
+--- a/apps/editor/src/main.tsx
++++ b/apps/editor/src/main.tsx
+@@ -91,7 +91,8 @@ void loadEditorDoc({
+           }),
+       },
+       share: {
+-        create: (pid, docVersion) => api.createShareToken({ projectId: pid, docVersion }),
++        create: (pid, docVersion, expiresAtMs) =>
++          api.createShareToken({ projectId: pid, docVersion, expiresAtMs }),
+         list: (pid, limit) => api.listShareTokens(pid, limit),
+         revoke: (token) => api.revokeShareToken(token),
+       },
+diff --git a/apps/editor/src/save-session.ts b/apps/editor/src/save-session.ts
+index a7d99f8..efd1268 100644
+--- a/apps/editor/src/save-session.ts
++++ b/apps/editor/src/save-session.ts
+@@ -42,7 +42,15 @@ export interface VersionHistoryOps {
+  * 按 `isShareTokenLive` 挑出唯一的那条，`revoke` 拿到的就是这条的 token。
+  */
+ export interface ShareOps {
+-  readonly create: (projectId: string, docVersion: number) => Promise<DataResult<ShareTokenRecord>>;
++  /**
++   * T36-g：`expiresAtMs` 由调用方给（新链接 = 现在 + 7 天）。
++   * 数据层的默认仍然是 null，界面对老链接照样显示「不限期」。
++   */
++  readonly create: (
++    projectId: string,
++    docVersion: number,
++    expiresAtMs: number | null,
++  ) => Promise<DataResult<ShareTokenRecord>>;
+   readonly list: (projectId: string, limit?: number) => Promise<DataResult<ShareTokenRecord[]>>;
+   readonly revoke: (token: string) => Promise<DataResult<ShareTokenRecord>>;
+ }
+diff --git a/apps/editor/src/share-flow.test.ts b/apps/editor/src/share-flow.test.ts
+index 0386761..8fe8c4c 100644
+--- a/apps/editor/src/share-flow.test.ts
++++ b/apps/editor/src/share-flow.test.ts
+@@ -6,13 +6,17 @@ import { describe, expect, it } from "vitest";
+ import type { AutosaveStatus } from "@repo/data";
+ import {
+   SHARE_LABEL,
++  SHARE_TOKEN_TTL_MS,
+   SHARE_LOCAL_LABEL,
+   SHARE_REVOKE_LABEL,
+   SHARE_REVOKED_NOTE,
++  formatExpiresAt,
+   liveTokenNote,
+   localPreviewUrl,
+   shareBlocker,
+   shareButtonLabel,
++  shareCreatedNote,
++  shareExpiresAt,
+   shareModeOf,
+   shareUrl,
+   shortToken,
+@@ -89,8 +93,30 @@ describe("T36-e 分享按钮三态", () => {
+   it("短号只留头尾，且说明里带钉住的版本", () => {
+     const token = "a".repeat(68) + "1234";
+     expect(shortToken(token)).toBe("aaaa…1234");
+-    expect(liveTokenNote(token, 7)).toContain("v7");
+-    expect(liveTokenNote(token, 7)).not.toContain(token);
++    expect(liveTokenNote(token, 7, null)).toContain("v7");
++    expect(liveTokenNote(token, 7, null)).not.toContain(token);
++  });
++
++  it("限时链接说明里带到期时刻；旧链接（不限期）必须直说，不能伪装成 7 天", () => {
++    const token = "a".repeat(68) + "1234";
++    const expiring = liveTokenNote(token, 7, 1_700_000_000_000);
++    expect(expiring).toContain("有效期至");
++    expect(expiring).toContain(formatExpiresAt(1_700_000_000_000));
++    // 到期时刻的格式固定到分钟：yyyy-MM-dd HH:mm，本地时区
++    expect(formatExpiresAt(1_700_000_000_000)).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
++
++    const legacy = liveTokenNote(token, 7, null);
++    expect(legacy).toContain("不限期");
++    expect(legacy).not.toContain("有效期至");
++  });
++
++  it("新链接默认 7 天：TTL 是 7×24h，且到期时刻 = 现在 + TTL", () => {
++    expect(SHARE_TOKEN_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
++    expect(shareExpiresAt(1_000)).toBe(1_000 + SHARE_TOKEN_TTL_MS);
++    const note = shareCreatedNote(3, 1_000 + SHARE_TOKEN_TTL_MS);
++    expect(note).toContain("v3");
++    expect(note).toContain("有效期至");
++    expect(note).toContain("撤回");
+   });
+ 
+   it("撤回之后的反馈必须说明旧链接会失效（内联告知它就是功能）", () => {
+diff --git a/apps/editor/src/share-flow.ts b/apps/editor/src/share-flow.ts
+index fbbe8d3..3dd981f 100644
+--- a/apps/editor/src/share-flow.ts
++++ b/apps/editor/src/share-flow.ts
+@@ -51,9 +51,54 @@ export function shortToken(token: string): string {
+   return token.length <= 12 ? token : `${token.slice(0, 4)}…${token.slice(-4)}`;
+ }
+ 
+-/** 生效中的令牌说明：必须带上钉住的版本，否则用户无从判断分享的是哪一版 */
+-export function liveTokenNote(token: string, docVersion: number): string {
+-  return `当前在生效：${shortToken(token)}（钉在 v${String(docVersion)}）`;
++/**
++ * T36-g 分享令牌的默认有效期：**7 天**。
++ *
++ * 为什么不是"不限期"：令牌是**能打开作品的凭据**。永久链接一旦被转发出去就再也收不回——
++ * 撤回只在用户自己想起来时才发生。7 天覆盖"发出去、对方过几天再看"的真实场景，
++ * 又不至于让一条链接在半年后仍然能打开用户的作品。
++ *
++ * 为什么放在界面层而不是数据层：库里现存令牌（含本项目所有历史行）都是
++ * `expiresAtMs: null`（不限期），数据层的**默认必须保持 null**，否则会静默改写历史语义；
++ * "新生成的默认 7 天"是产品决定，由调用方显式传 `expiresAtMs`。
++ * 于是两类链接在界面上必须分开说：新链接「有效期至 X」，旧链接「不限期」。
++ * 写死"7 天内有效"会撒谎——那对老链接不成立。
++ */
++export const SHARE_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
++
++/** 新建令牌的到期时刻（毫秒）。纯加法，便于单测把"7 天"这个数钉死 */
++export function shareExpiresAt(nowMs: number): number {
++  return nowMs + SHARE_TOKEN_TTL_MS;
++}
++
++function pad2(n: number): string {
++  return n < 10 ? `0${String(n)}` : String(n);
++}
++
++/**
++ * 到期时刻的可读形式 `YYYY-MM-DD HH:mm`，**取本地时区**：
++ * "什么时候失效"是给人看的，用户换算 UTC 只会更难判断。
++ * 只到分钟——秒位对"还能用多久"没有意义，却会让文案多出 5 个字符。
++ */
++export function formatExpiresAt(expiresAtMs: number): string {
++  const d = new Date(expiresAtMs);
++  return `${String(d.getFullYear())}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
++}
++
++/**
++ * 生效中的令牌说明：必须带上钉住的版本**和还能用多久**。
++ * 少了版本，用户不知道分享的是哪一版；少了到期，不知道这条链接什么时候会自己失效。
++ * `expiresAtMs === null` 是历史行（不限期），必须直说"旧链接"，不能伪装成 7 天。
++ */
++export function liveTokenNote(token: string, docVersion: number, expiresAtMs: number | null): string {
++  const pinned = `当前在生效：${shortToken(token)}（钉在 v${String(docVersion)}）`;
++  if (expiresAtMs === null) return `${pinned}　旧链接：不限期`;
++  return `${pinned}　有效期至 ${formatExpiresAt(expiresAtMs)}`;
++}
++
++/** 刚生成完的那句：同样要说清"钉在哪一版、哪天失效"，否则用户只有"生成成功"没有"生成到什么时候" */
++export function shareCreatedNote(docVersion: number, expiresAtMs: number): string {
++  return `已生成分享链接（钉在 v${String(docVersion)}，有效期至 ${formatExpiresAt(expiresAtMs)}）；按钮会变成「撤回分享链接」，点它旧链接立即失效`;
+ }
+ 
+ export const SHARE_REVOKED_NOTE = "已撤回：旧链接现在打开会显示「已失效或已被撤回」";
+diff --git a/apps/editor/src/share-token.test.tsx b/apps/editor/src/share-token.test.tsx
+index 32ee41f..2bc90d2 100644
+--- a/apps/editor/src/share-token.test.tsx
++++ b/apps/editor/src/share-token.test.tsx
+@@ -17,6 +17,7 @@ import type { Root } from "react-dom/client";
+ import type { Doc } from "@repo/schema";
+ import type { DataResult, DocRecord, ShareTokenRecord } from "@repo/data";
+ import { App } from "./App.tsx";
++import { SHARE_TOKEN_TTL_MS } from "./share-flow.ts";
+ import { INITIAL_DOC } from "./fixture.ts";
+ import type { SaveTarget } from "./save-session.ts";
+ 
+@@ -54,7 +55,7 @@ function okRec(doc: Doc, version: number): DataResult<DocRecord> {
+ }
+ 
+ interface Harness {
+-  readonly creates: Array<readonly [string, number]>;
++  readonly creates: Array<readonly [string, number, number | null]>;
+   readonly revokes: string[];
+   readonly target: SaveTarget;
+ }
+@@ -65,7 +66,7 @@ function makeTarget(options: {
+   /** 库里已存在的生效令牌（`null` = 没有） */
+   readonly liveToken?: string | null;
+ }): Harness {
+-  const creates: Array<readonly [string, number]> = [];
++  const creates: Array<readonly [string, number, number | null]> = [];
+   const revokes: string[] = [];
+   const api = {
+     getDoc: async (): Promise<DataResult<DocRecord>> =>
+@@ -77,8 +78,12 @@ function makeTarget(options: {
+   };
+   const liveToken = options.liveToken ?? null;
+   const share = {
+-    create: async (projectId: string, docVersion: number): Promise<DataResult<ShareTokenRecord>> => {
+-      creates.push([projectId, docVersion] as const);
++    create: async (
++      projectId: string,
++      docVersion: number,
++      expiresAtMs: number | null,
++    ): Promise<DataResult<ShareTokenRecord>> => {
++      creates.push([projectId, docVersion, expiresAtMs] as const);
+       return {
+         ok: true,
+         data: {
+@@ -87,7 +92,8 @@ function makeTarget(options: {
+           docVersion,
+           createdAtMs: 1000,
+           revokedAtMs: null,
+-          expiresAtMs: null,
++          // 回传建令牌时给的到期时刻：界面据此说"有效期至 X"，不是自己另算一遍
++          expiresAtMs,
+         },
+       };
+     },
+@@ -187,11 +193,19 @@ describe("T36-c 顶栏分享入口", () => {
+     await clickShare();
+     await settle();
+ 
+-    expect(harness.creates).toEqual([["demo", BASELINE]]);
++    // T36-g：第三个参数必须是"现在 + 7 天"，不是 null（那是一条永不失效的链接）
++    expect(harness.creates.length).toBe(1);
++    const [projectId, docVersion, expiresAtMs] = harness.creates[0]!;
++    expect([projectId, docVersion]).toEqual(["demo", BASELINE]);
++    if (expiresAtMs === null) throw new Error("新生成的链接不能是不限期（那是老链接的语义）");
++    expect(expiresAtMs - Date.now()).toBeGreaterThan(SHARE_TOKEN_TTL_MS - 60_000);
++    expect(expiresAtMs - Date.now()).toBeLessThan(SHARE_TOKEN_TTL_MS + 5_000);
+     expect(prompts.length).toBe(1);
+     expect(prompts[0]).toContain("/?s=tok-3");
+     expect(prompts[0]).not.toContain("doc=");
+     expect(note()).toContain("v3");
++    // 新建的就是限时链接：反馈里有到期时刻，用户才知道什么时候会失效
++    expect(note()).toContain("有效期至");
+   });
+ 
+   it("③ 云端还没建行（版本 0）：拦住并给原因，不建令牌", async () => {
+@@ -217,6 +231,8 @@ describe("T36-c 顶栏分享入口", () => {
+     expect(shareButton().textContent).toBe("撤回分享链接");
+     // 进页面就该说清「哪一条在生效、钉的哪一版」，否则用户无从判断分享出去的是什么
+     expect(note()).toContain("v3");
++    // 历史令牌是 null = 不限期：这里必须直说，不能把它也说成"7 天内有效"
++    expect(note()).toContain("不限期");
+ 
+     await clickShare();
+     await settle();

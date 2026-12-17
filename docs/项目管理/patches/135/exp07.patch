@@ -1,0 +1,255 @@
+diff --git a/apps/player/src/App.tsx b/apps/player/src/App.tsx
+index e76b306..403e3d8 100644
+--- a/apps/player/src/App.tsx
++++ b/apps/player/src/App.tsx
+@@ -17,7 +17,15 @@ import { createClock, createMixer, locateFrame, resolveScene } from "@repo/engin
+ import type { AudioReading, Clock, Mixer } from "@repo/engine";
+ import type { Doc } from "@repo/schema";
+ import type { AudioAdapter, ExportProgress } from "@repo/renderer";
+-import { createAudioAdapter, SceneRenderer, ExportCancelledError, exportVideo, planFrames } from "@repo/renderer";
++import {
++  createAudioAdapter,
++  EXPORT_BITRATE,
++  EXPORT_FPS,
++  ExportCancelledError,
++  exportVideo,
++  planFrames,
++  SceneRenderer,
++} from "@repo/renderer";
+ import type { DocResult } from "./doc-source.ts";
+ import { exportProgressText } from "./export-status.ts";
+ 
+@@ -51,8 +59,9 @@ const STAGE_STYLE: CSSProperties = {
+ const ERROR_STYLE: CSSProperties = { padding: 16, fontFamily: "system-ui, sans-serif" };
+ const PRE_STYLE: CSSProperties = { whiteSpace: "pre-wrap" };
+ 
+-const EXPORT_FPS = 30;
+-const EXPORT_BITRATE = 2_000_000;
++// 导出帧率/码率从 @repo/renderer 取（唯一来源），不在本地再抄一遍：
++// 抄出来的常量会和 e2e 判据、生产 exporter 慢慢漂成三个值。
++
+ const monotonic = (): number => performance.now();
+ 
+ interface AppProps {
+diff --git a/e2e/harness/entry.ts b/e2e/harness/entry.ts
+index ea06b5b..db79de0 100644
+--- a/e2e/harness/entry.ts
++++ b/e2e/harness/entry.ts
+@@ -7,7 +7,13 @@
+  */
+ import { parseDoc, type Doc } from "@repo/schema";
+ import { locateFrame, resolveScene } from "@repo/engine";
+-import { renderFrameAt, renderToCanvas, type FrameTarget } from "@repo/renderer";
++import {
++  EXPORT_BACKPRESSURE_POLL_MS,
++  EXPORT_BENCH_QUEUE_LIMIT,
++  renderFrameAt,
++  renderToCanvas,
++  type FrameTarget,
++} from "@repo/renderer";
+ 
+ const HARNESS_DOC: Doc = parseDoc({
+   version: 1,
+@@ -146,11 +152,13 @@ interface FrameHarnessEncodeResult {
+ /**
+  * 排队超过这个数就等它消化：无限堆内存会把编码耗时变成 GC 耗时。
+  *
+- * T40-d 从 8 提到 16：T40-c 的读数里 `queuePeak` 到了 82/90，说明这条 8 的阈值几乎全程触发，
+- * 每帧都要 `setTimeout(4ms)`——那不是背压，是**人为饿编码器**，量出来的单帧成本里混进了定时器。
+- * 提到 16 之后只有队列真的堆起来才等，读数才更接近"编码器自己有多快"。
++ * **这里用 `EXPORT_BENCH_QUEUE_LIMIT`（16），不是生产导出的 8**：T40-c 的读数里
++ * `queuePeak` 到了 82/90，说明 8 在基准里几乎全程触发，每帧都 `setTimeout(4ms)`——
++ * 那不是背压，是**人为饿编码器**，量出来的单帧成本里混进了定时器。
++ * 16 只放宽测量，不动生产语义。两个数都在 `@repo/renderer` 的 `export-budget.ts` 里，
++ * 故意不等，理由见那边文件头。
+  */
+-const ENCODE_QUEUE_LIMIT = 16;
++const ENCODE_QUEUE_LIMIT = EXPORT_BENCH_QUEUE_LIMIT;
+ 
+ /**
+  * 真编码成本（T40-c）。
+@@ -220,7 +228,8 @@ async function encodeFrames(options: FrameHarnessEncodeOptions): Promise<FrameHa
+       frame.close();
+       const queue = encoder.encodeQueueSize;
+       if (queue > queuePeak) queuePeak = queue;
+-      if (queue > ENCODE_QUEUE_LIMIT) await new Promise((resolve) => setTimeout(resolve, 4));
++      if (queue > ENCODE_QUEUE_LIMIT)
++        await new Promise((resolve) => setTimeout(resolve, EXPORT_BACKPRESSURE_POLL_MS));
+     }
+     await encoder.flush();
+     const encodeMs = performance.now() - startedAt;
+diff --git a/e2e/t40-encode-budget.spec.ts b/e2e/t40-encode-budget.spec.ts
+index 8516009..4600a83 100644
+--- a/e2e/t40-encode-budget.spec.ts
++++ b/e2e/t40-encode-budget.spec.ts
+@@ -25,6 +25,7 @@
+  */
+ import { expect, test } from "@playwright/test";
+ 
++import { EXPORT_BITRATE, EXPORT_FPS, frameBudgetMs } from "@repo/renderer";
+ import { FRAME_HARNESS_URL } from "./env.ts";
+ import { makeFrameBudgetDoc } from "./frame-budget-doc.ts";
+ 
+@@ -32,8 +33,10 @@ const WIDTH = 1920;
+ const HEIGHT = 1080;
+ const WIDE_WIDTH = 1280;
+ const WIDE_HEIGHT = 720;
+-const FPS = 30;
+-const BITRATE = 2_000_000;
++// 帧率/码率从 @repo/renderer 取（唯一来源）：此前这里是"与播放页同值"的人眼约定，
++// 一旦播放页改了，判据会静默量另一条路。
++const FPS = EXPORT_FPS;
++const BITRATE = EXPORT_BITRATE;
+ const COUNT = 90;
+ const DISTINCT = 12;
+ const ROUNDS = 3;
+@@ -47,7 +50,7 @@ const ROUNDS = 3;
+ const WIDE_ROUNDS = 3;
+ /** 与播放页 `EXPORT_BITRATE` / `EXPORT_FPS` 同值：这里量的是真导出那条路 */
+ const ELEMENT_COUNT = Number(process.env["FRAME_BUDGET_ELEMENTS"] ?? 60);
+-const FRAME_BUDGET_MS = 1000 / FPS;
++const FRAME_BUDGET_MS = frameBudgetMs(FPS);
+ /**
+  * T40-e 判据：热态**最好一轮**不得超过帧预算的一半。
+  *
+diff --git a/packages/renderer/src/export/export-budget.test.ts b/packages/renderer/src/export/export-budget.test.ts
+new file mode 100644
+index 0000000..cc80714
+--- /dev/null
++++ b/packages/renderer/src/export/export-budget.test.ts
+@@ -0,0 +1,45 @@
++/**
++ * 导出口径（T40-i）：这几个数字以前散在三处、还会被"统一"成错的那一个。
++ * 这里钉两件事——值本身，以及**两个队列阈值故意不等**这件事不许被顺手改掉。
++ */
++import { describe, expect, it } from "vitest";
++import {
++  EXPORT_BACKPRESSURE_POLL_MS,
++  EXPORT_BACKPRESSURE_QUEUE_LIMIT,
++  EXPORT_BENCH_QUEUE_LIMIT,
++  EXPORT_BITRATE,
++  EXPORT_FPS,
++  frameBudgetMs,
++} from "./export-budget.ts";
++
++describe("导出预算常量", () => {
++  it("帧率与码率是产品已确认的值（30fps / 2Mbps）", () => {
++    expect(EXPORT_FPS).toBe(30);
++    expect(EXPORT_BITRATE).toBe(2_000_000);
++  });
++
++  it("帧预算 = 1000/fps，1080p30 约 33.3ms", () => {
++    expect(frameBudgetMs()).toBeCloseTo(33.333, 2);
++    expect(frameBudgetMs(60)).toBeCloseTo(16.667, 2);
++  });
++
++  it("2Mbps@30fps 的单帧上限约 8.3KiB：实测 4.4KiB 说明码率不是当前约束", () => {
++    const bytesPerFrameCeiling = EXPORT_BITRATE / 8 / EXPORT_FPS;
++    expect(bytesPerFrameCeiling).toBeCloseTo(8333, 0);
++    const measuredBytesPerFrame = 4.4 * 1024;
++    expect(measuredBytesPerFrame).toBeLessThan(bytesPerFrameCeiling);
++  });
++
++  it("生产背压 8 / 基准 16：故意不等，谁想「统一」它们都会把一边弄错", () => {
++    expect(EXPORT_BACKPRESSURE_QUEUE_LIMIT).toBe(8);
++    expect(EXPORT_BENCH_QUEUE_LIMIT).toBe(16);
++    expect(EXPORT_BENCH_QUEUE_LIMIT).toBeGreaterThan(EXPORT_BACKPRESSURE_QUEUE_LIMIT);
++    // 基准阈值必须低于实测峰值（82/90），否则等于没开背压
++    expect(EXPORT_BENCH_QUEUE_LIMIT).toBeLessThan(82);
++  });
++
++  it("轮询间隔是正数且不超过一帧预算：等太久会让编码器真的停转", () => {
++    expect(EXPORT_BACKPRESSURE_POLL_MS).toBeGreaterThan(0);
++    expect(EXPORT_BACKPRESSURE_POLL_MS).toBeLessThan(frameBudgetMs());
++  });
++});
+diff --git a/packages/renderer/src/export/export-budget.ts b/packages/renderer/src/export/export-budget.ts
+new file mode 100644
+index 0000000..deb2943
+--- /dev/null
++++ b/packages/renderer/src/export/export-budget.ts
+@@ -0,0 +1,44 @@
++/**
++ * 导出参数与背压口径的**唯一来源**（T40-i / `EXP-07`）。
++ *
++ * 为什么值得单独一个模块：这几个数字此前散在三处——播放页 `App.tsx` 两个本地
++ * `const`、`e2e/t40-encode-budget.spec.ts` 里又抄一遍（注释写着"与播放页同值，
++ * 靠人眼保持一致"）、生产 `exporter.ts` 一个 8、测量 harness 一个 16。
++ * 结果是**文档里"确认了 16"，生产代码里是 8**，两者谁也没错，却没人说得清。
++ *
++ * 现在把它们收在这里，并**明确区分两个不同的队列阈值**：
++ *
++ * - `EXPORT_BACKPRESSURE_QUEUE_LIMIT = 8`（**生产**）：真导出时排队超过 8 帧就等它消化。
++ *   导出是用户等着的交互，内存与首帧延迟都要紧；8 帧 × 4.4KiB ≈ 35KiB 的缓冲，
++ *   足够吸收编码抖动，又不会把用户的 TAB 拖进 GC。
++ * - `EXPORT_BENCH_QUEUE_LIMIT = 16`（**只有测量用**）：`T40-c` 的读数里 `queuePeak`
++ *   到过 82/90，说明 8 这个阈值在基准里几乎全程触发，每帧都 `setTimeout(4)`——
++ *   那不是背压，是**人为饿编码器**，量出来的单帧成本混进了定时器开销。
++ *   提到 16 只放宽基准，不动生产语义。
++ *
++ * 这两个数**故意不相等**。谁想"统一"它们，先回答一句：你要统一的是用户的等待，
++ * 还是基准的可比性？答案不同，数字就该不同。
++ */
++
++/** 导出帧率。成片标准；显示路径另有 60fps 活性判据，两条分开测，不互相冒充。 */
++export const EXPORT_FPS = 30;
++
++/**
++ * 导出码率上限。实测 4.4KiB/帧 × 30fps ≈ 1.05Mbps，说明编码器远没顶到这个值——
++ * 它是**安全余量**，不是当前约束；等真有大动态画面（镜头推拉、粒子）再据读数重定。
++ */
++export const EXPORT_BITRATE = 2_000_000;
++
++/** 生产导出的队列背压阈值（见文件头：与基准的 16 不是同一个东西） */
++export const EXPORT_BACKPRESSURE_QUEUE_LIMIT = 8;
++
++/** 只有测量路径用的宽松阈值（见文件头） */
++export const EXPORT_BENCH_QUEUE_LIMIT = 16;
++
++/** 背压轮询间隔。4ms 是 `setTimeout` 在浏览器里能给的最小档之一，再小只会空转 */
++export const EXPORT_BACKPRESSURE_POLL_MS = 4;
++
++/** 一帧的预算（毫秒）= 1000 / fps。判据里所有"占预算多少"都以它为分母 */
++export function frameBudgetMs(fps: number = EXPORT_FPS): number {
++  return 1000 / fps;
++}
+diff --git a/packages/renderer/src/export/exporter.ts b/packages/renderer/src/export/exporter.ts
+index a1f86dd..1eb6380 100644
+--- a/packages/renderer/src/export/exporter.ts
++++ b/packages/renderer/src/export/exporter.ts
+@@ -44,10 +44,12 @@ export type { FrameTarget } from "../renderToCanvas";
+ 
+ /** 导出固定 dpr = 1：不做 2× 高清，避免像素门禁与预览 dpr 混在一起（§10 偏离 3） */
+ const EXPORT_DPR = 1;
+-/** 编码器排队超过这个数就等它消化，不无限堆内存 */
+-const BACKPRESSURE_QUEUE_LIMIT = 8;
+-/** 背压轮询间隔 */
+-const BACKPRESSURE_POLL_MS = 4;
++// 背压口径从 export-budget 取（唯一来源）：生产用 8、基准 harness 用 16，两者故意不等，
++// 理由写在 export-budget.ts 的文件头。不要把这两个数在本地再抄一遍。
++import {
++  EXPORT_BACKPRESSURE_POLL_MS as BACKPRESSURE_POLL_MS,
++  EXPORT_BACKPRESSURE_QUEUE_LIMIT as BACKPRESSURE_QUEUE_LIMIT,
++} from "./export-budget.ts";
+ const EXPORT_MIME_TYPE = "video/webm";
+ /** WebM 里 Duration 元素的字节头：ID 0x4489 + size 0x88（8 字节 VINT） */
+ const DURATION_ELEMENT_PREFIX: readonly number[] = [0x44, 0x89, 0x88];
+diff --git a/packages/renderer/src/index.ts b/packages/renderer/src/index.ts
+index 261c829..a2822c6 100644
+--- a/packages/renderer/src/index.ts
++++ b/packages/renderer/src/index.ts
+@@ -27,6 +27,14 @@ export {
+   videoRenderer,
+ } from "./renderers";
+ export type { ElementRendererFn, RegisteredElementRenderer } from "./renderers";
++export {
++  EXPORT_BACKPRESSURE_POLL_MS,
++  EXPORT_BACKPRESSURE_QUEUE_LIMIT,
++  EXPORT_BENCH_QUEUE_LIMIT,
++  EXPORT_BITRATE,
++  EXPORT_FPS,
++  frameBudgetMs,
++} from "./export/export-budget";
+ export { planFrames, totalDuration } from "./frames";
+ export type { FramePlanOptions } from "./frames";
+ export { renderToCanvas } from "./renderToCanvas";
