@@ -21,6 +21,7 @@ import {
   readKeyframeEasing,
   readKeyframeValue,
 } from "@repo/editor-ui";
+import { uniqueElementId } from "@repo/editor-core";
 import { useEditor } from "./app-provider.tsx";
 
 const PANEL_STYLE: CSSProperties = {
@@ -30,6 +31,8 @@ const PANEL_STYLE: CSSProperties = {
   borderLeft: "var(--border-width) solid var(--color-border)",
   backgroundColor: "var(--color-bg-surface)",
 };
+
+import { planElementRemove, planTextElementAdd } from "./element-manage.ts";
 
 const EMPTY_STYLE: CSSProperties = {
   color: "var(--color-text-muted)",
@@ -95,6 +98,9 @@ export function InspectorPanel(): ReactNode {
     reportCommandError,
     selectedElement,
     patchField,
+    scene,
+    selectedElementId,
+    select,
   } = useEditor();
 
   const keyframe =
@@ -285,7 +291,30 @@ export function InspectorPanel(): ReactNode {
         {audioEditor}
         {keyframeEditor === null && audioEditor === null ? (
           <div data-role="editor-inspector-empty" style={EMPTY_STYLE}>
-            未选中元素
+            <p style={{ margin: 0 }}>未选中元素</p>
+            <button
+              type="button"
+              data-role="element-add-text"
+              style={{ marginTop: "var(--space-2)", border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+              onClick={() => {
+                const plan = planTextElementAdd({
+                  sceneId: scene.id,
+                  elementId: uniqueElementId(scene, "text"),
+                  sceneDurationMs: scene.duration,
+                  elements: scene.elements,
+                });
+                if (!plan.ok) {
+                  reportCommandError("新建文本", plan.reason);
+                  return;
+                }
+                // 新建后立刻选中它：用户下一步一定是改文字/改位置，不该再点一次
+                if (applyDocCommands([{ kind: "element.add", sceneId: scene.id, element: plan.element }], "element.add")) {
+                  select(plan.element.id);
+                }
+              }}
+            >
+              新建文本
+            </button>
           </div>
         ) : null}
       </aside>
@@ -297,6 +326,26 @@ export function InspectorPanel(): ReactNode {
     <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
       {keyframeEditor}
       {audioEditor}
+      <section data-role="element-actions" style={{ display: "flex", gap: "var(--space-2)", paddingBottom: "var(--space-2)" }}>
+        <button
+          type="button"
+          data-role="element-remove"
+          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+          onClick={() => {
+            const plan = planElementRemove({ elements: scene.elements, elementId: elementId });
+            if (!plan.ok) {
+              reportCommandError("删除元素", plan.reason);
+              return;
+            }
+            // 删完清空选中：右栏还指着已删元素会显示上一次的快照
+            if (applyDocCommands([{ kind: "element.remove", sceneId: scene.id, elementId }], "element.remove")) {
+              select(null);
+            }
+          }}
+        >
+          删除元素
+        </button>
+      </section>
       <Inspector
         element={selectedElement}
         type={selectedElement.type}
