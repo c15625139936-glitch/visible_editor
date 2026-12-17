@@ -85,6 +85,34 @@ test("视觉基线：首页 / 选中元素 / 模板面板", async ({ page }) => 
   await page.mouse.move(0, 0);
   await expect(page).toHaveScreenshot("editor-selected.png", { animations: "disabled" });
 
+  /**
+   * 多选态（`VIS-02`）：第四十八刀给右栏加了「删除 N 个 / 复制 N 个」的批量行，
+   * 但它是 `selectedElementIds.length > 1` 的条件分支——三张既有基线分别是
+   * 无选中 / 单选 / 模板模态，**一张都进不去那条分支**，于是批量行此前没有任何视觉守卫。
+   * 这里补第四张，钉住"两个元素选中时右栏长什么样"。
+   *
+   * Shift + 点第二个元素：与 `t15b-marquee` 同一条路径（加选），不用新造手势。
+   */
+  await page.keyboard.down("Shift");
+  await page.locator(hit("s1")).click();
+  await page.keyboard.up("Shift");
+  await expect(page.locator('[data-role="element-actions-many"]')).toBeVisible();
+  await page.mouse.move(0, 0);
+  await expect(page).toHaveScreenshot("editor-multi-select.png", { animations: "disabled" });
+
+  /**
+   * 拍完多选必须把选中**还原成 `{t1}`**，再进模板面板。
+   *
+   * 第一次录这条时我没做这一步，`editor-templates` 当场 +176 字节——模板模态的半透明
+   * 遮罩后面，右栏正显示着多选批量行，画布上也多了一个 s1 的选中框。
+   * 这是第四十六刀那条教训的另一面：**遮罩后面的像素照样会变**。
+   * 抹平状态比接受一张"顺手变了"的基线更值：旧基线继续只对「单选 t1」负责，
+   * 任何一次 ` M` 都还能归因到唯一的改动。
+   */
+  await page.locator(hit("t1")).click();
+  await expect(page.locator('[data-role="element-actions-many"]')).toHaveCount(0);
+  await page.mouse.move(0, 0);
+
   await page.locator('[data-role="new-doc"]').click();
   await expect(page.locator('[data-role="template-card"]')).toHaveCount(6);
   await expect(page).toHaveScreenshot("editor-templates.png", { animations: "disabled" });
