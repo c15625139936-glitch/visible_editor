@@ -32,7 +32,7 @@ const PANEL_STYLE: CSSProperties = {
   backgroundColor: "var(--color-bg-surface)",
 };
 
-import { planElementLock, planElementRemove, planTextElementAdd } from "./element-manage.ts";
+import { planElementDuplicate, planElementLock, planElementRemove, planTextElementAdd } from "./element-manage.ts";
 import { ArrangeBar } from "./ArrangeBar.tsx";
 
 const EMPTY_STYLE: CSSProperties = {
@@ -375,6 +375,29 @@ export function InspectorPanel(): ReactNode {
           }}
         >
           {selectedElement.locked ? "解锁" : "锁定"}
+        </button>
+        <button
+          type="button"
+          data-role="element-duplicate"
+          title="复制一块同名元素，错开 0.02、落在最上层"
+          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+          onClick={() => {
+            // 复制品要立刻能拖：新建后直接选中它，否则用户还得在画布上再点一次才找得到
+            const plan = planElementDuplicate({
+              elements: scene.elements,
+              elementId,
+              newElementId: uniqueElementId(scene, selectedElement.type),
+            });
+            if (!plan.ok) {
+              reportCommandError("复制元素", plan.reason);
+              return;
+            }
+            if (applyDocCommands([{ kind: "element.add", sceneId: scene.id, element: plan.element }], "element.add")) {
+              select(plan.element.id);
+            }
+          }}
+        >
+          复制元素
         </button>
       </section>
       <Inspector
