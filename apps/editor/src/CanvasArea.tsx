@@ -22,7 +22,7 @@
  */
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { resolveScene } from "@repo/engine";
 import {
   ElementLayer,
@@ -91,6 +91,12 @@ export function CanvasArea(): ReactNode {
   const marqueeAdditiveRef = useRef(false);
   /** 捕获阶段已处理过 Shift 点选：冒泡处理器要跳过本次 pointerdown */
   const shiftHandledRef = useRef(false);
+  /**
+   * 就地改字（`ELM-07`）：双击文字元素时，在画布坐标系里盖一个 textarea。
+   * `null` = 没在编辑。存 `value` 而不是只存 id，是因为编辑中的文字不该被外部
+   * 改动（另一标签页保存、撤销）在打字途中抽走光标。
+   */
+  const [editing, setEditing] = useState<{ readonly id: string; readonly value: string } | null>(null);
 
   // T30-fix-1：scale 只有一个来源——本区容器的实测宽高。
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -213,6 +219,48 @@ export function CanvasArea(): ReactNode {
     applyDocCommands([command], "resize");
   };
 
+  /**
+   * 双击进文字元素 = 就地改字（`ELM-07`）。
+   *
+   * 为什么双击而不是再加一个右栏按钮：右栏的 `textarea` 早就有了（T26-b），但改一句
+   * 文案要「选中 → 看向右栏 → 找到文字框 → 改完回画布」，视线来回三次。双击是
+   * 图形编辑器里最不需要解释的手势。
+   *
+   * 只对 `type === "text"` 生效：图片/形状没有文字可改，双击它们什么也不做
+   * （不做成"双击打开属性面板"——那是另一个交互，别偷偷塞进这个手势里）。
+   */
+  const handleDoubleClick = (event: ReactPointerEvent<HTMLDivElement> | ReactMouseEvent<HTMLDivElement>): void => {
+    const hit = (event.target as HTMLElement).closest('[data-role="ui-element-hit"]');
+    const hitId = hit === null ? null : hit.getAttribute("data-element-id");
+    if (hitId === null) return;
+    const element = scene.elements.find((item) => item.id === hitId);
+    if (element === undefined || element.type !== "text") return;
+    select(element.id);
+    setEditing({ id: element.id, value: element.text });
+  };
+
+  /**
+   * 提交就地编辑。三条判据：
+   * - `text` 在 schema 里是 `min(1)`：清空等于删掉元素内容，这里**不接受空串**，
+   *   按"放弃本次编辑、保留原文"处理（不然会撞 VALIDATION 弹提示，用户只想清空重打）；
+   * - 值没变就不发命令（否则撤销栈里多一格"按了没反应"）；
+   * - 一条命令一次历史：撤销回到改字前，而不是逐字符回。
+   */
+  const commitEditing = (next: string | null): void => {
+    const current = editing;
+    setEditing(null);
+    if (current === null) return;
+    if (next === null) return;
+    const trimmed = next.trim();
+    if (trimmed === "") return;
+    const element = scene.elements.find((item) => item.id === current.id);
+    if (element === undefined || element.type !== "text" || element.text === next) return;
+    applyDocCommands(
+      [{ kind: "element.patch", sceneId: scene.id, elementId: current.id, path: "text", value: next }],
+      "element.patch",
+    );
+  };
+
   /** 捕获阶段：Shift 点元素 = 只切集合。拦在 ElementLayer 之前，起拖不会发生。 */
   const handlePointerDownCapture = (event: ReactPointerEvent<HTMLDivElement>): void => {
     shiftHandledRef.current = false;
@@ -273,6 +321,10 @@ export function CanvasArea(): ReactNode {
     flushDrag(event);
   };
 
+  const editingCandidate = editing === null ? undefined : scene.elements.find((item) => item.id === editing.id);
+  const editingElement = editingCandidate !== undefined && editingCandidate.type === "text" ? editingCandidate : null;
+  const editingRect = editingElement === null ? null : elementBox(editingElement);
+
   return (
     <div
       ref={containerRef}
@@ -282,6 +334,7 @@ export function CanvasArea(): ReactNode {
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onDoubleClick={handleDoubleClick}
     >
       <Viewport
         canvasW={canvas.width}
@@ -327,6 +380,51 @@ export function CanvasArea(): ReactNode {
               />
             );
           })}
+
+          {editingElement === null ? null : (
+            <textarea
+              data-role="element-text-editor"
+              data-element-id={editingElement.id}
+              defaultValue={editing?.value ?? ""}
+              autoFocus
+              style={{
+                position: "absolute",
+                left: editingRect?.x ?? 0,
+                top: editingRect?.y ?? 0,
+                width: editingRect?.width ?? 0,
+                height: editingRect?.height ?? 0,
+                boxSizing: "border-box",
+                margin: 0,
+                padding: 0,
+                border: `1px solid ${MARQUEE_STROKE}`,
+                outline: "none",
+                resize: "none",
+                background: "rgba(15, 23, 42, 0.92)",
+                color: editingElement.style.color,
+                fontFamily: editingElement.style.fontFamily,
+                fontSize: editingElement.style.fontSize,
+                fontWeight: editingElement.style.fontWeight,
+                lineHeight: editingElement.style.lineHeight,
+                textAlign: editingElement.style.align,
+                overflow: "hidden",
+              }}
+              onBlur={(event) => {
+                commitEditing(event.currentTarget.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  commitEditing(null);
+                  return;
+                }
+                // Cmd/Ctrl+Enter 提交；单独 Enter 换行（多行文字是常态）
+                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                  event.preventDefault();
+                  commitEditing(event.currentTarget.value);
+                }
+              }}
+            />
+          )}
 
           {marquee === null ? null : (
             <div
