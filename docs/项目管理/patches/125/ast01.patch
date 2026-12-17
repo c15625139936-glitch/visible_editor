@@ -1,0 +1,253 @@
+diff --git a/apps/editor/src/AssetsPanel.tsx b/apps/editor/src/AssetsPanel.tsx
+index e496023..3d98384 100644
+--- a/apps/editor/src/AssetsPanel.tsx
++++ b/apps/editor/src/AssetsPanel.tsx
+@@ -16,7 +16,7 @@ import type { ReactNode } from "react";
+ import type { AssetSummary } from "@repo/data";
+ import { uniqueAudioCueId } from "@repo/editor-core";
+ import { useEditor } from "./app-provider.tsx";
+-import { assetDurationLabel, assetSizeLabel, planAudioInsertion } from "./asset-insert.ts";
++import { assetDurationLabel, assetReferences, assetSizeLabel, planAudioInsertion } from "./asset-insert.ts";
+ 
+ const PANEL_STYLE = {
+   position: "absolute",
+@@ -49,11 +49,15 @@ export interface AssetsPanelProps {
+   readonly error: string | null;
+   readonly busy: boolean;
+   readonly onInsert: (assetId: string) => void;
++  /** 删除：两次点击才生效（库里的删除是硬删，不能一次点掉） */
++  readonly onRemove: (assetId: string) => void;
+   readonly onClose: () => void;
+ }
+ 
+ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+-  const { items, loading, error, busy, onInsert, onClose } = props;
++  const { items, loading, error, busy, onInsert, onRemove, onClose } = props;
++  /** 待确认删除的素材 id；null 表示没有确认态 */
++  const [confirming, setConfirming] = useState<string | null>(null);
+   return (
+     <div data-role="assets-panel" style={PANEL_STYLE}>
+       <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
+@@ -97,6 +101,23 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+               {assetDurationLabel(asset.durationMs)} · {assetSizeLabel(asset.byteSize)}
+             </div>
+           </div>
++          <button
++            type="button"
++            data-role="asset-remove"
++            disabled={busy}
++            style={{ border: "none", background: "transparent", color: "var(--color-danger, #b42318)", font: "inherit", cursor: busy ? "wait" : "pointer", padding: "0 2px" }}
++            onClick={() => {
++              if (confirming !== asset.id) {
++                // 第一次点只换文案：素材是硬删，误点的代价是不可撤销
++                setConfirming(asset.id);
++                return;
++              }
++              setConfirming(null);
++              onRemove(asset.id);
++            }}
++          >
++            {confirming === asset.id ? "确认删" : "删"}
++          </button>
+           <button
+             type="button"
+             data-role="asset-insert"
+@@ -115,7 +136,7 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+ }
+ 
+ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
+-  const { assets, scene, applyDocCommands, reportCommandError } = useEditor();
++  const { assets, scene, doc, applyDocCommands, reportCommandError } = useEditor();
+   const [items, setItems] = useState<readonly AssetSummary[] | null>(null);
+   const [error, setError] = useState<string | null>(null);
+   const [busy, setBusy] = useState(false);
+@@ -136,6 +157,34 @@ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
+     load();
+   }, [load]);
+ 
++  const handleRemove = useCallback(
++    (assetId: string): void => {
++      if (assets === null) return;
++      // 先查引用：删掉被时间轴用着的素材，作品能打开、块还在，只是没有声音——
++      // 这种"静默损坏"必须在按下确认那一刻拦住，并说明被谁用着
++      const refs = assetReferences(doc, assetId);
++      if (refs.length > 0) {
++        reportCommandError(
++          "删除素材",
++          `有 ${String(refs.length)} 条音频条还在用它（${refs.map((ref) => `${ref.sceneId}/${ref.cueId}`).join("、")}），先删掉那些音频条再删素材`,
++        );
++        return;
++      }
++      setBusy(true);
++      void assets.remove(assetId).then((res) => {
++        setBusy(false);
++        if (!res.ok) {
++          // 库里还有文档引用着这条素材时，删掉会让那些作品静默；错误原文直接显示，不翻译
++          reportCommandError("删除素材", res.error.message);
++          return;
++        }
++        // 删成功后从列表里摘掉，不重新拉全量——用户刚看到的就是这份列表
++        setItems((prev) => (prev === null ? null : prev.filter((item) => item.id !== assetId)));
++      });
++    },
++    [assets, doc, reportCommandError],
++  );
++
+   const handleInsert = useCallback(
+     (assetId: string): void => {
+       if (assets === null) return;
+@@ -177,6 +226,7 @@ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
+       error={error}
+       busy={busy}
+       onInsert={handleInsert}
++      onRemove={handleRemove}
+       onClose={props.onClose}
+     />
+   );
+diff --git a/apps/editor/src/app-provider.tsx b/apps/editor/src/app-provider.tsx
+index 9b3cfdd..f70aa30 100644
+--- a/apps/editor/src/app-provider.tsx
++++ b/apps/editor/src/app-provider.tsx
+@@ -61,6 +61,8 @@ export interface AssetsSource {
+   readonly list: () => Promise<DataResult<AssetSummary[]>>;
+   /** 长期地址（`/object/public/…`）；签名 URL 不能进文档，见 docs 122 */
+   readonly url: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
++  /** 删素材。已经在 doc 里被引用的素材由调用方（面板）先拦，这一层不管引用 */
++  readonly remove: (assetId: string) => Promise<DataResult<void>>;
+ }
+ 
+ export interface EditorContextValue {
+@@ -383,6 +385,7 @@ export function EditorProvider({
+     return {
+       list: () => ops.list(target.projectId),
+       url: (assetId: string) => ops.publicUrl(assetId),
++      remove: (assetId: string) => ops.remove(assetId),
+     };
+   }, [saveTarget]);
+ 
+diff --git a/apps/editor/src/asset-insert.test.ts b/apps/editor/src/asset-insert.test.ts
+index 7d13297..3c0dd82 100644
+--- a/apps/editor/src/asset-insert.test.ts
++++ b/apps/editor/src/asset-insert.test.ts
+@@ -7,7 +7,7 @@
+  */
+ import { describe, expect, it } from "vitest";
+ import { LIMITS } from "@repo/schema";
+-import { assetDurationLabel, assetSizeLabel, insertionStartMs, planAudioInsertion } from "./asset-insert.ts";
++import { assetDurationLabel, assetReferences, assetSizeLabel, insertionStartMs, planAudioInsertion } from "./asset-insert.ts";
+ 
+ const cue = (id: string, start: number, duration: number) => ({ id, start, duration });
+ 
+@@ -108,4 +108,21 @@ describe("读数", () => {
+     expect(assetSizeLabel(1024)).toBe("1KB");
+     expect(assetSizeLabel(1536 * 1024)).toBe("1.5MB");
+   });
++
++  it("引用检查：URL 里带 /<assetId>/ 的音频条算引用，手填的外链不算", () => {
++    const doc = {
++      scenes: [
++        {
++          id: "s1",
++          audio: [
++            { id: "c1", src: "https://x/storage/v1/object/public/assets/p1/a1/bgm.wav" },
++            { id: "c2", src: "https://x/storage/v1/object/public/assets/p1/a2/hit.wav" },
++            { id: "c3", src: "https://cdn.example.com/noise.wav" },
++          ],
++        },
++      ],
++    };
++    expect(assetReferences(doc, "a1")).toEqual([{ sceneId: "s1", cueId: "c1" }]);
++    expect(assetReferences(doc, "zzz")).toEqual([]);
++  });
+ });
+diff --git a/apps/editor/src/asset-insert.ts b/apps/editor/src/asset-insert.ts
+index 0eeee6f..36f9981 100644
+--- a/apps/editor/src/asset-insert.ts
++++ b/apps/editor/src/asset-insert.ts
+@@ -103,3 +103,27 @@ export function assetSizeLabel(byteSize: number): string {
+   if (byteSize >= 1024 * 1024) return `${(byteSize / (1024 * 1024)).toFixed(1)}MB`;
+   return `${Math.max(1, Math.round(byteSize / 1024))}KB`;
+ }
++
++/**
++ * 这条素材被哪些音频条引用（`CAN-01c`）。
++ *
++ * 为什么必须在 UI 层拦：`deleteAsset` 会把**库行与 Storage 对象一起删**，而 doc 里的 `src`
++ * 是公开 URL。删掉之后作品照样能打开、时间轴上照样有那一块，只是播放时没有声音——
++ * 这种"静默损坏"比直接报错恶劣得多，所以删除前要先把引用找出来。
++ *
++ * 匹配方式：URL 里含 `/<assetId>/` 这一段（`…/object/public/assets/<projectId>/<assetId>/<fileName>`）。
++ * 不解析完整 URL，是因为 `src` 也可能被用户手填成任意地址——那种引用本来就不属于任何素材。
++ */
++export function assetReferences(
++  doc: { readonly scenes: readonly { readonly id: string; readonly audio: readonly { readonly id: string; readonly src: string }[] }[] },
++  assetId: string,
++): { readonly sceneId: string; readonly cueId: string }[] {
++  const needle = `/${assetId}/`;
++  const hits: { sceneId: string; cueId: string }[] = [];
++  for (const scene of doc.scenes) {
++    for (const cue of scene.audio) {
++      if (cue.src.includes(needle)) hits.push({ sceneId: scene.id, cueId: cue.id });
++    }
++  }
++  return hits;
++}
+diff --git a/apps/editor/src/assets-panel.test.tsx b/apps/editor/src/assets-panel.test.tsx
+index 3cf0913..20584f6 100644
+--- a/apps/editor/src/assets-panel.test.tsx
++++ b/apps/editor/src/assets-panel.test.tsx
+@@ -34,7 +34,7 @@ function mount(props: Parameters<typeof AssetsPanel>[0]): void {
+   });
+ }
+ 
+-const base = { loading: false, error: null, busy: false, onClose: () => undefined };
++const base = { loading: false, error: null, busy: false, onRemove: () => undefined, onClose: () => undefined };
+ 
+ beforeEach(() => {
+   container = document.createElement("div");
+@@ -87,4 +87,20 @@ describe("素材库抽屉", () => {
+     expect(document.querySelector<HTMLButtonElement>('[data-role="asset-insert"]')?.disabled).toBe(true);
+     expect(document.querySelector('[data-role="assets-error"]')?.textContent).toContain("网络断了");
+   });
++
++  it("删素材要两次点击：第一次只换文案，第二次才真回传", () => {
++    const onRemove = vi.fn();
++    mount({ ...base, items: [asset("a1", "bgm.wav", 1000)], onInsert: () => undefined, onRemove });
++    const button = document.querySelector<HTMLButtonElement>('[data-role="asset-remove"]');
++    expect(button?.textContent).toBe("删");
++    act(() => {
++      button?.click();
++    });
++    expect(onRemove).not.toHaveBeenCalled();
++    expect(document.querySelector<HTMLButtonElement>('[data-role="asset-remove"]')?.textContent).toBe("确认删");
++    act(() => {
++      document.querySelector<HTMLButtonElement>('[data-role="asset-remove"]')?.click();
++    });
++    expect(onRemove).toHaveBeenCalledWith("a1");
++  });
+ });
+diff --git a/apps/editor/src/main.tsx b/apps/editor/src/main.tsx
+index 616141b..fa675f4 100644
+--- a/apps/editor/src/main.tsx
++++ b/apps/editor/src/main.tsx
+@@ -68,6 +68,7 @@ void loadEditorDoc({
+       assets: {
+         list: (pid) => api.listAssets(pid),
+         publicUrl: (assetId) => api.getPublicAssetUrl(assetId),
++        remove: (assetId) => api.deleteAsset(assetId),
+       },
+       share: {
+         create: (pid, docVersion) => api.createShareToken({ projectId: pid, docVersion }),
+diff --git a/apps/editor/src/save-session.ts b/apps/editor/src/save-session.ts
+index dccdb3b..710a202 100644
+--- a/apps/editor/src/save-session.ts
++++ b/apps/editor/src/save-session.ts
+@@ -58,6 +58,8 @@ export interface TrashOps {
+ export interface AssetOps {
+   readonly list: (projectId: string) => Promise<DataResult<AssetSummary[]>>;
+   readonly publicUrl: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
++  /** CAN-01c：删素材（行 + Storage 对象一起）；`deleteAsset` 已在 data 层，这里只做映射 */
++  readonly remove: (assetId: string) => Promise<DataResult<void>>;
+ }
+ 
+ export interface SaveTarget {

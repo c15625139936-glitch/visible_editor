@@ -1,0 +1,253 @@
+diff --git a/apps/editor/src/InspectorPanel.tsx b/apps/editor/src/InspectorPanel.tsx
+index 3418278..0ac9d3b 100644
+--- a/apps/editor/src/InspectorPanel.tsx
++++ b/apps/editor/src/InspectorPanel.tsx
+@@ -21,6 +21,7 @@ import {
+   readKeyframeEasing,
+   readKeyframeValue,
+ } from "@repo/editor-ui";
++import { uniqueElementId } from "@repo/editor-core";
+ import { useEditor } from "./app-provider.tsx";
+ 
+ const PANEL_STYLE: CSSProperties = {
+@@ -31,6 +32,8 @@ const PANEL_STYLE: CSSProperties = {
+   backgroundColor: "var(--color-bg-surface)",
+ };
+ 
++import { planElementRemove, planTextElementAdd } from "./element-manage.ts";
++
+ const EMPTY_STYLE: CSSProperties = {
+   color: "var(--color-text-muted)",
+   fontFamily: "var(--font-family-ui)",
+@@ -95,6 +98,9 @@ export function InspectorPanel(): ReactNode {
+     reportCommandError,
+     selectedElement,
+     patchField,
++    scene,
++    selectedElementId,
++    select,
+   } = useEditor();
+ 
+   const keyframe =
+@@ -285,7 +291,30 @@ export function InspectorPanel(): ReactNode {
+         {audioEditor}
+         {keyframeEditor === null && audioEditor === null ? (
+           <div data-role="editor-inspector-empty" style={EMPTY_STYLE}>
+-            未选中元素
++            <p style={{ margin: 0 }}>未选中元素</p>
++            <button
++              type="button"
++              data-role="element-add-text"
++              style={{ marginTop: "var(--space-2)", border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
++              onClick={() => {
++                const plan = planTextElementAdd({
++                  sceneId: scene.id,
++                  elementId: uniqueElementId(scene, "text"),
++                  sceneDurationMs: scene.duration,
++                  elements: scene.elements,
++                });
++                if (!plan.ok) {
++                  reportCommandError("新建文本", plan.reason);
++                  return;
++                }
++                // 新建后立刻选中它：用户下一步一定是改文字/改位置，不该再点一次
++                if (applyDocCommands([{ kind: "element.add", sceneId: scene.id, element: plan.element }], "element.add")) {
++                  select(plan.element.id);
++                }
++              }}
++            >
++              新建文本
++            </button>
+           </div>
+         ) : null}
+       </aside>
+@@ -297,6 +326,26 @@ export function InspectorPanel(): ReactNode {
+     <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
+       {keyframeEditor}
+       {audioEditor}
++      <section data-role="element-actions" style={{ display: "flex", gap: "var(--space-2)", paddingBottom: "var(--space-2)" }}>
++        <button
++          type="button"
++          data-role="element-remove"
++          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
++          onClick={() => {
++            const plan = planElementRemove({ elements: scene.elements, elementId: elementId });
++            if (!plan.ok) {
++              reportCommandError("删除元素", plan.reason);
++              return;
++            }
++            // 删完清空选中：右栏还指着已删元素会显示上一次的快照
++            if (applyDocCommands([{ kind: "element.remove", sceneId: scene.id, elementId }], "element.remove")) {
++              select(null);
++            }
++          }}
++        >
++          删除元素
++        </button>
++      </section>
+       <Inspector
+         element={selectedElement}
+         type={selectedElement.type}
+diff --git a/apps/editor/src/element-manage.test.ts b/apps/editor/src/element-manage.test.ts
+new file mode 100644
+index 0000000..0db5fa1
+--- /dev/null
++++ b/apps/editor/src/element-manage.test.ts
+@@ -0,0 +1,70 @@
++/**
++ * `ELM-01` 元素增删的判断层用例（纯函数）。
++ *
++ * 除了"能删/能加"，重点盯两个**不该发生**的形状：
++ * 锁定的东西被删掉（用户得靠记忆与 Ctrl+Z 才知道发生了什么）、
++ * 新元素比场景还长（"新建了却只显示一半"）。
++ */
++import { describe, expect, it } from "vitest";
++import { LIMITS } from "@repo/schema";
++import { NEW_TEXT_TEXT, planElementRemove, planTextElementAdd } from "./element-manage.ts";
++
++describe("删除", () => {
++  it("普通元素可删", () => {
++    expect(planElementRemove({ elements: [{ id: "t1", locked: false }], elementId: "t1" })).toEqual({ ok: true });
++  });
++
++  it("锁定的元素拒绝，理由指路「先解锁」", () => {
++    const plan = planElementRemove({ elements: [{ id: "t1", locked: true }], elementId: "t1" });
++    expect(plan.ok).toBe(false);
++    if (!plan.ok) expect(plan.reason).toContain("先解锁");
++  });
++
++  it("找不到就拒绝（不要静默成功，否则历史里留了一条空步）", () => {
++    expect(planElementRemove({ elements: [], elementId: "zz" }).ok).toBe(false);
++  });
++});
++
++describe("新建文本", () => {
++  const base = { sceneId: "s1", elementId: "t9", sceneDurationMs: 3000, elements: [] as const };
++
++  it("默认铺满整幕、落在最上层、文字非空（schema 是 min(1)）", () => {
++    const plan = planTextElementAdd({ ...base, elements: [{ zIndex: 3 }] });
++    expect(plan.ok).toBe(true);
++    if (!plan.ok) return;
++    expect(plan.element).toMatchObject({
++      id: "t9",
++      type: "text",
++      text: NEW_TEXT_TEXT,
++      timing: { start: 0, duration: 3000 },
++      zIndex: 4,
++      locked: false,
++    });
++    expect(plan.element.transform).toEqual({ x: 0.1, y: 0.35, width: 0.6, height: 0.25, rotation: 0 });
++  });
++
++  it("zIndex 到上限就不再往上顶（写入 10001 会判非法）", () => {
++    const plan = planTextElementAdd({ ...base, elements: [{ zIndex: 10000 }] });
++    if (!plan.ok) return;
++    expect(plan.element.zIndex).toBe(10000);
++  });
++
++  it("元素数到上限拒绝", () => {
++    const many = Array.from({ length: LIMITS.elementsPerScene }, () => ({ zIndex: 0 }));
++    const plan = planTextElementAdd({ ...base, elements: many });
++    expect(plan.ok).toBe(false);
++    if (!plan.ok) expect(plan.reason).toContain(String(LIMITS.elementsPerScene));
++  });
++
++  it("名字过长按 schema 上限截断，不会写出非法元素", () => {
++    const plan = planTextElementAdd({ ...base, label: "名".repeat(200) });
++    if (!plan.ok) return;
++    expect((plan.element.name ?? "").length).toBe(120);
++  });
++
++  it("场景时长为 0 或负数时至少给 1ms（Timing.duration 有下限）", () => {
++    const plan = planTextElementAdd({ ...base, sceneDurationMs: 0 });
++    if (!plan.ok) return;
++    expect(plan.element.timing.duration).toBe(1);
++  });
++});
+diff --git a/apps/editor/src/element-manage.ts b/apps/editor/src/element-manage.ts
+new file mode 100644
+index 0000000..7b807aa
+--- /dev/null
++++ b/apps/editor/src/element-manage.ts
+@@ -0,0 +1,81 @@
++/**
++ * 元素增删两条（`ELM-01`）：`element.remove` / `element.add`。
++ *
++ * `AUD-01` 审计里这两条也是"有命令无手势"——而"删不掉画布上的东西"是用户最先撞上的墙。
++ * 这一层只产**数据形状**与**判断**，不碰 doc：`element.add` 要一条完整合法的 `TextElement`，
++ * 拼错一个字段就是写库失败，所以默认值集中在这里，一处改、全处一致。
++ *
++ * 两条判断值得单独说：
++ * 1. **锁定的元素不删**：`locked` 的语义是"别动它"，删除是比拖动更彻底的"动"。
++ *    真删了就撤不回来（用户得先想起来 Ctrl+Z 才行），所以拒绝并指路"先解锁"。
++ * 2. **文字不能为空**：`TextElement.text` 是 `min(1)`，新建一条空文字的块等于给文档塞脏数据；
++ *    默认给「新文本」，用户直接往上打字就行。
++ */
++import { LIMITS } from "@repo/schema";
++import type { TextElement } from "@repo/schema";
++
++export type RemovePlan = { readonly ok: true } | { readonly ok: false; readonly reason: string };
++
++/** 删除判断：未找到 / 已锁定 / 场景元素数法无妨（删除不会越界） */
++export function planElementRemove(input: {
++  readonly elements: readonly { readonly id: string; readonly locked: boolean }[];
++  readonly elementId: string;
++}): RemovePlan {
++  const target = input.elements.find((element) => element.id === input.elementId);
++  if (target === undefined) return { ok: false, reason: "找不到要删除的元素" };
++  if (target.locked) return { ok: false, reason: "元素已锁定，先解锁再删" };
++  return { ok: true };
++}
++
++export interface NewTextInput {
++  readonly sceneId: string;
++  readonly elementId: string;
++  /** 场景时长：新元素的 timing 铺满整幕，理由是"新建了却只显示一半"比"看不见"更费解 */
++  readonly sceneDurationMs: number;
++  /** 落在最上层：`zIndex` 取场景现有最大值 +1 */
++  readonly elements: readonly { readonly zIndex: number }[];
++  /** 字数上限来自 schema；名字超长会写库失败 */
++  readonly label?: string | undefined;
++}
++
++export type AddPlan = { readonly ok: true; readonly element: TextElement } | { readonly ok: false; readonly reason: string };
++
++export const NEW_TEXT_TEXT = "新文本";
++
++export function planTextElementAdd(input: NewTextInput): AddPlan {
++  if (input.elements.length >= LIMITS.elementsPerScene) {
++    return {
++      ok: false,
++      reason: `本场景元素已到上限 ${String(LIMITS.elementsPerScene)}，先删一个再新建`,
++    };
++  }
++  let maxZ = 0;
++  for (const element of input.elements) {
++    if (element.zIndex > maxZ) maxZ = element.zIndex;
++  }
++  const label = (input.label ?? NEW_TEXT_TEXT).slice(0, 120);
++  return {
++    ok: true,
++    element: {
++      id: input.elementId,
++      name: label,
++      type: "text",
++      text: NEW_TEXT_TEXT,
++      transform: { x: 0.1, y: 0.35, width: 0.6, height: 0.25, rotation: 0 },
++      opacity: 1,
++      // 上限是 10000：不断在顶上加能顶到出界，到了就夹住而不是写非法值
++      zIndex: Math.min(10000, maxZ + 1),
++      locked: false,
++      timing: { start: 0, duration: Math.max(1, input.sceneDurationMs) },
++      style: {
++        fontSize: 40,
++        fontFamily: "system-ui",
++        fontWeight: 400,
++        color: "#111111",
++        align: "left",
++        lineHeight: 1.4,
++        letterSpacing: 0,
++      },
++    },
++  };
++}

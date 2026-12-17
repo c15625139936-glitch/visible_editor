@@ -1,0 +1,315 @@
+diff --git a/apps/editor/src/SceneList.tsx b/apps/editor/src/SceneList.tsx
+index 1168506..1389df0 100644
+--- a/apps/editor/src/SceneList.tsx
++++ b/apps/editor/src/SceneList.tsx
+@@ -6,8 +6,22 @@
+  * 点场景 = 换画布 + 换时间轴 L2 + 清空元素选中。若这里再存一份 local state，
+  * 就立刻出现"左栏亮 A、画布画 B"的分叉——同一份状态只能有一个源。
+  */
++import { useState } from "react";
+ import type { CSSProperties, ReactNode } from "react";
++import { uniqueSceneId } from "@repo/editor-core";
+ import { useEditor } from "./app-provider.tsx";
++import { planSceneDuplicate, planSceneRemove, planSceneRename } from "./scene-manage.ts";
++
++const ACTION_STYLE: CSSProperties = {
++  border: "none",
++  background: "transparent",
++  color: "inherit",
++  font: "inherit",
++  fontSize: "var(--font-size-xs, 11px)",
++  opacity: 0.7,
++  cursor: "pointer",
++  padding: "0 2px",
++};
+ 
+ const LIST_STYLE: CSSProperties = {
+   display: "flex",
+@@ -32,7 +46,42 @@ function itemStyle(active: boolean): CSSProperties {
+ }
+ 
+ export function SceneList(): ReactNode {
+-  const { doc, selectedSceneId, selectScene } = useEditor();
++  const { doc, selectedSceneId, selectScene, applyDocCommands, reportCommandError } = useEditor();
++  /** 正在改名的场景 id 与草稿；null 表示没有改名在进行 */
++  const [renaming, setRenaming] = useState<{ readonly id: string; readonly draft: string } | null>(null);
++
++  const commitRename = (sceneId: string, currentName: string, next: string): void => {
++    setRenaming(null);
++    const plan = planSceneRename({ currentName, nextName: next });
++    if (plan.ok === false) {
++      // 名字不合法要说原因，不能静默丢弃用户刚打的字
++      reportCommandError("改场景名", plan.reason);
++      return;
++    }
++    if (plan.ok === "noop") return;
++    applyDocCommands([{ kind: "scene.rename", sceneId, name: plan.name }], "scene.rename");
++  };
++
++  const duplicate = (sceneId: string): void => {
++    const plan = planSceneDuplicate({ scenes: doc.scenes, sceneId, newSceneId: uniqueSceneId(doc, "scene") });
++    if (!plan.ok) {
++      reportCommandError("复制场景", plan.reason);
++      return;
++    }
++    // 复制成功后直接跳到副本：用户点「复制」的意图就是"接着在副本上改"
++    if (applyDocCommands([{ kind: "scene.duplicate", sceneId, newSceneId: plan.newSceneId }], "scene.duplicate")) {
++      selectScene(plan.newSceneId);
++    }
++  };
++
++  const remove = (sceneId: string): void => {
++    const plan = planSceneRemove({ scenes: doc.scenes, sceneId });
++    if (!plan.ok) {
++      reportCommandError("删除场景", plan.reason);
++      return;
++    }
++    if (applyDocCommands([{ kind: "scene.remove", sceneId }], "scene.remove")) selectScene(plan.nextSceneId);
++  };
+ 
+   return (
+     <nav data-role="editor-scenelist" aria-label="场景列表" style={LIST_STYLE}>
+@@ -40,13 +89,71 @@ export function SceneList(): ReactNode {
+         <div
+           key={scene.id}
+           data-role="editor-scene-item"
++          data-scene-id={scene.id}
+           data-active={String(scene.id === selectedSceneId)}
+-          style={itemStyle(scene.id === selectedSceneId)}
++          style={{ ...itemStyle(scene.id === selectedSceneId), display: "flex", alignItems: "center", gap: "var(--space-2)" }}
+           onClick={() => {
+             selectScene(scene.id);
+           }}
+         >
+-          {index + 1}. {scene.name}
++          {renaming !== null && renaming.id === scene.id ? (
++            <input
++              data-role="scene-rename-input"
++              autoFocus
++              value={renaming.draft}
++              style={{ flex: 1, minWidth: 0, font: "inherit" }}
++              onClick={(event) => {
++                event.stopPropagation();
++              }}
++              onChange={(event) => {
++                setRenaming({ id: scene.id, draft: event.target.value });
++              }}
++              onBlur={() => {
++                commitRename(scene.id, scene.name, renaming.draft);
++              }}
++              onKeyDown={(event) => {
++                if (event.key === "Enter") commitRename(scene.id, scene.name, renaming.draft);
++                if (event.key === "Escape") setRenaming(null);
++              }}
++            />
++          ) : (
++            <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
++              {index + 1}. {scene.name}
++            </span>
++          )}
++          <button
++            type="button"
++            data-role="scene-rename"
++            style={ACTION_STYLE}
++            onClick={(event) => {
++              event.stopPropagation();
++              setRenaming({ id: scene.id, draft: scene.name });
++            }}
++          >
++            改名
++          </button>
++          <button
++            type="button"
++            data-role="scene-duplicate"
++            style={ACTION_STYLE}
++            onClick={(event) => {
++              event.stopPropagation();
++              duplicate(scene.id);
++            }}
++          >
++            复制
++          </button>
++          <button
++            type="button"
++            data-role="scene-remove"
++            style={ACTION_STYLE}
++            onClick={(event) => {
++              event.stopPropagation();
++              remove(scene.id);
++            }}
++          >
++            删
++          </button>
+         </div>
+       ))}
+     </nav>
+diff --git a/apps/editor/src/scene-manage.test.ts b/apps/editor/src/scene-manage.test.ts
+new file mode 100644
+index 0000000..9c83f9c
+--- /dev/null
++++ b/apps/editor/src/scene-manage.test.ts
+@@ -0,0 +1,73 @@
++/**
++ * `SCN-01` 场景管理三条的判断层用例（纯函数）。
++ *
++ * 重点在"拒绝要说得清"与"删完选中谁"：前者决定用户能不能自己改对，
++ * 后者决定他还认不认得自己在看哪一幕。
++ */
++import { describe, expect, it } from "vitest";
++import { LIMITS } from "@repo/schema";
++import { SCENE_NAME_MAX, planSceneDuplicate, planSceneRemove, planSceneRename } from "./scene-manage.ts";
++
++const s = (id: string, name = id) => ({ id, name });
++
++describe("改名", () => {
++  it("去首尾空白后提交；与现名相同是 noop，不产命令", () => {
++    expect(planSceneRename({ currentName: "开场", nextName: "  第一幕  " })).toEqual({ ok: true, name: "第一幕" });
++    expect(planSceneRename({ currentName: "开场", nextName: " 开场 " })).toEqual({ ok: "noop" });
++  });
++
++  it("空名 / 全空白拒绝（schema 是 min(1)，写进去就是脏数据）", () => {
++    expect(planSceneRename({ currentName: "开场", nextName: "" })).toEqual({ ok: false, reason: "场景名不能为空" });
++    expect(planSceneRename({ currentName: "开场", nextName: "   " }).ok).toBe(false);
++  });
++
++  it("超长拒绝，理由里带两个数字，用户知道要砍多少", () => {
++    const long = "名".repeat(SCENE_NAME_MAX + 3);
++    const plan = planSceneRename({ currentName: "开场", nextName: long });
++    expect(plan.ok).toBe(false);
++    if (plan.ok === false && "reason" in plan) {
++      expect(plan.reason).toContain(String(SCENE_NAME_MAX));
++      expect(plan.reason).toContain(String(SCENE_NAME_MAX + 3));
++    }
++  });
++});
++
++describe("复制", () => {
++  it("插在原场景之后，名字加「副本」", () => {
++    const plan = planSceneDuplicate({ scenes: [s("a"), s("b"), s("c")], sceneId: "b", newSceneId: "b2" });
++    expect(plan.ok).toBe(true);
++    if (!plan.ok) return;
++    expect(plan).toMatchObject({ newSceneId: "b2", name: "b 副本", index: 2 });
++  });
++
++  it("源名贴着长度上限时，只截源名、保住「副本」后缀", () => {
++    const long = "名".repeat(SCENE_NAME_MAX);
++    const plan = planSceneDuplicate({ scenes: [s("a", long)], sceneId: "a", newSceneId: "a2" });
++    if (!plan.ok) return;
++    expect(plan.name.length).toBeLessThanOrEqual(SCENE_NAME_MAX);
++    expect(plan.name.endsWith(" 副本")).toBe(true);
++  });
++
++  it("场景数到上限拒绝；找不到源拒绝", () => {
++    const scenes = Array.from({ length: LIMITS.scenes }, (_, i) => s(`s${String(i)}`));
++    const over = planSceneDuplicate({ scenes, sceneId: "s0", newSceneId: "new" });
++    expect(over.ok).toBe(false);
++    if (!over.ok) expect(over.reason).toContain(String(LIMITS.scenes));
++    expect(planSceneDuplicate({ scenes: [s("a")], sceneId: "zz", newSceneId: "x" }).ok).toBe(false);
++  });
++});
++
++describe("删除", () => {
++  it("删中间：选中后一条；删末尾：回退到前一条——不跳回第一幕", () => {
++    const scenes = [s("a"), s("b"), s("c")];
++    expect(planSceneRemove({ scenes, sceneId: "b" })).toEqual({ ok: true, nextSceneId: "c" });
++    expect(planSceneRemove({ scenes, sceneId: "c" })).toEqual({ ok: true, nextSceneId: "b" });
++    expect(planSceneRemove({ scenes, sceneId: "a" })).toEqual({ ok: true, nextSceneId: "b" });
++  });
++
++  it("只剩一条时拒绝（scenes.min(1) 会让文档非法）", () => {
++    const plan = planSceneRemove({ scenes: [s("only")], sceneId: "only" });
++    expect(plan.ok).toBe(false);
++    if (!plan.ok) expect(plan.reason).toContain("至少要保留");
++  });
++});
+diff --git a/apps/editor/src/scene-manage.ts b/apps/editor/src/scene-manage.ts
+new file mode 100644
+index 0000000..fbc307b
+--- /dev/null
++++ b/apps/editor/src/scene-manage.ts
+@@ -0,0 +1,85 @@
++/**
++ * 场景管理三条（`SCN-01`）：改名 / 复制 / 删除。
++ *
++ * 命令层从 `TML-10a` 前后就已备好 `scene.rename` / `scene.duplicate` / `scene.remove`，
++ * 但界面一直没有入口（`AUD-01` 审计：三条都是"有命令无手势"）。这一层只做**判断**，
++ * 不碰 doc、不碰命令；宿主（`SceneList`）负责把判断结果变成一条命令 + 一次历史。
++ *
++ * 三类"必须拒绝"，都是为了让失败可解释而不是让操作悄悄变形：
++ * 1. **一条都不剩**：`DocSchema` 要求 `scenes.min(1)`，删到 0 会让整份文档非法；
++ * 2. **名称为空 / 过长**：`Scene.name` 是 `min(1).max(120)`，撞上就是写库失败；
++ * 3. **场景数到上限**：`LIMITS.scenes = 500`，复制会越界。
++ */
++import { LIMITS } from "@repo/schema";
++
++export const SCENE_NAME_MAX = 120;
++
++export interface SceneListItem {
++  readonly id: string;
++  readonly name: string;
++}
++
++export type RenamePlan =
++  | { readonly ok: true; readonly name: string }
++  | { readonly ok: false; readonly reason: string }
++  /** 与现名相同：不是错误，是"没有可提交的改动"——重复提交会在撤销栈里留空步 */
++  | { readonly ok: "noop" };
++
++/** 改名：去首尾空白、拒绝空、拒绝超长；与现名相同返回 `noop`（不产命令） */
++export function planSceneRename(input: {
++  readonly currentName: string;
++  readonly nextName: string;
++}): RenamePlan {
++  const name = input.nextName.trim();
++  if (name === "") return { ok: false, reason: "场景名不能为空" };
++  if (name.length > SCENE_NAME_MAX) {
++    return { ok: false, reason: `场景名最长 ${String(SCENE_NAME_MAX)} 字，现在 ${String(name.length)} 字` };
++  }
++  if (name === input.currentName) return { ok: "noop" };
++  return { ok: true, name };
++}
++
++export type DuplicatePlan =
++  | { readonly ok: true; readonly newSceneId: string; readonly name: string; readonly index: number }
++  | { readonly ok: false; readonly reason: string };
++
++/** 复制：新场景插在原场景**之后**；名字加「副本」并在必要时截断到合法长度 */
++export function planSceneDuplicate(input: {
++  readonly scenes: readonly SceneListItem[];
++  readonly sceneId: string;
++  readonly newSceneId: string;
++}): DuplicatePlan {
++  const index = input.scenes.findIndex((scene) => scene.id === input.sceneId);
++  if (index < 0) return { ok: false, reason: "找不到要复制的场景" };
++  if (input.scenes.length >= LIMITS.scenes) {
++    return { ok: false, reason: `场景数已到上限 ${String(LIMITS.scenes)}，先删一条再复制` };
++  }
++  const source = input.scenes[index];
++  if (source === undefined) return { ok: false, reason: "找不到要复制的场景" };
++  // 后缀单独截断，不把源名砍掉：`场景名最长 120`，源名可能已经贴着上限
++  const suffix = " 副本";
++  const base = source.name.slice(0, Math.max(1, SCENE_NAME_MAX - suffix.length)).trimEnd();
++  return { ok: true, newSceneId: input.newSceneId, name: `${base}${suffix}`, index: index + 1 };
++}
++
++export type RemovePlan =
++  | { readonly ok: true; readonly nextSceneId: string }
++  | { readonly ok: false; readonly reason: string };
++
++/**
++ * 删除：删的是当前场景时，**下一个选中**取"原位置的邻居"（后面优先，末尾则取前面）。
++ * 这个选择交给这里算，而不是让界面各自猜——"删完后画布突然跳回第一幕"是最容易让人迷路的失败样式。
++ */
++export function planSceneRemove(input: {
++  readonly scenes: readonly SceneListItem[];
++  readonly sceneId: string;
++}): RemovePlan {
++  if (input.scenes.length <= 1) {
++    return { ok: false, reason: "文档至少要保留一条场景，删掉最后一条会让文档非法" };
++  }
++  const index = input.scenes.findIndex((scene) => scene.id === input.sceneId);
++  if (index < 0) return { ok: false, reason: "找不到要删除的场景" };
++  const next = input.scenes[index + 1] ?? input.scenes[index - 1];
++  if (next === undefined) return { ok: false, reason: "找不到要删除的场景" };
++  return { ok: true, nextSceneId: next.id };
++}
