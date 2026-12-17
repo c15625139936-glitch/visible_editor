@@ -24,7 +24,10 @@ import { getFieldValue, setFieldValue } from "@repo/element-spec";
 import { applyCommand, createStore } from "@repo/editor-core";
 import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
 import { createAutosave, isShareTokenLive, readDraft } from "@repo/data";
+import { uniqueElementId } from "@repo/editor-core";
 import { shareExpiresAt } from "./share-flow.ts";
+import { isEditableTarget, shortcutIntent } from "./shortcuts.ts";
+import { planElementDuplicateMany, planElementRemoveMany } from "./element-manage.ts";
 import type {
   AssetPublicUrl,
   AssetSummary,
@@ -641,6 +644,103 @@ export function EditorProvider({
       commandCount: null,
     });
   }, []);
+
+  // 画布尺寸供微移换算用（1px = 1/宽 或 1/高）；单独取变量是为了依赖数组能只盯两个数字
+  const canvasW = doc.canvas.width;
+  const canvasH = doc.canvas.height;
+
+  /**
+   * 键盘意图落地（`KEY-01`）：删除 / 复制 / 方向键微移。
+   *
+   * 与上面那个撤销重做 effect 分开，是因为**职责不同**：那条只管历史栈，
+   * 这条要把意图翻成命令。合成一个 effect 会让"z 键该不该拦截"和"删除要不要先过锁
+   * 校验"混在同一段分支里，谁都不好改。
+   *
+   * 三条实现要点：
+   * - 一律走 `planElementRemoveMany` / `planElementDuplicateMany`，即使只选了一个——
+   *   两套分支意味着"单选删除"与"多选删除"的锁定判据可能漂移，用户会看到
+   *   单选能删、多选不能的怪事；
+   * - 拒绝原因走 `reportCommandError`（复用左下的提示条），不静默；
+   * - 微移的钳制在画布内（`0 … 1 - width`），与拖动同一套边界，不产生画布外的坐标。
+   */
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const intent = shortcutIntent(event, isEditableTarget(event.target));
+      if (intent === null) return;
+      if (selectedElementIds.length === 0) return;
+      event.preventDefault();
+
+      if (intent.kind === "delete") {
+        const plan = planElementRemoveMany({
+          sceneId: scene.id,
+          elements: scene.elements,
+          elementIds: selectedElementIds,
+        });
+        if (!plan.ok) {
+          reportCommandError("删除选中元素", plan.reason);
+          return;
+        }
+        if (applyDocCommands(plan.commands, "element.remove")) select(null);
+        return;
+      }
+
+      if (intent.kind === "duplicate") {
+        let cursor = 0;
+        const plan = planElementDuplicateMany({
+          elements: scene.elements,
+          elementIds: selectedElementIds,
+          nextId: (source) => {
+            cursor += 1;
+            return uniqueElementId(scene, `${source.type}-copy-${String(cursor)}`);
+          },
+        });
+        if (!plan.ok) {
+          reportCommandError("复制选中元素", plan.reason);
+          return;
+        }
+        const commands = plan.elements.map((element) => ({
+          kind: "element.add" as const,
+          sceneId: scene.id,
+          element,
+        }));
+        if (applyDocCommands(commands, "element.add")) {
+          selectMany(plan.elements.map((element) => element.id));
+        }
+        return;
+      }
+
+      // 微移：相对坐标里的 1px = 1/canvasW（宽基准）与 1/canvasH（高基准）
+      const dx = intent.dx / canvasW;
+      const dy = intent.dy / canvasH;
+      const commands: DocCommand[] = [];
+      for (const element of selectedElements) {
+        const { x, y, width, height } = element.transform;
+        const nx = Math.min(Math.max(x + dx, 0), Math.max(0, 1 - width));
+        const ny = Math.min(Math.max(y + dy, 0), Math.max(0, 1 - height));
+        if (nx === x && ny === y) continue;
+        commands.push({
+          kind: "element.transform",
+          sceneId: scene.id,
+          elementId: element.id,
+          transform: { x: nx, y: ny, w: width, h: height },
+        });
+      }
+      if (commands.length === 0) return;
+      applyDocCommands(commands, "nudge");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return (): void => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    applyDocCommands,
+    canvasH,
+    canvasW,
+    reportCommandError,
+    scene,
+    select,
+    selectMany,
+    selectedElementIds,
+    selectedElements,
+  ]);
 
   const selectKeyframe = useCallback((target: KeyframeSelection | null): void => {
     setSelectedKeyframe(target);
