@@ -1,0 +1,487 @@
+diff --git a/apps/editor/src/AssetsPanel.tsx b/apps/editor/src/AssetsPanel.tsx
+index 3d98384..77f00f6 100644
+--- a/apps/editor/src/AssetsPanel.tsx
++++ b/apps/editor/src/AssetsPanel.tsx
+@@ -17,6 +17,7 @@ import type { AssetSummary } from "@repo/data";
+ import { uniqueAudioCueId } from "@repo/editor-core";
+ import { useEditor } from "./app-provider.tsx";
+ import { assetDurationLabel, assetReferences, assetSizeLabel, planAudioInsertion } from "./asset-insert.ts";
++import { planAssetUpload } from "./asset-upload.ts";
+ 
+ const PANEL_STYLE = {
+   position: "absolute",
+@@ -51,11 +52,13 @@ export interface AssetsPanelProps {
+   readonly onInsert: (assetId: string) => void;
+   /** 删除：两次点击才生效（库里的删除是硬删，不能一次点掉） */
+   readonly onRemove: (assetId: string) => void;
++  /** 选到文件：判断与上传都在宿主里，哑组件只管"把用户选的文件交出去" */
++  readonly onUpload: (file: File) => void;
+   readonly onClose: () => void;
+ }
+ 
+ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+-  const { items, loading, error, busy, onInsert, onRemove, onClose } = props;
++  const { items, loading, error, busy, onInsert, onRemove, onUpload, onClose } = props;
+   /** 待确认删除的素材 id；null 表示没有确认态 */
+   const [confirming, setConfirming] = useState<string | null>(null);
+   return (
+@@ -79,6 +82,40 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+         </p>
+       )}
+ 
++      <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", marginTop: "var(--space-3)" }}>
++        <label
++          data-role="asset-upload"
++          style={{
++            display: "inline-flex",
++            alignItems: "center",
++            border: "var(--border-width) solid var(--color-border)",
++            borderRadius: "4px",
++            padding: "2px 8px",
++            cursor: busy ? "wait" : "pointer",
++            opacity: busy ? 0.5 : 1,
++          }}
++        >
++          上传音频
++          <input
++            type="file"
++            accept="audio/*"
++            data-role="asset-upload-input"
++            disabled={busy}
++            style={{ display: "none" }}
++            onChange={(event) => {
++              const picked = event.target.files?.[0];
++              // 清空 value：同一个文件连选两次时 change 不会触发，用户会以为按钮坏了
++              event.target.value = "";
++              if (picked === undefined) return;
++              onUpload(picked);
++            }}
++          />
++        </label>
++        <span style={{ color: "var(--color-text-muted)", fontSize: "var(--font-size-xs, 11px)" }}>
++          单条 ≤ 50MB，只收音频
++        </span>
++      </div>
++
+       {loading ? (
+         <p data-role="assets-loading" style={{ color: "var(--color-text-muted)", marginTop: "var(--space-3)" }}>
+           正在读取素材…
+@@ -87,7 +124,7 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+ 
+       {!loading && error === null && items.length === 0 ? (
+         <p data-role="assets-empty" style={{ color: "var(--color-text-muted)", marginTop: "var(--space-3)" }}>
+-          这个项目还没有音频素材。上传入口还没开，素材库只列出已经就绪的文件。
++          这个项目还没有音频素材。点上面「上传音频」把文件传进来，传完就会出现在这里。
+         </p>
+       ) : null}
+ 
+@@ -185,6 +222,30 @@ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
+     [assets, doc, reportCommandError],
+   );
+ 
++  const handleUpload = useCallback(
++    (file: File): void => {
++      if (assets === null) return;
++      // 三类拒绝放在上传之前：放到 begin 之后会留一条 pending 行，用户看不见但库里占着
++      const plan = planAssetUpload({ fileName: file.name, mimeType: file.type, byteSize: file.size });
++      if (!plan.ok) {
++        reportCommandError("上传素材", plan.reason);
++        return;
++      }
++      setBusy(true);
++      setError(null);
++      void assets.upload(file).then((res) => {
++        setBusy(false);
++        if (!res.ok) {
++          reportCommandError("上传素材", res.error.message);
++          return;
++        }
++        // 重新拉一次列表：新素材的 fileName / 大小 / 时长都由库算，前端不拼这条记录
++        load();
++      });
++    },
++    [assets, load, reportCommandError],
++  );
++
+   const handleInsert = useCallback(
+     (assetId: string): void => {
+       if (assets === null) return;
+@@ -225,6 +286,7 @@ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
+       loading={items === null && error === null}
+       error={error}
+       busy={busy}
++      onUpload={handleUpload}
+       onInsert={handleInsert}
+       onRemove={handleRemove}
+       onClose={props.onClose}
+diff --git a/apps/editor/src/app-provider.tsx b/apps/editor/src/app-provider.tsx
+index f70aa30..a204fb7 100644
+--- a/apps/editor/src/app-provider.tsx
++++ b/apps/editor/src/app-provider.tsx
+@@ -63,6 +63,11 @@ export interface AssetsSource {
+   readonly url: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
+   /** 删素材。已经在 doc 里被引用的素材由调用方（面板）先拦，这一层不管引用 */
+   readonly remove: (assetId: string) => Promise<DataResult<void>>;
++  /**
++   * 上传（`AST-02`）：三段（begin → 直传 → commit）在 data 层与 `asset-upload.ts`，
++   * 这里只把「一个 File 进、一个结果出」暴露给面板——面板不该知道签名地址长什么样。
++   */
++  readonly upload: (file: File) => Promise<DataResult<{ readonly assetId: string }>>;
+ }
+ 
+ export interface EditorContextValue {
+@@ -386,6 +391,8 @@ export function EditorProvider({
+       list: () => ops.list(target.projectId),
+       url: (assetId: string) => ops.publicUrl(assetId),
+       remove: (assetId: string) => ops.remove(assetId),
++      // AST-02：上传。projectId 同样由闭包固定——界面不该有机会往别的项目里塞文件
++      upload: (file: File) => ops.upload(file),
+     };
+   }, [saveTarget]);
+ 
+diff --git a/apps/editor/src/asset-upload.test.ts b/apps/editor/src/asset-upload.test.ts
+new file mode 100644
+index 0000000..662f84c
+--- /dev/null
++++ b/apps/editor/src/asset-upload.test.ts
+@@ -0,0 +1,134 @@
++/**
++ * `AST-02` 素材上传的顺序与失败语义（纯逻辑，注入三段依赖）。
++ *
++ * 重点盯的是**不该发生**的三种形状：
++ * ① 空文件 / 超限 / 非音频 走到 begin——会留下一条 pending 行，用户看不见但库里占着；
++ * ② 直传失败仍然 commit——列表里出现"已就绪"的素材，点插入 404；
++ * ③ 硬猜 durationMs——`planAudioInsertion` 会拿错时长去算插入区间。
++ */
++import { describe, expect, it } from "vitest";
++import { MAX_ASSET_BYTES, planAssetUpload, uploadAsset } from "./asset-upload.ts";
++import type { UploadIo } from "./asset-upload.ts";
++
++const file = (over: Partial<{ name: string; type: string; size: number }> = {}): File => {
++  const f = new File(["x"], over.name ?? "bgm.wav", { type: over.type ?? "audio/wav" });
++  // jsdom 的 File 不支持自定义 size，用 defineProperty 覆盖
++  Object.defineProperty(f, "size", { value: over.size ?? 2048 });
++  return f;
++};
++
++describe("上传前的判断", () => {
++  it("正常音频放行", () => {
++    expect(planAssetUpload({ fileName: "bgm.wav", mimeType: "audio/wav", byteSize: 2048 }).ok).toBe(true);
++  });
++
++  it("空文件拒绝（传上去也没有声音）", () => {
++    const plan = planAssetUpload({ fileName: "a.wav", mimeType: "audio/wav", byteSize: 0 });
++    expect(plan.ok).toBe(false);
++    if (!plan.ok) expect(plan.reason).toContain("0 字节");
++  });
++
++  it("超过 50MB 拒绝，理由里带实际大小", () => {
++    const plan = planAssetUpload({ fileName: "big.wav", mimeType: "audio/wav", byteSize: MAX_ASSET_BYTES + 1 });
++    expect(plan.ok).toBe(false);
++    if (!plan.ok) expect(plan.reason).toContain("上限 50MB");
++  });
++
++  it("非音频拒绝，并且说清为什么现在不收", () => {
++    const plan = planAssetUpload({ fileName: "x.png", mimeType: "image/png", byteSize: 2048 });
++    expect(plan.ok).toBe(false);
++    if (!plan.ok) expect(plan.reason).toContain("只收音频");
++  });
++
++  it("文件名只有空格也拒（素材库里认不出它）", () => {
++    expect(planAssetUpload({ fileName: "   ", mimeType: "audio/wav", byteSize: 1 }).ok).toBe(false);
++  });
++});
++
++describe("三段顺序与失败语义", () => {
++  const record = () => {
++    const calls: string[] = [];
++    return { calls };
++  };
++
++  it("happy path：begin → put → commit 依次发生，meta 里不猜时长", async () => {
++    const log = record();
++    const io: UploadIo = {
++      begin: async (input) => {
++        log.calls.push(`begin:${input.fileName}`);
++        return { ok: true, data: { assetId: "a1", uploadUrl: "https://signed" } };
++      },
++      commit: async (assetId, meta) => {
++        log.calls.push(`commit:${assetId}:${String(meta.width)}x${String(meta.height)}`);
++        expect(meta).not.toHaveProperty("durationMs");
++        return {
++          ok: true,
++          data: {
++            id: assetId,
++            projectId: "p1",
++            fileName: "bgm.wav",
++            mimeType: "audio/wav",
++            byteSize: 2048,
++            width: 0,
++            height: 0,
++            createdAtMs: 1,
++          },
++        };
++      },
++      putFile: async (url) => {
++        log.calls.push(`put:${url}`);
++        return { ok: true };
++      },
++    };
++    const result = await uploadAsset(file(), io);
++    expect(result.ok).toBe(true);
++    if (result.ok) expect(result.data.assetId).toBe("a1");
++    expect(log.calls).toEqual(["begin:bgm.wav", "put:https://signed", "commit:a1:0x0"]);
++  });
++
++  it("直传失败：**不 commit**，错误里点明「仍是未就绪、可直接重试」", async () => {
++    const log = record();
++    const io: UploadIo = {
++      begin: async () => ({ ok: true, data: { assetId: "a1", uploadUrl: "https://signed" } }),
++      commit: async () => {
++        log.calls.push("commit");
++        throw new Error("不该被调用");
++      },
++      putFile: async () => ({ ok: false, status: 403 }),
++    };
++    const result = await uploadAsset(file(), io);
++    expect(result.ok).toBe(false);
++    if (!result.ok) {
++      expect(result.error.code).toBe("NETWORK");
++      expect(result.error.message).toContain("403");
++      expect(result.error.message).toContain("重试");
++    }
++    expect(log.calls).toEqual([]);
++  });
++
++  it("begin 失败就直接返回：连行都没落，谈不到孤儿", async () => {
++    const io: UploadIo = {
++      begin: async () => ({ ok: false, error: { code: "CONFLICT", message: "同名已存在" } }),
++      commit: async () => {
++        throw new Error("不该被调用");
++      },
++      putFile: async () => {
++        throw new Error("不该被调用");
++      },
++    };
++    const result = await uploadAsset(file(), io);
++    expect(result.ok).toBe(false);
++    if (!result.ok) expect(result.error.code).toBe("CONFLICT");
++  });
++
++  it("commit 失败原样返回（行仍在 pending，重试安全）", async () => {
++    const io: UploadIo = {
++      begin: async () => ({ ok: true, data: { assetId: "a1", uploadUrl: "https://signed" } }),
++      commit: async () => ({ ok: false, error: { code: "UNKNOWN", message: "写库失败" } }),
++      putFile: async () => ({ ok: true }),
++    };
++    const result = await uploadAsset(file(), io);
++    expect(result.ok).toBe(false);
++    if (!result.ok) expect(result.error.message).toBe("写库失败");
++  });
++});
+diff --git a/apps/editor/src/asset-upload.ts b/apps/editor/src/asset-upload.ts
+new file mode 100644
+index 0000000..41032e4
+--- /dev/null
++++ b/apps/editor/src/asset-upload.ts
+@@ -0,0 +1,103 @@
++/**
++ * 素材上传（`AST-02`）：data 层早就拆好了三段（`beginAssetUpload` 插 pending 行 →
++ * 客户端直传 → `commitAssetUpload` 置 ready），但界面一直没有入口 ——
++ * 于是素材库只能"列 / 插 / 删"已有素材，**新的进不来**。这一层补两件事：
++ *
++ * 1. `planAssetUpload`：**上传前**的判断（空文件 / 超限 / 类型）。放在上传之前，
++ *    因为这三类错误在 `beginAssetUpload` 里只会变成"插了一行再失败"——留下一条
++ *    pending 记录，用户回到列表看不到它，却在库里占了一行，下次同名上传还会撞 `storage_path` 唯一。
++ * 2. `uploadAsset`：**顺序**与**失败语义**。三段的顺序不能换，理由写在函数里。
++ *
++ * 只收音频：素材库这一屏现在只服务时间轴上的音频条（`audio.add` 的唯一消费方）。
++ * 图片/视频收进来也没有拖上画布的入口，只会让人以为"能拖"，所以直接拒并说清原因。
++ */
++import type { Asset, AssetSummary, DataResult } from "@repo/data";
++
++/** 单条素材上限 50MB：无私钥直传走浏览器，再大就要分块；这一版不做分块 */
++export const MAX_ASSET_BYTES = 50 * 1024 * 1024;
++
++/** 只收音频。前缀比较，不列白名单——`audio/wav`、`audio/mpeg`、`audio/webm` 都该进 */
++export const ASSET_MIME_PREFIX = "audio/";
++
++export type UploadPlan = { readonly ok: true; readonly fileName: string } | { readonly ok: false; readonly reason: string };
++
++export function planAssetUpload(input: {
++  readonly fileName: string;
++  readonly mimeType: string;
++  readonly byteSize: number;
++}): UploadPlan {
++  const fileName = input.fileName.trim();
++  if (fileName === "") return { ok: false, reason: "文件没有名字，无法在素材库里认出它" };
++  if (input.byteSize <= 0) return { ok: false, reason: "文件是空的（0 字节），传上去也没有声音" };
++  if (input.byteSize > MAX_ASSET_BYTES) {
++    const mb = (input.byteSize / 1024 / 1024).toFixed(1);
++    return {
++      ok: false,
++      reason: `文件 ${mb}MB 超过单条上限 ${String(MAX_ASSET_BYTES / 1024 / 1024)}MB，先压缩或切成两段`,
++    };
++  }
++  if (!input.mimeType.startsWith(ASSET_MIME_PREFIX)) {
++    return {
++      ok: false,
++      reason: `只收音频（${ASSET_MIME_PREFIX}*）：素材库这一屏只服务时间轴上的音频条，图片/视频还没有拖进画布的入口`,
++    };
++  }
++  return { ok: true, fileName };
++}
++
++/** 三段各自的最小契约，注入进来是为了能在单测里按任意一步失败 */
++export interface UploadIo {
++  readonly begin: (input: {
++    readonly fileName: string;
++    readonly mimeType: string;
++    readonly byteSize: number;
++  }) => Promise<DataResult<{ readonly assetId: string; readonly uploadUrl: string }>>;
++  readonly commit: (
++    assetId: string,
++    meta: { readonly width: number; readonly height: number },
++  ) => Promise<DataResult<Asset>>;
++  /** 直传：把字节 PUT 到签名地址。返回非 2xx 即失败 */
++  readonly putFile: (url: string, file: File) => Promise<{ readonly ok: boolean; readonly status?: number }>;
++}
++
++/**
++ * 顺序是：**先插 pending 行 → 直传 → 再 commit**。三条不能换，理由逐条：
++ *
++ * - 先插行：`storage_path` 由服务端生成（`<projectId>/<assetId>/<fileName>`），Client 拿不到
++ *   这个路径就没法直传；同时它给了我们一个可重试的把手。
++ * - 直传失败**绝不 commit**：commit 会把 pending 行置成 ready（`ready_at_ms`），
++ *   而对象根本没上传——于是列表里出现一条"已就绪"的素材，点插入时 404。这比留在 pending 更糟：
++ *   pending 行至少不会被 `listAssets`（它带 `ready_at_ms is not null`）选出来骗人。
++ * - commit 失败就报错，让用户重试：行仍在 pending，重试是安全的。
++ *
++ * `width/height` 传 0：音频没有像素尺寸，而 `commitAssetUpload` 的 meta 要求这两个数是必填。
++ * `durationMs` **不传**——浏览器不解码音频，硬猜时长会让 `planAudioInsertion` 拿一个错值去算
++ * 插入区间；宁可留空、让列表显示"时长未知"，等 `T38` 的转码链路回来再填。
++ */
++export async function uploadAsset(
++  file: File,
++  io: UploadIo,
++): Promise<DataResult<{ readonly assetId: string }>> {
++  const begun = await io.begin({ fileName: file.name, mimeType: file.type, byteSize: file.size });
++  if (!begun.ok) return begun;
++
++  const put = await io.putFile(begun.data.uploadUrl, file);
++  if (!put.ok) {
++    return {
++      ok: false,
++      error: {
++        code: "NETWORK",
++        message: `上传中断（HTTP ${String(put.status ?? "?")}）：文件没有到存储，库里那条记录仍是"未就绪"，可以直接重试`,
++      },
++    };
++  }
++
++  const committed = await io.commit(begun.data.assetId, { width: 0, height: 0 });
++  if (!committed.ok) return committed;
++  return { ok: true, data: { assetId: begun.data.assetId } };
++}
++
++/** 列表里怎么称呼一条"刚传上来但还没解码"的素材 */
++export function uploadedNote(asset: AssetSummary): string {
++  return asset.durationMs === undefined ? "已上传，时长未知（待转码）" : "已上传";
++}
+diff --git a/apps/editor/src/assets-panel.test.tsx b/apps/editor/src/assets-panel.test.tsx
+index 20584f6..2456f05 100644
+--- a/apps/editor/src/assets-panel.test.tsx
++++ b/apps/editor/src/assets-panel.test.tsx
+@@ -34,7 +34,7 @@ function mount(props: Parameters<typeof AssetsPanel>[0]): void {
+   });
+ }
+ 
+-const base = { loading: false, error: null, busy: false, onRemove: () => undefined, onClose: () => undefined };
++const base = { loading: false, error: null, busy: false, onRemove: () => undefined, onUpload: () => undefined, onClose: () => undefined };
+ 
+ beforeEach(() => {
+   container = document.createElement("div");
+@@ -104,3 +104,32 @@ describe("素材库抽屉", () => {
+     expect(onRemove).toHaveBeenCalledWith("a1");
+   });
+ });
++
++describe("上传入口（AST-02）", () => {
++  it("上传控件存在，accept 只放音频", () => {
++    mount({ ...base, items: [], onInsert: () => undefined });
++    const input = document.querySelector<HTMLInputElement>('[data-role="asset-upload-input"]');
++    expect(input).not.toBeNull();
++    expect(input?.getAttribute("accept")).toBe("audio/*");
++  });
++
++  it("选到文件就把 File 交出去（判断在上层，哑组件不拦）", () => {
++    const picked = vi.fn();
++    mount({ ...base, items: [], onInsert: () => undefined, onUpload: picked });
++    const input = document.querySelector<HTMLInputElement>('[data-role="asset-upload-input"]');
++    expect(input).not.toBeNull();
++    const file = new File(["x"], "bgm.wav", { type: "audio/wav" });
++    Object.defineProperty(input, "files", { value: [file], configurable: true });
++    act(() => {
++      input?.dispatchEvent(new Event("change", { bubbles: true }));
++    });
++    expect(picked).toHaveBeenCalledTimes(1);
++    expect(picked.mock.calls[0]?.[0]).toBe(file);
++  });
++
++  it("busy 期间上传控件禁用（防连传）", () => {
++    mount({ ...base, busy: true, items: [], onInsert: () => undefined });
++    const input = document.querySelector<HTMLInputElement>('[data-role="asset-upload-input"]');
++    expect(input?.disabled).toBe(true);
++  });
++});
+diff --git a/apps/editor/src/main.tsx b/apps/editor/src/main.tsx
+index fa675f4..028d87c 100644
+--- a/apps/editor/src/main.tsx
++++ b/apps/editor/src/main.tsx
+@@ -13,6 +13,7 @@ applyTheme(readStoredTheme(window.localStorage));
+ import { App } from "./App.tsx";
+ import { loadEditorDoc, type DocReader } from "./doc-source.ts";
+ import type { SaveTarget } from "./save-session.ts";
++import { uploadAsset } from "./asset-upload.ts";
+ 
+ const rawEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+ const ENV_URL = rawEnv["VITE_SUPABASE_URL"];
+@@ -69,6 +70,25 @@ void loadEditorDoc({
+         list: (pid) => api.listAssets(pid),
+         publicUrl: (assetId) => api.getPublicAssetUrl(assetId),
+         remove: (assetId) => api.deleteAsset(assetId),
++        // AST-02：三段顺序在 asset-upload.ts（begin → 直传 → commit），main 只把
++        // 「begin/commit 走 data 层」「直传走 fetch PUT」这两件事接上，不在这里重写顺序。
++        upload: (file) =>
++          uploadAsset(file, {
++            begin: (input) =>
++              api.beginAssetUpload({
++                projectId: loaded.projectId,
++                fileName: input.fileName,
++                mimeType: input.mimeType,
++                byteSize: input.byteSize,
++              }),
++            commit: (assetId, meta) => api.commitAssetUpload(assetId, meta),
++            putFile: async (url, f) => {
++              // 签名上传地址自带令牌，只需要 content-type；不要额外加 Authorization，
++              // 否则会被当成另一套凭据覆盖掉 URL 里的签名
++              const res = await fetch(url, { method: "PUT", body: f, headers: { "content-type": f.type } });
++              return res.ok ? { ok: true } : { ok: false, status: res.status };
++            },
++          }),
+       },
+       share: {
+         create: (pid, docVersion) => api.createShareToken({ projectId: pid, docVersion }),
+diff --git a/apps/editor/src/save-session.ts b/apps/editor/src/save-session.ts
+index 710a202..a7d99f8 100644
+--- a/apps/editor/src/save-session.ts
++++ b/apps/editor/src/save-session.ts
+@@ -60,6 +60,8 @@ export interface AssetOps {
+   readonly publicUrl: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
+   /** CAN-01c：删素材（行 + Storage 对象一起）；`deleteAsset` 已在 data 层，这里只做映射 */
+   readonly remove: (assetId: string) => Promise<DataResult<void>>;
++  /** AST-02：上传一个文件。顺序与失败语义在 `asset-upload.ts`，这里只映射到一个文件进/结果出 */
++  readonly upload: (file: File) => Promise<DataResult<{ readonly assetId: string }>>;
+ }
+ 
+ export interface SaveTarget {

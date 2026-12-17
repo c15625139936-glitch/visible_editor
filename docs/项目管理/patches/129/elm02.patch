@@ -1,0 +1,144 @@
+diff --git a/apps/editor/src/InspectorPanel.tsx b/apps/editor/src/InspectorPanel.tsx
+index 63b99f4..d9a0836 100644
+--- a/apps/editor/src/InspectorPanel.tsx
++++ b/apps/editor/src/InspectorPanel.tsx
+@@ -32,7 +32,7 @@ const PANEL_STYLE: CSSProperties = {
+   backgroundColor: "var(--color-bg-surface)",
+ };
+ 
+-import { planElementRemove, planTextElementAdd } from "./element-manage.ts";
++import { planElementLock, planElementRemove, planTextElementAdd } from "./element-manage.ts";
+ import { ArrangeBar } from "./ArrangeBar.tsx";
+ 
+ const EMPTY_STYLE: CSSProperties = {
+@@ -352,6 +352,30 @@ export function InspectorPanel(): ReactNode {
+         >
+           删除元素
+         </button>
++        <button
++          type="button"
++          data-role="element-lock"
++          data-locked={selectedElement.locked ? "true" : "false"}
++          title={selectedElement.locked ? "解锁后才能拖动/缩放/删除" : "锁定后拖动、缩放、删除都被拦住"}
++          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
++          onClick={() => {
++            const plan = planElementLock({
++              elements: scene.elements,
++              sceneId: scene.id,
++              elementId,
++              // 按钮是开关：点一下就把当前状态取反
++              locked: !selectedElement.locked,
++            });
++            if (!plan.ok) {
++              reportCommandError(selectedElement.locked ? "解锁元素" : "锁定元素", plan.reason);
++              return;
++            }
++            // 不改选中：锁完还要继续看这个元素，清掉选中会让右栏瞬间变空态
++            applyDocCommands([plan.command], "element.flags");
++          }}
++        >
++          {selectedElement.locked ? "解锁" : "锁定"}
++        </button>
+       </section>
+       <Inspector
+         element={selectedElement}
+diff --git a/apps/editor/src/element-manage.test.ts b/apps/editor/src/element-manage.test.ts
+index 0db5fa1..d5affb3 100644
+--- a/apps/editor/src/element-manage.test.ts
++++ b/apps/editor/src/element-manage.test.ts
+@@ -7,7 +7,7 @@
+  */
+ import { describe, expect, it } from "vitest";
+ import { LIMITS } from "@repo/schema";
+-import { NEW_TEXT_TEXT, planElementRemove, planTextElementAdd } from "./element-manage.ts";
++import { NEW_TEXT_TEXT, planElementLock, planElementRemove, planTextElementAdd } from "./element-manage.ts";
+ 
+ describe("删除", () => {
+   it("普通元素可删", () => {
+@@ -68,3 +68,32 @@ describe("新建文本", () => {
+     expect(plan.element.timing.duration).toBe(1);
+   });
+ });
++
++describe("锁定 / 解锁（ELM-02）", () => {
++  const s1 = "s1";
++
++  it("普通元素可以锁：产一条 element.flags", () => {
++    const plan = planElementLock({ elements: [{ id: "t1", locked: false }], sceneId: s1, elementId: "t1", locked: true });
++    expect(plan).toEqual({
++      ok: true,
++      command: { kind: "element.flags", sceneId: s1, elementId: "t1", locked: true },
++    });
++  });
++
++  it("锁定的元素可以解——这是它唯一能出来的路", () => {
++    const plan = planElementLock({ elements: [{ id: "t1", locked: true }], sceneId: s1, elementId: "t1", locked: false });
++    expect(plan.ok).toBe(true);
++    if (!plan.ok) return;
++    expect(plan.command.locked).toBe(false);
++  });
++
++  it("同值拒绝：不产命令，撤销栈里不留空步", () => {
++    const plan = planElementLock({ elements: [{ id: "t1", locked: true }], sceneId: s1, elementId: "t1", locked: true });
++    expect(plan.ok).toBe(false);
++    if (!plan.ok) expect(plan.reason).toContain("已锁定");
++  });
++
++  it("找不到元素拒绝", () => {
++    expect(planElementLock({ elements: [], sceneId: s1, elementId: "zz", locked: true }).ok).toBe(false);
++  });
++});
+diff --git a/apps/editor/src/element-manage.ts b/apps/editor/src/element-manage.ts
+index 7b807aa..14226e2 100644
+--- a/apps/editor/src/element-manage.ts
++++ b/apps/editor/src/element-manage.ts
+@@ -79,3 +79,49 @@ export function planTextElementAdd(input: NewTextInput): AddPlan {
+     },
+   };
+ }
++
++export type LockPlan =
++  | {
++      readonly ok: true;
++      readonly command: {
++        readonly kind: "element.flags";
++        readonly sceneId: string;
++        readonly elementId: string;
++        readonly locked: boolean;
++      };
++    }
++  | { readonly ok: false; readonly reason: string };
++
++/**
++ * 锁定 / 解锁（`ELM-02`）。`element.flags` 从 T26 起就存在，但界面一直没有入口
++ * ——而 `locked` 的语义被别处广泛依赖：对齐会跳过锁定元素、拖拽/缩放在交互层被拦、
++ * 删除会拒绝。**一个改不出来的开关等于没有这个字段**，所以这里补上界面那一步。
++ *
++ * 两处拒绝：
++ * 1. 找不到元素（文档刚变过、选中态已失效）；
++ * 2. 目标状态与现值相同 —— 不产命令。`applyElementFlags` 对同值会返回 `{ok:true, doc}`
++ *    且 doc 不变，但我们仍要在这里挡掉：否则撤销栈里会多一个"什么都没做"的步，
++ *    用户按 Ctrl+Z 时以为撤销失败了。
++ *
++ * 注意 `hidden` 不在这里做：`Element` schema 没有该字段，`applyElementFlags` 会显式
++ * 拒绝（VALIDATION）而不是静默忽略——要加隐藏得先动契约（见台账 backlog）。
++ */
++export function planElementLock(input: {
++  readonly elements: readonly { readonly id: string; readonly locked: boolean }[];
++  readonly sceneId: string;
++  readonly elementId: string;
++  readonly locked: boolean;
++}): LockPlan {
++  const target = input.elements.find((element) => element.id === input.elementId);
++  if (target === undefined) return { ok: false, reason: "找不到要改标记的元素" };
++  if (target.locked === input.locked) {
++    return {
++      ok: false,
++      reason: input.locked ? "已经是「已锁定」，没有可提交的改动" : "已经是「未锁定」，没有可提交的改动",
++    };
++  }
++  return {
++    ok: true,
++    command: { kind: "element.flags", sceneId: input.sceneId, elementId: input.elementId, locked: input.locked },
++  };
++}
