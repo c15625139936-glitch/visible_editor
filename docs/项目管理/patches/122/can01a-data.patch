@@ -1,0 +1,175 @@
+diff --git a/packages/data/src/api.test.ts b/packages/data/src/api.test.ts
+index 950f1b2..f20f705 100644
+--- a/packages/data/src/api.test.ts
++++ b/packages/data/src/api.test.ts
+@@ -31,9 +31,11 @@ describe("A2 方法数量", () => {
+   // T41 把契约 12 -> 15（三个版本历史方法），T42 再 15 -> 19（四个回收站方法），
+   // T37 再 19 -> 24 -> 27（T36 三个分享令牌）（五个导出任务方法）。
+   // 数字本身就是契约的一部分：少一个说明实现漏了，多一个说明有人偷偷加了方法却没进签名表。
+-  it("createDataApi 恰好产出 27 个方法", () => {
++  // CAN-01a 再 27 -> 28（一个 getPublicAssetUrl）。数字改动必须连带改这条断言——
++  // 它就是设计里那张"签名表"的活体版本。
++  it("createDataApi 恰好产出 28 个方法", () => {
+     const { api } = setup();
+-    expect(Object.keys(api)).toHaveLength(27);
++    expect(Object.keys(api)).toHaveLength(28);
+   });
+ });
+ 
+@@ -155,6 +157,43 @@ describe("A7 半成品不可见", () => {
+   });
+ });
+ 
++describe("CAN-01a 长期素材地址", () => {
++  it("commit 之后给得出 /object/public 地址，且不带签名参数", async () => {
++    const { api } = setup();
++    const begun = await api.beginAssetUpload({
++      projectId: "p1",
++      fileName: "bgm.wav",
++      mimeType: "audio/wav",
++      byteSize: 4096,
++    });
++    expect(begun.ok).toBe(true);
++    if (!begun.ok) return;
++    await api.commitAssetUpload(begun.data.assetId, { width: 0, height: 0, durationMs: 8000 });
++
++    const pub = await api.getPublicAssetUrl(begun.data.assetId);
++    expect(pub.ok).toBe(true);
++    if (!pub.ok) return;
++    // 关键：没有 ?t= 之类的签名参数——有的话它就只能活五分钟，不能进文档
++    expect(pub.data.url).toContain("/assets/");
++    expect(pub.data.url).not.toContain("t=signed");
++    expect(pub.data.url).not.toContain("?");
++  });
++
++  it("未 commit 的素材按 NOT_FOUND 处理，不给半成品的地址", async () => {
++    const { api } = setup();
++    const begun = await api.beginAssetUpload({
++      projectId: "p1",
++      fileName: "half.wav",
++      mimeType: "audio/wav",
++      byteSize: 1024,
++    });
++    if (!begun.ok) throw new Error("begin 失败");
++    const pub = await api.getPublicAssetUrl(begun.data.assetId);
++    expect(pub.ok).toBe(false);
++    if (!pub.ok) expect(pub.error.code).toBe("NOT_FOUND");
++  });
++});
++
+ describe("A8 坏文档不进库", () => {
+   it("scenes 为空的 doc -> VALIDATION，且假 client 写入次数为 0", async () => {
+     const { fake, api } = setup();
+diff --git a/packages/data/src/api.ts b/packages/data/src/api.ts
+index 6a10bec..6434eac 100644
+--- a/packages/data/src/api.ts
++++ b/packages/data/src/api.ts
+@@ -153,6 +153,17 @@ export type AssetUrl = {
+   readonly expiresAtMs: number;
+ };
+ 
++/**
++ * 长期可存进文档的素材地址（`CAN-01a`）。
++ *
++ * 与 `AssetUrl` 的区别是**没有 expiresAtMs**：这是 `assets` bucket 转为 public 之后的
++ * `/object/public/…` 地址，不签名、不失效。存进 `AudioCue.src` 的只能是这种——
++ * 签名 URL 五分钟就过期，一旦写进文档，用户下次打开作品时音频是"静默的"，而这看起来像 bug。
++ */
++export type AssetPublicUrl = {
++  readonly url: string;
++};
++
+ export type BeginAssetUploadInput = {
+   readonly projectId: ProjectId;
+   readonly fileName: string;
+@@ -245,6 +256,7 @@ export interface DataApi {
+   listAssets(projectId: ProjectId): Promise<DataResult<AssetSummary[]>>;
+   getAsset(assetId: AssetId): Promise<DataResult<Asset>>;
+   getAssetUrl(assetId: AssetId): Promise<DataResult<AssetUrl>>;
++  getPublicAssetUrl(assetId: AssetId): Promise<DataResult<AssetPublicUrl>>;
+   beginAssetUpload(input: BeginAssetUploadInput): Promise<DataResult<BeginAssetUploadResult>>;
+   commitAssetUpload(
+     assetId: AssetId,
+diff --git a/packages/data/src/create-data-api.ts b/packages/data/src/create-data-api.ts
+index 2b9020b..a2291be 100644
+--- a/packages/data/src/create-data-api.ts
++++ b/packages/data/src/create-data-api.ts
+@@ -13,6 +13,7 @@ import { describeIssues, safeParseDoc } from "@repo/schema";
+ import type {
+   Asset,
+   AssetId,
++  AssetPublicUrl,
+   AssetSummary,
+   AssetUrl,
+   BeginAssetUploadResult,
+@@ -397,6 +398,30 @@ export const createDataApi: CreateDataApi = (deps) => {
+       }
+     },
+ 
++    /**
++     * CAN-01a：给文档用的长期地址。bucket 若不是 public，`getPublicUrl` 依然会返回一个字符串
++     * ——它不发请求、不校验——所以要**在文档里说清楚**这一步依赖 `0008_assets_public.sql`；
++     * 漏了那条迁移，拿到的 URL 打开是 403，而这里不会报错。这是本方法唯一的坑。
++     */
++    async getPublicAssetUrl(assetId) {
++      try {
++        const { data, error } = await client
++          .from("assets")
++          .select("storage_path")
++          .eq("id", assetId)
++          .not("ready_at_ms", "is", null)
++          .single();
++        if (error) return toResult<AssetPublicUrl>(error);
++        const path = readStoragePath(data as Row);
++        const pub = client.storage.from(BUCKET).getPublicUrl(path);
++        const url = pub.data.publicUrl;
++        if (url === "" || url === undefined) return toResult<AssetPublicUrl>(new Error("empty public url"));
++        return ok({ url });
++      } catch (err) {
++        return toResult<AssetPublicUrl>(err);
++      }
++    },
++
+     async beginAssetUpload(input) {
+       try {
+         const assetId = crypto.randomUUID();
+diff --git a/packages/data/src/testing/fake-supabase.ts b/packages/data/src/testing/fake-supabase.ts
+index 0c6c4f5..e5e4504 100644
+--- a/packages/data/src/testing/fake-supabase.ts
++++ b/packages/data/src/testing/fake-supabase.ts
+@@ -116,6 +116,10 @@ export class FakeSupabaseClient {
+     },
+   };
+ 
++  getPublicUrl(path: string): { data: { publicUrl: string } } {
++    return { data: { publicUrl: `https://fake.storage/${this.currentBucket}/${path}` } };
++  }
++
+   createSignedUrl(path: string, _expiresIn: number): Promise<{ data: { signedUrl: string } | null; error: null }> {
+     return Promise.resolve({ data: { signedUrl: `https://fake.storage/${this.currentBucket}/${path}?t=signed` }, error: null });
+   }
+diff --git a/supabase/migrations/0008_assets_public.sql b/supabase/migrations/0008_assets_public.sql
+new file mode 100644
+index 0000000..cd04e79
+--- /dev/null
++++ b/supabase/migrations/0008_assets_public.sql
+@@ -0,0 +1,19 @@
++-- CAN-01a：把 assets 桶转为 public，让音频能拿到**可以写进文档**的长期地址。
++--
++-- 为什么要动它：`AudioCue.src` 是要进 doc、进分享快照、进导出的一条字符串。素材目前只能拿到
++-- 签名 URL（`getAssetUrl`，TTL 300 秒），把它写进文档等于让作品在五分钟后静默——播放页打不开、
++-- 导出没有声音，而用户看不出这是设计问题。另一种做法是 doc 里存 `asset://<id>` 再在读取侧解析，
++-- 但那要给播放页开 `@repo/data` 依赖（它的 `share-doc.ts` 明确只用匿名 fetch），并且编辑预览、
++-- 播放、导出三处各解析一次；一处漏了就是一处静默失败。
++--
++-- 代价（必须写在迁移里，不能只写在派发书里）：桶转公开后，任何拿到 `/object/public/assets/<path>`
++-- 的人都能下载该素材，不再需要登录。path 形如 `<projectId>/<assetId>/<fileName>`，两个 uuid
++-- 难以枚举，但一旦 URL 被分享出去就等于公开。可逆：把 public 改回 false 即可（已存进文档的 URL
++-- 会立刻 403，所以真要回退还必须同时清理/重写文档里的 src——这不是"一条 SQL 回滚"能解决的事）。
++--
++-- 只动桶标记，不改任何 storage.objects 策略：public 桶的读走 `/object/public/` 路由，
++-- 由网关直接放行，不经过 RLS；authenticated 侧原有的 select/insert/update/delete 策略
++-- 仍然管住 `from('assets').upload()` 这类需要令牌的路径，两套通道互不替代。
++update storage.buckets
++set public = true
++where id = 'assets';
