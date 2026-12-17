@@ -32,7 +32,14 @@ const PANEL_STYLE: CSSProperties = {
   backgroundColor: "var(--color-bg-surface)",
 };
 
-import { planElementDuplicate, planElementLock, planElementRemove, planTextElementAdd } from "./element-manage.ts";
+import {
+  planElementDuplicate,
+  planElementDuplicateMany,
+  planElementLock,
+  planElementRemove,
+  planElementRemoveMany,
+  planTextElementAdd,
+} from "./element-manage.ts";
 import { ArrangeBar } from "./ArrangeBar.tsx";
 
 const EMPTY_STYLE: CSSProperties = {
@@ -98,10 +105,13 @@ export function InspectorPanel(): ReactNode {
     applyDocCommands,
     reportCommandError,
     selectedElement,
+    selectedElements,
+    selectedElementIds,
     patchField,
     scene,
     selectedElementId,
     select,
+    selectMany,
   } = useEditor();
 
   const keyframe =
@@ -321,6 +331,84 @@ export function InspectorPanel(): ReactNode {
             </button>
           </div>
         ) : null}
+      </aside>
+    );
+  }
+
+  /**
+   * 多选（`ELM-04`）：属性面板只对单元素有意义，这里换成一条批量动作行。
+   * 此前多选后按「删除元素」只删掉最后一个——框选三块掉一块，最容易被当成按钮坏了。
+   * 批量删除/复制都拼成**一次 applyDocCommands**（N 条命令 = 一步历史），
+   * 否则 Ctrl+Z 一次只回来一块。
+   */
+  if (selectedElementIds.length > 1) {
+    return (
+      <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
+        <section style={{ ...SECTION_STYLE, borderBottom: "var(--border-width) solid var(--color-border)" }}>
+          <ArrangeBar />
+        </section>
+        <section
+          data-role="element-actions-many"
+          style={{ display: "flex", gap: "var(--space-2)", paddingBottom: "var(--space-2)" }}
+        >
+          <button
+            type="button"
+            data-role="element-remove-many"
+            title="有任何一个锁定就整批拒绝，并点名是哪几个"
+            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+            onClick={() => {
+              const plan = planElementRemoveMany({
+                sceneId: scene.id,
+                elements: scene.elements,
+                elementIds: selectedElementIds,
+              });
+              if (!plan.ok) {
+                reportCommandError("批量删除元素", plan.reason);
+                return;
+              }
+              // 删完清空选中：右栏还指着已删元素会显示上一次的快照
+              if (applyDocCommands(plan.commands, "element.remove")) select(null);
+            }}
+          >
+            删除 {String(selectedElementIds.length)} 个
+          </button>
+          <button
+            type="button"
+            data-role="element-duplicate-many"
+            title="每份副本按序号错开 0.02，整批是一次历史"
+            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+            onClick={() => {
+              let cursor = 0;
+              const plan = planElementDuplicateMany({
+                elements: scene.elements,
+                elementIds: selectedElementIds,
+                nextId: (source) => {
+                  cursor += 1;
+                  return uniqueElementId(scene, `${source.type}-copy-${String(cursor)}`);
+                },
+              });
+              if (!plan.ok) {
+                reportCommandError("批量复制元素", plan.reason);
+                return;
+              }
+              const commands = plan.elements.map((element) => ({
+                kind: "element.add" as const,
+                sceneId: scene.id,
+                element,
+              }));
+              // 复制后选中整批副本：用户下一步一定是挪位置或改内容
+              if (applyDocCommands(commands, "element.add")) {
+                selectMany(plan.elements.map((element) => element.id));
+              }
+            }}
+          >
+            复制 {String(selectedElementIds.length)} 个
+          </button>
+        </section>
+        <p data-role="element-many-hint" style={EMPTY_STYLE}>
+          已选中 {String(selectedElementIds.length)} 个元素（{selectedElements.map((element) => element.name ?? element.type).join("、")}）。
+          整批位置用上面的对齐/分布；逐个微调请只选一个。
+        </p>
       </aside>
     );
   }

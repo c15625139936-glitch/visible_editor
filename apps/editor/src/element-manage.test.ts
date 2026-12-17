@@ -12,8 +12,10 @@ import {
   ELEMENT_NAME_MAX,
   NEW_TEXT_TEXT,
   planElementDuplicate,
+  planElementDuplicateMany,
   planElementLock,
   planElementRemove,
+  planElementRemoveMany,
   planTextElementAdd,
 } from "./element-manage.ts";
 
@@ -173,5 +175,77 @@ describe("复制元素（ELM-03）", () => {
 
   it("找不到源元素拒绝", () => {
     expect(planElementDuplicate({ elements: [], elementId: "zz", newElementId: "t2" }).ok).toBe(false);
+  });
+});
+
+describe("多选批量删除（ELM-04）", () => {
+  const two = [textElement(), textElement({ id: "t2" })];
+
+  it("普通多选一次产 N 条 element.remove，宿主能把它们当一次历史提交", () => {
+    const plan = planElementRemoveMany({ sceneId: "s1", elements: two, elementIds: ["t1", "t2"] });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.commands).toHaveLength(2);
+    expect(plan.commands.map((command) => command.elementId)).toEqual(["t1", "t2"]);
+    expect(plan.commands.every((command) => command.kind === "element.remove")).toBe(true);
+  });
+
+  it("任何一个锁定就整批拒绝，并点名是哪几个——不跳过、不留半批", () => {
+    const withLocked = [textElement(), textElement({ id: "t2", locked: true }), textElement({ id: "t3" })];
+    const plan = planElementRemoveMany({ sceneId: "s1", elements: withLocked, elementIds: ["t1", "t2", "t3"] });
+    expect(plan.ok).toBe(false);
+    if (!plan.ok) {
+      expect(plan.reason).toContain("锁定");
+      expect(plan.reason).toContain("t2");
+    }
+  });
+
+  it("空选中拒绝：别产一条空命令序列", () => {
+    expect(planElementRemoveMany({ sceneId: "s1", elements: two, elementIds: [] }).ok).toBe(false);
+  });
+
+  it("选中项已不在场景（文档刚变过）点名缺的 id", () => {
+    const plan = planElementRemoveMany({ sceneId: "s1", elements: two, elementIds: ["t1", "zz"] });
+    expect(plan.ok).toBe(false);
+    if (!plan.ok) expect(plan.reason).toContain("zz");
+  });
+});
+
+describe("多选批量复制（ELM-04）", () => {
+  const first = textElement();
+  const two = [first, textElement({ id: "t2" })];
+
+  it("每份副本按序号错位：第 1 份 +0.02、第 2 份 +0.04，不会叠成一张", () => {
+    const plan = planElementDuplicateMany({
+      elements: two,
+      elementIds: ["t1", "t2"],
+      nextId: (_source, index) => `c${String(index)}`,
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.elements.map((element) => element.id)).toEqual(["c0", "c1"]);
+    expect(plan.elements[0]?.transform.x).toBeCloseTo(first.transform.x + 0.02, 5);
+    expect(plan.elements[1]?.transform.x).toBeCloseTo(first.transform.x + 0.04, 5);
+    // zIndex 依次往上，不与副本自身打架（基准取场景最大值）
+    expect(plan.elements[0]?.zIndex).toBe(first.zIndex + 1);
+    expect(plan.elements[1]?.zIndex).toBe(first.zIndex + 2);
+  });
+
+  it("有锁定就整批拒绝（复制品会立刻可拖，但用户得先知道自己锁了谁）", () => {
+    const locked = [textElement({ locked: true }), textElement({ id: "t2" })];
+    const plan = planElementDuplicateMany({ elements: locked, elementIds: ["t1", "t2"], nextId: () => "c" });
+    expect(plan.ok).toBe(false);
+    if (!plan.ok) expect(plan.reason).toContain("先解锁");
+  });
+
+  it("复制后会超出元素上限时拒绝，并说出上限值", () => {
+    const many = Array.from({ length: LIMITS.elementsPerScene }, (_, index) => textElement({ id: `t${String(index)}` }));
+    const plan = planElementDuplicateMany({ elements: many, elementIds: ["t0", "t1"], nextId: () => "c" });
+    expect(plan.ok).toBe(false);
+    if (!plan.ok) expect(plan.reason).toContain(String(LIMITS.elementsPerScene));
+  });
+
+  it("空选中拒绝", () => {
+    expect(planElementDuplicateMany({ elements: two, elementIds: [], nextId: () => "c" }).ok).toBe(false);
   });
 });
