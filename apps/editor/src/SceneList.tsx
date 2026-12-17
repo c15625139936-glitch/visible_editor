@@ -10,7 +10,7 @@ import { useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { uniqueSceneId } from "@repo/editor-core";
 import { useEditor } from "./app-provider.tsx";
-import { planSceneDuplicate, planSceneRemove, planSceneRename } from "./scene-manage.ts";
+import { planSceneDuplicate, planSceneMove, planSceneRemove, planSceneRename } from "./scene-manage.ts";
 
 const ACTION_STYLE: CSSProperties = {
   border: "none",
@@ -83,6 +83,16 @@ export function SceneList(): ReactNode {
     if (applyDocCommands([{ kind: "scene.remove", sceneId }], "scene.remove")) selectScene(plan.nextSceneId);
   };
 
+  const move = (sceneId: string, direction: "up" | "down"): void => {
+    const plan = planSceneMove({ scenes: doc.scenes, sceneId, direction });
+    if (!plan.ok) {
+      // 边界上按钮已禁用，走到这里说明列表刚变过——仍然要说一句，不静默
+      reportCommandError(direction === "up" ? "上移场景" : "下移场景", plan.reason);
+      return;
+    }
+    applyDocCommands([{ kind: "scene.move", sceneId, toIndex: plan.toIndex }], "scene.move");
+  };
+
   return (
     <nav data-role="editor-scenelist" aria-label="场景列表" style={LIST_STYLE}>
       {doc.scenes.map((scene, index) => (
@@ -121,6 +131,32 @@ export function SceneList(): ReactNode {
               {index + 1}. {scene.name}
             </span>
           )}
+          <button
+            type="button"
+            data-role="scene-move-up"
+            style={ACTION_STYLE}
+            disabled={index === 0}
+            title={index === 0 ? "已经是第一条场景" : "上移到前一位"}
+            onClick={(event) => {
+              event.stopPropagation();
+              move(scene.id, "up");
+            }}
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            data-role="scene-move-down"
+            style={ACTION_STYLE}
+            disabled={index === doc.scenes.length - 1}
+            title={index === doc.scenes.length - 1 ? "已经是最后一条场景" : "下移到后一位"}
+            onClick={(event) => {
+              event.stopPropagation();
+              move(scene.id, "down");
+            }}
+          >
+            ↓
+          </button>
           <button
             type="button"
             data-role="scene-rename"
