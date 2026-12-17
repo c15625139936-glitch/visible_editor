@@ -116,6 +116,10 @@ export class FakeSupabaseClient {
     },
   };
 
+  getPublicUrl(path: string): { data: { publicUrl: string } } {
+    return { data: { publicUrl: `https://fake.storage/${this.currentBucket}/${path}` } };
+  }
+
   createSignedUrl(path: string, _expiresIn: number): Promise<{ data: { signedUrl: string } | null; error: null }> {
     return Promise.resolve({ data: { signedUrl: `https://fake.storage/${this.currentBucket}/${path}?t=signed` }, error: null });
   }

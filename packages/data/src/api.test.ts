@@ -31,9 +31,11 @@ describe("A2 方法数量", () => {
   // T41 把契约 12 -> 15（三个版本历史方法），T42 再 15 -> 19（四个回收站方法），
   // T37 再 19 -> 24 -> 27（T36 三个分享令牌）（五个导出任务方法）。
   // 数字本身就是契约的一部分：少一个说明实现漏了，多一个说明有人偷偷加了方法却没进签名表。
-  it("createDataApi 恰好产出 27 个方法", () => {
+  // CAN-01a 再 27 -> 28（一个 getPublicAssetUrl）。数字改动必须连带改这条断言——
+  // 它就是设计里那张"签名表"的活体版本。
+  it("createDataApi 恰好产出 28 个方法", () => {
     const { api } = setup();
-    expect(Object.keys(api)).toHaveLength(27);
+    expect(Object.keys(api)).toHaveLength(28);
   });
 });
 
@@ -152,6 +154,43 @@ describe("A7 半成品不可见", () => {
 
     const getAfter = await api.getAsset(assetId);
     expect(getAfter.ok).toBe(true);
+  });
+});
+
+describe("CAN-01a 长期素材地址", () => {
+  it("commit 之后给得出 /object/public 地址，且不带签名参数", async () => {
+    const { api } = setup();
+    const begun = await api.beginAssetUpload({
+      projectId: "p1",
+      fileName: "bgm.wav",
+      mimeType: "audio/wav",
+      byteSize: 4096,
+    });
+    expect(begun.ok).toBe(true);
+    if (!begun.ok) return;
+    await api.commitAssetUpload(begun.data.assetId, { width: 0, height: 0, durationMs: 8000 });
+
+    const pub = await api.getPublicAssetUrl(begun.data.assetId);
+    expect(pub.ok).toBe(true);
+    if (!pub.ok) return;
+    // 关键：没有 ?t= 之类的签名参数——有的话它就只能活五分钟，不能进文档
+    expect(pub.data.url).toContain("/assets/");
+    expect(pub.data.url).not.toContain("t=signed");
+    expect(pub.data.url).not.toContain("?");
+  });
+
+  it("未 commit 的素材按 NOT_FOUND 处理，不给半成品的地址", async () => {
+    const { api } = setup();
+    const begun = await api.beginAssetUpload({
+      projectId: "p1",
+      fileName: "half.wav",
+      mimeType: "audio/wav",
+      byteSize: 1024,
+    });
+    if (!begun.ok) throw new Error("begin 失败");
+    const pub = await api.getPublicAssetUrl(begun.data.assetId);
+    expect(pub.ok).toBe(false);
+    if (!pub.ok) expect(pub.error.code).toBe("NOT_FOUND");
   });
 });
 
