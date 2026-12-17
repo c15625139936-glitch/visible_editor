@@ -91,7 +91,8 @@ void loadEditorDoc({
           }),
       },
       share: {
-        create: (pid, docVersion) => api.createShareToken({ projectId: pid, docVersion }),
+        create: (pid, docVersion, expiresAtMs) =>
+          api.createShareToken({ projectId: pid, docVersion, expiresAtMs }),
         list: (pid, limit) => api.listShareTokens(pid, limit),
         revoke: (token) => api.revokeShareToken(token),
       },

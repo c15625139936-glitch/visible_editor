@@ -17,6 +17,7 @@ import type { Root } from "react-dom/client";
 import type { Doc } from "@repo/schema";
 import type { DataResult, DocRecord, ShareTokenRecord } from "@repo/data";
 import { App } from "./App.tsx";
+import { SHARE_TOKEN_TTL_MS } from "./share-flow.ts";
 import { INITIAL_DOC } from "./fixture.ts";
 import type { SaveTarget } from "./save-session.ts";
 
@@ -54,7 +55,7 @@ function okRec(doc: Doc, version: number): DataResult<DocRecord> {
 }
 
 interface Harness {
-  readonly creates: Array<readonly [string, number]>;
+  readonly creates: Array<readonly [string, number, number | null]>;
   readonly revokes: string[];
   readonly target: SaveTarget;
 }
@@ -65,7 +66,7 @@ function makeTarget(options: {
   /** 库里已存在的生效令牌（`null` = 没有） */
   readonly liveToken?: string | null;
 }): Harness {
-  const creates: Array<readonly [string, number]> = [];
+  const creates: Array<readonly [string, number, number | null]> = [];
   const revokes: string[] = [];
   const api = {
     getDoc: async (): Promise<DataResult<DocRecord>> =>
@@ -77,8 +78,12 @@ function makeTarget(options: {
   };
   const liveToken = options.liveToken ?? null;
   const share = {
-    create: async (projectId: string, docVersion: number): Promise<DataResult<ShareTokenRecord>> => {
-      creates.push([projectId, docVersion] as const);
+    create: async (
+      projectId: string,
+      docVersion: number,
+      expiresAtMs: number | null,
+    ): Promise<DataResult<ShareTokenRecord>> => {
+      creates.push([projectId, docVersion, expiresAtMs] as const);
       return {
         ok: true,
         data: {
@@ -87,7 +92,8 @@ function makeTarget(options: {
           docVersion,
           createdAtMs: 1000,
           revokedAtMs: null,
-          expiresAtMs: null,
+          // 回传建令牌时给的到期时刻：界面据此说"有效期至 X"，不是自己另算一遍
+          expiresAtMs,
         },
       };
     },
@@ -187,11 +193,19 @@ describe("T36-c 顶栏分享入口", () => {
     await clickShare();
     await settle();
 
-    expect(harness.creates).toEqual([["demo", BASELINE]]);
+    // T36-g：第三个参数必须是"现在 + 7 天"，不是 null（那是一条永不失效的链接）
+    expect(harness.creates.length).toBe(1);
+    const [projectId, docVersion, expiresAtMs] = harness.creates[0]!;
+    expect([projectId, docVersion]).toEqual(["demo", BASELINE]);
+    if (expiresAtMs === null) throw new Error("新生成的链接不能是不限期（那是老链接的语义）");
+    expect(expiresAtMs - Date.now()).toBeGreaterThan(SHARE_TOKEN_TTL_MS - 60_000);
+    expect(expiresAtMs - Date.now()).toBeLessThan(SHARE_TOKEN_TTL_MS + 5_000);
     expect(prompts.length).toBe(1);
     expect(prompts[0]).toContain("/?s=tok-3");
     expect(prompts[0]).not.toContain("doc=");
     expect(note()).toContain("v3");
+    // 新建的就是限时链接：反馈里有到期时刻，用户才知道什么时候会失效
+    expect(note()).toContain("有效期至");
   });
 
   it("③ 云端还没建行（版本 0）：拦住并给原因，不建令牌", async () => {
@@ -217,6 +231,8 @@ describe("T36-c 顶栏分享入口", () => {
     expect(shareButton().textContent).toBe("撤回分享链接");
     // 进页面就该说清「哪一条在生效、钉的哪一版」，否则用户无从判断分享出去的是什么
     expect(note()).toContain("v3");
+    // 历史令牌是 null = 不限期：这里必须直说，不能把它也说成"7 天内有效"
+    expect(note()).toContain("不限期");
 
     await clickShare();
     await settle();
