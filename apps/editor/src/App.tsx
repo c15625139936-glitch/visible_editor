@@ -29,6 +29,7 @@ import { TopBar } from "./TopBar.tsx";
 import { SceneList } from "./SceneList.tsx";
 import { CanvasArea } from "./CanvasArea.tsx";
 import { InspectorPanel } from "./InspectorPanel.tsx";
+import { AssetsHost } from "./AssetsPanel.tsx";
 import { TimelineBar } from "./TimelineBar.tsx";
 
 const SHELL_STYLE: CSSProperties = {
@@ -417,6 +418,7 @@ export function App(props: AppProps): ReactNode {
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
+  const [assetsOpen, setAssetsOpen] = useState(false);
   /** 第一次点只改文案，再点一次才真的删：apps/editor 没有 confirm 组件，确认态就地做 */
   const [trashConfirm, setTrashConfirm] = useState(false);
 
@@ -466,6 +468,9 @@ export function App(props: AppProps): ReactNode {
             onHistory={() => {
               setHistoryOpen(true);
             }}
+            onAssets={() => {
+              setAssetsOpen(true);
+            }}
             onTrash={() => {
               setTrashConfirm(false);
               setTrashOpen(true);
@@ -508,6 +513,13 @@ export function App(props: AppProps): ReactNode {
             onClose={() => {
               setTrashConfirm(false);
               setTrashOpen(false);
+            }}
+          />
+        ) : null}
+        {assetsOpen ? (
+          <AssetsHost
+            onClose={() => {
+              setAssetsOpen(false);
             }}
           />
         ) : null}

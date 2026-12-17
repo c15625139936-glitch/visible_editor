@@ -13,6 +13,7 @@ import { describeIssues, safeParseDoc } from "@repo/schema";
 import type {
   Asset,
   AssetId,
+  AssetPublicUrl,
   AssetSummary,
   AssetUrl,
   BeginAssetUploadResult,
@@ -394,6 +395,30 @@ export const createDataApi: CreateDataApi = (deps) => {
         return ok({ url: signed.data.signedUrl, expiresAtMs: now() + SIGNED_URL_TTL_MS });
       } catch (err) {
         return toResult<AssetUrl>(err);
+      }
+    },
+
+    /**
+     * CAN-01a：给文档用的长期地址。bucket 若不是 public，`getPublicUrl` 依然会返回一个字符串
+     * ——它不发请求、不校验——所以要**在文档里说清楚**这一步依赖 `0008_assets_public.sql`；
+     * 漏了那条迁移，拿到的 URL 打开是 403，而这里不会报错。这是本方法唯一的坑。
+     */
+    async getPublicAssetUrl(assetId) {
+      try {
+        const { data, error } = await client
+          .from("assets")
+          .select("storage_path")
+          .eq("id", assetId)
+          .not("ready_at_ms", "is", null)
+          .single();
+        if (error) return toResult<AssetPublicUrl>(error);
+        const path = readStoragePath(data as Row);
+        const pub = client.storage.from(BUCKET).getPublicUrl(path);
+        const url = pub.data.publicUrl;
+        if (url === "" || url === undefined) return toResult<AssetPublicUrl>(new Error("empty public url"));
+        return ok({ url });
+      } catch (err) {
+        return toResult<AssetPublicUrl>(err);
       }
     },
 

@@ -153,6 +153,17 @@ export type AssetUrl = {
   readonly expiresAtMs: number;
 };
 
+/**
+ * 长期可存进文档的素材地址（`CAN-01a`）。
+ *
+ * 与 `AssetUrl` 的区别是**没有 expiresAtMs**：这是 `assets` bucket 转为 public 之后的
+ * `/object/public/…` 地址，不签名、不失效。存进 `AudioCue.src` 的只能是这种——
+ * 签名 URL 五分钟就过期，一旦写进文档，用户下次打开作品时音频是"静默的"，而这看起来像 bug。
+ */
+export type AssetPublicUrl = {
+  readonly url: string;
+};
+
 export type BeginAssetUploadInput = {
   readonly projectId: ProjectId;
   readonly fileName: string;
@@ -245,6 +256,7 @@ export interface DataApi {
   listAssets(projectId: ProjectId): Promise<DataResult<AssetSummary[]>>;
   getAsset(assetId: AssetId): Promise<DataResult<Asset>>;
   getAssetUrl(assetId: AssetId): Promise<DataResult<AssetUrl>>;
+  getPublicAssetUrl(assetId: AssetId): Promise<DataResult<AssetPublicUrl>>;
   beginAssetUpload(input: BeginAssetUploadInput): Promise<DataResult<BeginAssetUploadResult>>;
   commitAssetUpload(
     assetId: AssetId,
