@@ -13,6 +13,7 @@ applyTheme(readStoredTheme(window.localStorage));
 import { App } from "./App.tsx";
 import { loadEditorDoc, type DocReader } from "./doc-source.ts";
 import type { SaveTarget } from "./save-session.ts";
+import { uploadAsset } from "./asset-upload.ts";
 
 const rawEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
 const ENV_URL = rawEnv["VITE_SUPABASE_URL"];
@@ -69,6 +70,25 @@ void loadEditorDoc({
         list: (pid) => api.listAssets(pid),
         publicUrl: (assetId) => api.getPublicAssetUrl(assetId),
         remove: (assetId) => api.deleteAsset(assetId),
+        // AST-02：三段顺序在 asset-upload.ts（begin → 直传 → commit），main 只把
+        // 「begin/commit 走 data 层」「直传走 fetch PUT」这两件事接上，不在这里重写顺序。
+        upload: (file) =>
+          uploadAsset(file, {
+            begin: (input) =>
+              api.beginAssetUpload({
+                projectId: loaded.projectId,
+                fileName: input.fileName,
+                mimeType: input.mimeType,
+                byteSize: input.byteSize,
+              }),
+            commit: (assetId, meta) => api.commitAssetUpload(assetId, meta),
+            putFile: async (url, f) => {
+              // 签名上传地址自带令牌，只需要 content-type；不要额外加 Authorization，
+              // 否则会被当成另一套凭据覆盖掉 URL 里的签名
+              const res = await fetch(url, { method: "PUT", body: f, headers: { "content-type": f.type } });
+              return res.ok ? { ok: true } : { ok: false, status: res.status };
+            },
+          }),
       },
       share: {
         create: (pid, docVersion) => api.createShareToken({ projectId: pid, docVersion }),

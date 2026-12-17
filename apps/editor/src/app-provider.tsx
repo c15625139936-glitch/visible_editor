@@ -63,6 +63,11 @@ export interface AssetsSource {
   readonly url: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
   /** 删素材。已经在 doc 里被引用的素材由调用方（面板）先拦，这一层不管引用 */
   readonly remove: (assetId: string) => Promise<DataResult<void>>;
+  /**
+   * 上传（`AST-02`）：三段（begin → 直传 → commit）在 data 层与 `asset-upload.ts`，
+   * 这里只把「一个 File 进、一个结果出」暴露给面板——面板不该知道签名地址长什么样。
+   */
+  readonly upload: (file: File) => Promise<DataResult<{ readonly assetId: string }>>;
 }
 
 export interface EditorContextValue {
@@ -386,6 +391,8 @@ export function EditorProvider({
       list: () => ops.list(target.projectId),
       url: (assetId: string) => ops.publicUrl(assetId),
       remove: (assetId: string) => ops.remove(assetId),
+      // AST-02：上传。projectId 同样由闭包固定——界面不该有机会往别的项目里塞文件
+      upload: (file: File) => ops.upload(file),
     };
   }, [saveTarget]);
 

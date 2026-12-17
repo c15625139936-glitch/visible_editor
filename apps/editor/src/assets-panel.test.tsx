@@ -34,7 +34,7 @@ function mount(props: Parameters<typeof AssetsPanel>[0]): void {
   });
 }
 
-const base = { loading: false, error: null, busy: false, onRemove: () => undefined, onClose: () => undefined };
+const base = { loading: false, error: null, busy: false, onRemove: () => undefined, onUpload: () => undefined, onClose: () => undefined };
 
 beforeEach(() => {
   container = document.createElement("div");
@@ -102,5 +102,34 @@ describe("素材库抽屉", () => {
       document.querySelector<HTMLButtonElement>('[data-role="asset-remove"]')?.click();
     });
     expect(onRemove).toHaveBeenCalledWith("a1");
+  });
+});
+
+describe("上传入口（AST-02）", () => {
+  it("上传控件存在，accept 只放音频", () => {
+    mount({ ...base, items: [], onInsert: () => undefined });
+    const input = document.querySelector<HTMLInputElement>('[data-role="asset-upload-input"]');
+    expect(input).not.toBeNull();
+    expect(input?.getAttribute("accept")).toBe("audio/*");
+  });
+
+  it("选到文件就把 File 交出去（判断在上层，哑组件不拦）", () => {
+    const picked = vi.fn();
+    mount({ ...base, items: [], onInsert: () => undefined, onUpload: picked });
+    const input = document.querySelector<HTMLInputElement>('[data-role="asset-upload-input"]');
+    expect(input).not.toBeNull();
+    const file = new File(["x"], "bgm.wav", { type: "audio/wav" });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    act(() => {
+      input?.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(picked).toHaveBeenCalledTimes(1);
+    expect(picked.mock.calls[0]?.[0]).toBe(file);
+  });
+
+  it("busy 期间上传控件禁用（防连传）", () => {
+    mount({ ...base, busy: true, items: [], onInsert: () => undefined });
+    const input = document.querySelector<HTMLInputElement>('[data-role="asset-upload-input"]');
+    expect(input?.disabled).toBe(true);
   });
 });
