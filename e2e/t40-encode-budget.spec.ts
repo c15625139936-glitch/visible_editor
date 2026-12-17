@@ -25,6 +25,7 @@
  */
 import { expect, test } from "@playwright/test";
 
+import { EXPORT_BITRATE, EXPORT_FPS, frameBudgetMs } from "@repo/renderer";
 import { FRAME_HARNESS_URL } from "./env.ts";
 import { makeFrameBudgetDoc } from "./frame-budget-doc.ts";
 
@@ -32,8 +33,10 @@ const WIDTH = 1920;
 const HEIGHT = 1080;
 const WIDE_WIDTH = 1280;
 const WIDE_HEIGHT = 720;
-const FPS = 30;
-const BITRATE = 2_000_000;
+// 帧率/码率从 @repo/renderer 取（唯一来源）：此前这里是"与播放页同值"的人眼约定，
+// 一旦播放页改了，判据会静默量另一条路。
+const FPS = EXPORT_FPS;
+const BITRATE = EXPORT_BITRATE;
 const COUNT = 90;
 const DISTINCT = 12;
 const ROUNDS = 3;
@@ -47,7 +50,7 @@ const ROUNDS = 3;
 const WIDE_ROUNDS = 3;
 /** 与播放页 `EXPORT_BITRATE` / `EXPORT_FPS` 同值：这里量的是真导出那条路 */
 const ELEMENT_COUNT = Number(process.env["FRAME_BUDGET_ELEMENTS"] ?? 60);
-const FRAME_BUDGET_MS = 1000 / FPS;
+const FRAME_BUDGET_MS = frameBudgetMs(FPS);
 /**
  * T40-e 判据：热态**最好一轮**不得超过帧预算的一半。
  *

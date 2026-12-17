@@ -17,7 +17,15 @@ import { createClock, createMixer, locateFrame, resolveScene } from "@repo/engin
 import type { AudioReading, Clock, Mixer } from "@repo/engine";
 import type { Doc } from "@repo/schema";
 import type { AudioAdapter, ExportProgress } from "@repo/renderer";
-import { createAudioAdapter, SceneRenderer, ExportCancelledError, exportVideo, planFrames } from "@repo/renderer";
+import {
+  createAudioAdapter,
+  EXPORT_BITRATE,
+  EXPORT_FPS,
+  ExportCancelledError,
+  exportVideo,
+  planFrames,
+  SceneRenderer,
+} from "@repo/renderer";
 import type { DocResult } from "./doc-source.ts";
 import { exportProgressText } from "./export-status.ts";
 
@@ -51,8 +59,9 @@ const STAGE_STYLE: CSSProperties = {
 const ERROR_STYLE: CSSProperties = { padding: 16, fontFamily: "system-ui, sans-serif" };
 const PRE_STYLE: CSSProperties = { whiteSpace: "pre-wrap" };
 
-const EXPORT_FPS = 30;
-const EXPORT_BITRATE = 2_000_000;
+// 导出帧率/码率从 @repo/renderer 取（唯一来源），不在本地再抄一遍：
+// 抄出来的常量会和 e2e 判据、生产 exporter 慢慢漂成三个值。
+
 const monotonic = (): number => performance.now();
 
 interface AppProps {

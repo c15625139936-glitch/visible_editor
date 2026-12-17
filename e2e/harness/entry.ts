@@ -7,7 +7,13 @@
  */
 import { parseDoc, type Doc } from "@repo/schema";
 import { locateFrame, resolveScene } from "@repo/engine";
-import { renderFrameAt, renderToCanvas, type FrameTarget } from "@repo/renderer";
+import {
+  EXPORT_BACKPRESSURE_POLL_MS,
+  EXPORT_BENCH_QUEUE_LIMIT,
+  renderFrameAt,
+  renderToCanvas,
+  type FrameTarget,
+} from "@repo/renderer";
 
 const HARNESS_DOC: Doc = parseDoc({
   version: 1,
@@ -146,11 +152,13 @@ interface FrameHarnessEncodeResult {
 /**
  * 排队超过这个数就等它消化：无限堆内存会把编码耗时变成 GC 耗时。
  *
- * T40-d 从 8 提到 16：T40-c 的读数里 `queuePeak` 到了 82/90，说明这条 8 的阈值几乎全程触发，
- * 每帧都要 `setTimeout(4ms)`——那不是背压，是**人为饿编码器**，量出来的单帧成本里混进了定时器。
- * 提到 16 之后只有队列真的堆起来才等，读数才更接近"编码器自己有多快"。
+ * **这里用 `EXPORT_BENCH_QUEUE_LIMIT`（16），不是生产导出的 8**：T40-c 的读数里
+ * `queuePeak` 到了 82/90，说明 8 在基准里几乎全程触发，每帧都 `setTimeout(4ms)`——
+ * 那不是背压，是**人为饿编码器**，量出来的单帧成本里混进了定时器。
+ * 16 只放宽测量，不动生产语义。两个数都在 `@repo/renderer` 的 `export-budget.ts` 里，
+ * 故意不等，理由见那边文件头。
  */
-const ENCODE_QUEUE_LIMIT = 16;
+const ENCODE_QUEUE_LIMIT = EXPORT_BENCH_QUEUE_LIMIT;
 
 /**
  * 真编码成本（T40-c）。
@@ -220,7 +228,8 @@ async function encodeFrames(options: FrameHarnessEncodeOptions): Promise<FrameHa
       frame.close();
       const queue = encoder.encodeQueueSize;
       if (queue > queuePeak) queuePeak = queue;
-      if (queue > ENCODE_QUEUE_LIMIT) await new Promise((resolve) => setTimeout(resolve, 4));
+      if (queue > ENCODE_QUEUE_LIMIT)
+        await new Promise((resolve) => setTimeout(resolve, EXPORT_BACKPRESSURE_POLL_MS));
     }
     await encoder.flush();
     const encodeMs = performance.now() - startedAt;
