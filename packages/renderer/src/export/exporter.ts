@@ -44,10 +44,12 @@ export type { FrameTarget } from "../renderToCanvas";
 
 /** 导出固定 dpr = 1：不做 2× 高清，避免像素门禁与预览 dpr 混在一起（§10 偏离 3） */
 const EXPORT_DPR = 1;
-/** 编码器排队超过这个数就等它消化，不无限堆内存 */
-const BACKPRESSURE_QUEUE_LIMIT = 8;
-/** 背压轮询间隔 */
-const BACKPRESSURE_POLL_MS = 4;
+// 背压口径从 export-budget 取（唯一来源）：生产用 8、基准 harness 用 16，两者故意不等，
+// 理由写在 export-budget.ts 的文件头。不要把这两个数在本地再抄一遍。
+import {
+  EXPORT_BACKPRESSURE_POLL_MS as BACKPRESSURE_POLL_MS,
+  EXPORT_BACKPRESSURE_QUEUE_LIMIT as BACKPRESSURE_QUEUE_LIMIT,
+} from "./export-budget.ts";
 const EXPORT_MIME_TYPE = "video/webm";
 /** WebM 里 Duration 元素的字节头：ID 0x4489 + size 0x88（8 字节 VINT） */
 const DURATION_ELEMENT_PREFIX: readonly number[] = [0x44, 0x89, 0x88];

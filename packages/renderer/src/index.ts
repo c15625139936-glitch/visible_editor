@@ -27,6 +27,14 @@ export {
   videoRenderer,
 } from "./renderers";
 export type { ElementRendererFn, RegisteredElementRenderer } from "./renderers";
+export {
+  EXPORT_BACKPRESSURE_POLL_MS,
+  EXPORT_BACKPRESSURE_QUEUE_LIMIT,
+  EXPORT_BENCH_QUEUE_LIMIT,
+  EXPORT_BITRATE,
+  EXPORT_FPS,
+  frameBudgetMs,
+} from "./export/export-budget";
 export { planFrames, totalDuration } from "./frames";
 export type { FramePlanOptions } from "./frames";
 export { renderToCanvas } from "./renderToCanvas";
