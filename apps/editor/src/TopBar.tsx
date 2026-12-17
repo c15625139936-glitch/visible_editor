@@ -11,6 +11,7 @@ import { applyTheme, readTheme, themeNames, type ThemeName } from "@repo/ui";
 import { useEditor } from "./app-provider.tsx";
 import { readStoredTheme, storeTheme } from "./theme-pref.ts";
 import { encodeDocToUrlParam } from "./share-link.ts";
+import { planExportLink } from "./export-link.ts";
 import {
   SHARE_REVOKED_NOTE,
   liveTokenNote,
@@ -91,6 +92,8 @@ export function TopBar(props: TopBarProps): ReactNode {
   const [revoking, setRevoking] = useState(false);
   // 主题是「界面偏好」不是「作品数据」：只落 localStorage，不进 doc、不进撤销栈
   const [theme, setTheme] = useState<ThemeName>(() => readStoredTheme(window.localStorage));
+  /** 「导出视频」的即时反馈：被拒的原因，或"已打开播放页"（`EXP-08`） */
+  const [exportNote, setExportNote] = useState<string | null>(null);
   /** 画布尺寸的气泡：默认收起，点一下展开理由（不靠 hover 提示，触屏上 title 根本出不来） */
   const [canvasNote, setCanvasNote] = useState(false);
 
@@ -200,6 +203,36 @@ export function TopBar(props: TopBarProps): ReactNode {
     setLiveToken(null);
     setShareNote(SHARE_REVOKED_NOTE);
   };
+  /**
+   * 导出视频（`EXP-08`）：导出能力在播放页，这里只负责把人送过去并带上 `export=1`。
+   *
+   * 链接形态跟随分享态：**有活令牌就用令牌**（撤得回、按版本钉住），没有才退回
+   * 本地快照。两种链接都带 `export=1`，播放页据此在文档就绪后自动开导一次。
+   *
+   * 为什么用 `window.open` 而不是自己 `location.href`：编辑现场不能被导航掉——
+   * 用户还要继续改。新标签页打开，编辑状态、撤销栈、未保存内容全留在原地。
+   */
+  const handleExportVideo = (): void => {
+    const plan = planExportLink(
+      PLAYER_BASE,
+      liveToken === null
+        ? { kind: "local", docParam: encodeDocToUrlParam(doc) }
+        : { kind: "share", token: liveToken.token },
+    );
+    if (!plan.ok) {
+      setExportNote(plan.reason);
+      return;
+    }
+    const opened = window.open(plan.url, "_blank", "noopener,noreferrer");
+    setExportNote(
+      opened === null
+        ? "浏览器拦了新标签页：允许弹窗后重试，或复制分享链接自己加 &export=1"
+        : liveToken === null
+          ? "已在新标签页开始导出（用的是本地快照，撤回不了）"
+          : "已在新标签页开始导出（用的是分享令牌钉住的版本）",
+    );
+  };
+
   /** 按钮此刻是哪一态：无注入=local、有注入无活令牌=token、有活令牌=revoke（见 shareModeOf） */
   const shareMode = shareModeOf(share !== null, liveToken !== null);
 
@@ -352,6 +385,23 @@ export function TopBar(props: TopBarProps): ReactNode {
       {shareNote === null ? null : (
         <span data-role="share-note" style={MUTED_STYLE}>
           {shareNote}
+        </span>
+      )}
+      {/*
+        导出视频：常驻，不随分享态出现/消失。分享是"发给别人"，导出是"我要一个文件"，
+        两件事互不依赖——没有云端保存也必须能导（本地快照那条路）。
+      */}
+      <button
+        type="button"
+        data-role="editor-export-video"
+        style={{ ...MUTED_STYLE, cursor: "pointer" }}
+        onClick={handleExportVideo}
+      >
+        导出视频
+      </button>
+      {exportNote === null ? null : (
+        <span data-role="export-note" style={MUTED_STYLE}>
+          {exportNote}
         </span>
       )}
       <span data-role="editor-topbar-save" style={{ ...MUTED_STYLE, ...SPACER_STYLE }}>
