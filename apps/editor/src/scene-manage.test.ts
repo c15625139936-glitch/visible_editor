@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { LIMITS } from "@repo/schema";
-import { SCENE_NAME_MAX, planSceneDuplicate, planSceneRemove, planSceneRename } from "./scene-manage.ts";
+import { SCENE_NAME_MAX, planSceneDuplicate, planSceneMove, planSceneRemove, planSceneRename } from "./scene-manage.ts";
 
 const s = (id: string, name = id) => ({ id, name });
 
@@ -69,5 +69,37 @@ describe("删除", () => {
     const plan = planSceneRemove({ scenes: [s("only")], sceneId: "only" });
     expect(plan.ok).toBe(false);
     if (!plan.ok) expect(plan.reason).toContain("至少要保留");
+  });
+});
+
+describe("场景上下移（SCN-02）", () => {
+  const scenes = [
+    { id: "s1", name: "封面" },
+    { id: "s2", name: "内容" },
+    { id: "s3", name: "片尾" },
+  ];
+
+  it("中间的场景上移 / 下移都给出目标下标", () => {
+    expect(planSceneMove({ scenes, sceneId: "s2", direction: "up" })).toEqual({ ok: true, toIndex: 0 });
+    expect(planSceneMove({ scenes, sceneId: "s2", direction: "down" })).toEqual({ ok: true, toIndex: 2 });
+  });
+
+  it("边界拒绝：第一条不能再上移、最后一条不能再下移（不产空步）", () => {
+    const up = planSceneMove({ scenes, sceneId: "s1", direction: "up" });
+    const down = planSceneMove({ scenes, sceneId: "s3", direction: "down" });
+    expect(up.ok).toBe(false);
+    expect(down.ok).toBe(false);
+    if (!up.ok) expect(up.reason).toContain("第一条");
+    if (!down.ok) expect(down.reason).toContain("最后一条");
+  });
+
+  it("只有一条场景时两个方向都拒绝", () => {
+    const one = [{ id: "s1", name: "封面" }];
+    expect(planSceneMove({ scenes: one, sceneId: "s1", direction: "up" }).ok).toBe(false);
+    expect(planSceneMove({ scenes: one, sceneId: "s1", direction: "down" }).ok).toBe(false);
+  });
+
+  it("找不到场景拒绝", () => {
+    expect(planSceneMove({ scenes, sceneId: "zz", direction: "up" }).ok).toBe(false);
   });
 });

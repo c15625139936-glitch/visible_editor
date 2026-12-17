@@ -83,3 +83,33 @@ export function planSceneRemove(input: {
   if (next === undefined) return { ok: false, reason: "找不到要删除的场景" };
   return { ok: true, nextSceneId: next.id };
 }
+
+export type MoveDirection = "up" | "down";
+
+export type MovePlan =
+  | { readonly ok: true; readonly toIndex: number }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * 场景上下移（`SCN-02`）。`scene.move` 从 T26 就有命令，界面一直没有入口
+ * ——而"第 3 幕得挪到第 1 幕前面"是这个编辑器里最常见的一次不能做的操作。
+ *
+ * 三处拒绝，都是为了让"点了没反应"变成"点了有一句话"：
+ * 1. 找不到场景（选中态已失效）；
+ * 2. 已经在边界（第一条再上移 / 最后一条再下移）—— 不产命令，否则撤销栈多一个空步；
+ * 3. 上表是对 `doc.scenes` 现读，所以不需要同步本地列表。
+ *
+ * 这里**只算目标下标**，真正搬动交给 `scene.move`：`toIndex` 是搬过去之后的落点。
+ */
+export function planSceneMove(input: {
+  readonly scenes: readonly SceneListItem[];
+  readonly sceneId: string;
+  readonly direction: MoveDirection;
+}): MovePlan {
+  const index = input.scenes.findIndex((scene) => scene.id === input.sceneId);
+  if (index < 0) return { ok: false, reason: "找不到要移动的场景" };
+  const toIndex = input.direction === "up" ? index - 1 : index + 1;
+  if (toIndex < 0) return { ok: false, reason: "已经是第一条场景" };
+  if (toIndex >= input.scenes.length) return { ok: false, reason: "已经是最后一条场景" };
+  return { ok: true, toIndex };
+}
