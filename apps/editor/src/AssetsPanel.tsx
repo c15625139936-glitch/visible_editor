@@ -16,7 +16,7 @@ import type { ReactNode } from "react";
 import type { AssetSummary } from "@repo/data";
 import { uniqueAudioCueId } from "@repo/editor-core";
 import { useEditor } from "./app-provider.tsx";
-import { assetDurationLabel, assetSizeLabel, planAudioInsertion } from "./asset-insert.ts";
+import { assetDurationLabel, assetReferences, assetSizeLabel, planAudioInsertion } from "./asset-insert.ts";
 
 const PANEL_STYLE = {
   position: "absolute",
@@ -49,11 +49,15 @@ export interface AssetsPanelProps {
   readonly error: string | null;
   readonly busy: boolean;
   readonly onInsert: (assetId: string) => void;
+  /** 删除：两次点击才生效（库里的删除是硬删，不能一次点掉） */
+  readonly onRemove: (assetId: string) => void;
   readonly onClose: () => void;
 }
 
 export function AssetsPanel(props: AssetsPanelProps): ReactNode {
-  const { items, loading, error, busy, onInsert, onClose } = props;
+  const { items, loading, error, busy, onInsert, onRemove, onClose } = props;
+  /** 待确认删除的素材 id；null 表示没有确认态 */
+  const [confirming, setConfirming] = useState<string | null>(null);
   return (
     <div data-role="assets-panel" style={PANEL_STYLE}>
       <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
@@ -99,6 +103,23 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
           </div>
           <button
             type="button"
+            data-role="asset-remove"
+            disabled={busy}
+            style={{ border: "none", background: "transparent", color: "var(--color-danger, #b42318)", font: "inherit", cursor: busy ? "wait" : "pointer", padding: "0 2px" }}
+            onClick={() => {
+              if (confirming !== asset.id) {
+                // 第一次点只换文案：素材是硬删，误点的代价是不可撤销
+                setConfirming(asset.id);
+                return;
+              }
+              setConfirming(null);
+              onRemove(asset.id);
+            }}
+          >
+            {confirming === asset.id ? "确认删" : "删"}
+          </button>
+          <button
+            type="button"
             data-role="asset-insert"
             disabled={busy}
             style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: busy ? "wait" : "pointer" }}
@@ -115,7 +136,7 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
 }
 
 export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
-  const { assets, scene, applyDocCommands, reportCommandError } = useEditor();
+  const { assets, scene, doc, applyDocCommands, reportCommandError } = useEditor();
   const [items, setItems] = useState<readonly AssetSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -135,6 +156,34 @@ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
   useEffect(() => {
     load();
   }, [load]);
+
+  const handleRemove = useCallback(
+    (assetId: string): void => {
+      if (assets === null) return;
+      // 先查引用：删掉被时间轴用着的素材，作品能打开、块还在，只是没有声音——
+      // 这种"静默损坏"必须在按下确认那一刻拦住，并说明被谁用着
+      const refs = assetReferences(doc, assetId);
+      if (refs.length > 0) {
+        reportCommandError(
+          "删除素材",
+          `有 ${String(refs.length)} 条音频条还在用它（${refs.map((ref) => `${ref.sceneId}/${ref.cueId}`).join("、")}），先删掉那些音频条再删素材`,
+        );
+        return;
+      }
+      setBusy(true);
+      void assets.remove(assetId).then((res) => {
+        setBusy(false);
+        if (!res.ok) {
+          // 库里还有文档引用着这条素材时，删掉会让那些作品静默；错误原文直接显示，不翻译
+          reportCommandError("删除素材", res.error.message);
+          return;
+        }
+        // 删成功后从列表里摘掉，不重新拉全量——用户刚看到的就是这份列表
+        setItems((prev) => (prev === null ? null : prev.filter((item) => item.id !== assetId)));
+      });
+    },
+    [assets, doc, reportCommandError],
+  );
 
   const handleInsert = useCallback(
     (assetId: string): void => {
@@ -177,6 +226,7 @@ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
       error={error}
       busy={busy}
       onInsert={handleInsert}
+      onRemove={handleRemove}
       onClose={props.onClose}
     />
   );

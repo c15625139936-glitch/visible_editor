@@ -58,6 +58,8 @@ export interface TrashOps {
 export interface AssetOps {
   readonly list: (projectId: string) => Promise<DataResult<AssetSummary[]>>;
   readonly publicUrl: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
+  /** CAN-01c：删素材（行 + Storage 对象一起）；`deleteAsset` 已在 data 层，这里只做映射 */
+  readonly remove: (assetId: string) => Promise<DataResult<void>>;
 }
 
 export interface SaveTarget {

@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { LIMITS } from "@repo/schema";
-import { assetDurationLabel, assetSizeLabel, insertionStartMs, planAudioInsertion } from "./asset-insert.ts";
+import { assetDurationLabel, assetReferences, assetSizeLabel, insertionStartMs, planAudioInsertion } from "./asset-insert.ts";
 
 const cue = (id: string, start: number, duration: number) => ({ id, start, duration });
 
@@ -107,5 +107,22 @@ describe("读数", () => {
     expect(assetSizeLabel(0)).toBe("—");
     expect(assetSizeLabel(1024)).toBe("1KB");
     expect(assetSizeLabel(1536 * 1024)).toBe("1.5MB");
+  });
+
+  it("引用检查：URL 里带 /<assetId>/ 的音频条算引用，手填的外链不算", () => {
+    const doc = {
+      scenes: [
+        {
+          id: "s1",
+          audio: [
+            { id: "c1", src: "https://x/storage/v1/object/public/assets/p1/a1/bgm.wav" },
+            { id: "c2", src: "https://x/storage/v1/object/public/assets/p1/a2/hit.wav" },
+            { id: "c3", src: "https://cdn.example.com/noise.wav" },
+          ],
+        },
+      ],
+    };
+    expect(assetReferences(doc, "a1")).toEqual([{ sceneId: "s1", cueId: "c1" }]);
+    expect(assetReferences(doc, "zzz")).toEqual([]);
   });
 });
