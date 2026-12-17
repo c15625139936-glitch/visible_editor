@@ -16,11 +16,25 @@ export default defineConfig({
   workers: 1,
   reporter: [["list"]],
   /**
-   * 视觉基线（T35-b）。同一台机、同一 Chromium 上重跑应逐像素相同；留 1% 吸收字体
-   * 抗锯齿抖动。基线绑定本机渲染环境（字体 / DPI），换机需 --update-snapshots 重录。
+   * 视觉基线（T35-b）。同一台机、同一 Chromium 上重跑应逐像素相同；留一点余量吸收
+   * 字体抗锯齿抖动。基线绑定本机渲染环境（字体 / DPI），换机需 --update-snapshots 重录。
+   *
+   * **阈值从 0.001 收到 0.0002（`VIS-01`，第四十八刀）**，起因是一次真实漏网：
+   * 第四十六刀给右栏加了一个 `padding:2px 8px` 的「锁定」按钮，`1280×720` 的
+   * `0.001` = **921 像素**，而那个按钮的墨迹只有三四百像素 —— 于是断言判"通过"、
+   * `--update-snapshots=changed` 也就不重写，仓里的基线**静默停在改动之前**，
+   * 等到下一处改动叠上来才莫名其妙地红。
+   *
+   * `0.0002` = 184 像素：仍能把抗锯齿的散点噪声吃掉（实测重跑逐像素相同），
+   * 但"看得见的新控件"（几百像素量级）再也逃不掉。再往下收没有收益：
+   * 噪声不是均布的，收到 0 会把一次字体回退变成几十个假红。
+   *
+   * 配套刀规：凡改动右栏 / 左栏 / 底栏，一律 `--update-snapshots=all` 重录三张，
+   * 用 `git status` 判断"哪几张该变"，别靠推理——遮罩后面的像素照样会变
+   * （模板模态下的右栏差异实测 +972 字节，同样小于旧阈值）。
    */
   expect: {
-    toHaveScreenshot: { maxDiffPixelRatio: 0.001, animations: "disabled" },
+    toHaveScreenshot: { maxDiffPixelRatio: 0.0002, animations: "disabled" },
   },
   use: {
     baseURL: EDITOR_URL,
