@@ -2,7 +2,7 @@
  * T36-d 入口裁决：令牌优先是**写死的规则**，不是 main.tsx 里的求值顺序。
  */
 import { describe, expect, it } from "vitest";
-import { resolvePlayerSource } from "./doc-route.ts";
+import { readExportIntent, resolvePlayerSource } from "./doc-route.ts";
 
 const TOKEN = "a".repeat(72);
 const DOC = "QUJD";
@@ -55,5 +55,18 @@ describe("T40-e：`#doc=` 同样让位于令牌", () => {
   it("只有 #doc=：走 doc 分支", () => {
     const source = resolvePlayerSource("", `#doc=${DOC}`);
     expect(source.kind).toBe("doc");
+  });
+});
+
+describe("readExportIntent（EXP-08）", () => {
+  it("export=1 才算开", () => {
+    expect(readExportIntent("?s=x&export=1")).toBe(true);
+    expect(readExportIntent("?doc=y&export=1")).toBe(true);
+  });
+
+  it("export=0 / export=true / export= / 不写：都不开", () => {
+    for (const search of ["?s=x&export=0", "?s=x&export=true", "?s=x&export=", "?s=x"]) {
+      expect(readExportIntent(search)).toBe(false);
+    }
   });
 });

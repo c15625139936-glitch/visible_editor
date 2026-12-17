@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
-import { resolvePlayerSource } from "./doc-route.ts";
+import { readExportIntent, resolvePlayerSource } from "./doc-route.ts";
 import { readDocResult, readStartMs, type DocResult } from "./doc-source.ts";
 import { fetchSharedDoc } from "./share-doc.ts";
 
@@ -13,6 +13,8 @@ const search = window.location.search;
 /** `#doc=` 承载超长文档：fragment 不进请求行，绕开 dev server 的 16KB 请求行上限（T40-e） */
 const hash = window.location.hash;
 const startMs = readStartMs(search);
+/** `?export=1`：从编辑器「导出视频」进来，文档就绪后自动开导一次（`EXP-08`） */
+const autoExport = readExportIntent(search);
 
 const rawEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
 const SUPABASE_URL = rawEnv["VITE_SUPABASE_URL"] ?? "";
@@ -22,7 +24,7 @@ const SUPABASE_ANON_KEY = rawEnv["VITE_SUPABASE_ANON_KEY"] ?? "";
 function render(docResult: DocResult): void {
   root.render(
     <StrictMode>
-      <App docResult={docResult} startMs={startMs} />
+      <App docResult={docResult} startMs={startMs} autoExport={autoExport} />
     </StrictMode>,
   );
 }

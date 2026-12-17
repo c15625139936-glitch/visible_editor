@@ -36,3 +36,17 @@ export function resolvePlayerSource(search: string, hash = ""): PlayerSource {
   if (token === null) return { kind: "doc" };
   return { kind: "share", token, ignoredDocParam: readDocParam(search, hash) !== "" };
 }
+
+/**
+ * 是否"打开就开导"（`EXP-08`）。
+ *
+ * **只认 `export=1`**：`export=true` / `export=0` / `export=` 一律当没写。
+ * 理由：这个参数会让页面一打开就下载文件，不是纯展示开关；模糊匹配（`parseBoolean`
+ * 那类）会把 `export=0` 也当开——用户写 0 的意思显然是"别导"。
+ *
+ * 也只从 query 读，不从 `#doc=` 那半边读：URL fragment 本来是给超长 doc 用的，
+ * 把行为开关也塞进去，会让"链接太长"和"会不会自动导出"两件事纠缠在一起。
+ */
+export function readExportIntent(search: string): boolean {
+  return (new URLSearchParams(search).get("export") ?? "") === "1";
+}

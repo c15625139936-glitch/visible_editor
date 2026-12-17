@@ -68,9 +68,14 @@ interface AppProps {
   readonly docResult: DocResult;
   /** `?t=` 起始毫秒，供判据精确定格；缺省 0 */
   readonly startMs?: number | undefined;
+  /**
+   * `?export=1`（`EXP-08`）：文档就绪后**自动开始一次导出**。
+   * 这是"用户从编辑器点了导出视频"的意思，不是页面默认行为——不带这个参数永远不导。
+   */
+  readonly autoExport?: boolean | undefined;
 }
 
-export function App({ docResult, startMs = 0 }: AppProps): ReactNode {
+export function App({ docResult, startMs = 0, autoExport = false }: AppProps): ReactNode {
   if (!docResult.ok) {
     return (
       <div data-role="player-error" style={ERROR_STYLE}>
@@ -79,10 +84,18 @@ export function App({ docResult, startMs = 0 }: AppProps): ReactNode {
       </div>
     );
   }
-  return <Player doc={docResult.doc} startMs={startMs} />;
+  return <Player doc={docResult.doc} startMs={startMs} autoExport={autoExport} />;
 }
 
-function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number }): ReactNode {
+function Player({
+  doc,
+  startMs,
+  autoExport,
+}: {
+  readonly doc: Doc;
+  readonly startMs: number;
+  readonly autoExport: boolean;
+}): ReactNode {
   const totalMs = doc.scenes.reduce((sum, scene) => sum + scene.duration, 0);
   const maxMs = Math.max(totalMs - 1, 0);
 
@@ -295,6 +308,25 @@ function Player({ doc, startMs }: { readonly doc: Doc; readonly startMs: number 
       setExporting(false);
     }
   };
+
+  /**
+   * `?export=1` 的自动导出（`EXP-08`）。
+   *
+   * 只跑一次：`didAutoExportRef` 挡住 StrictMode 的双次 effect 与任何后续重渲染
+   * （重复导出会连续下载两个文件，且白烧一遍编码）。
+   *
+   * **不依赖 `runExport`**：它每次渲染都是新函数，进依赖数组会变成"每次渲染都跑"。
+   * 这里要的语义是"挂载后、doc 已就绪时跑一次"，所以只依赖 `autoExport`。
+   *
+   * 已知边界：浏览器可能在没有用户手势时拦下载。这里不做任何"再试一次"的花招，
+   * 页面上「导出视频」按钮始终在，用户点一下就能拿到同一个产物。
+   */
+  const didAutoExportRef = useRef(false);
+  useEffect(() => {
+    if (!autoExport || didAutoExportRef.current) return;
+    didAutoExportRef.current = true;
+    void runExport();
+  }, [autoExport]);
 
   return (
     <div data-role="player-shell" ref={shellRef} style={SHELL_STYLE}>
