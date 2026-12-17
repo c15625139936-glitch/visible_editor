@@ -32,7 +32,7 @@ const PANEL_STYLE: CSSProperties = {
   backgroundColor: "var(--color-bg-surface)",
 };
 
-import { planElementRemove, planTextElementAdd } from "./element-manage.ts";
+import { planElementLock, planElementRemove, planTextElementAdd } from "./element-manage.ts";
 import { ArrangeBar } from "./ArrangeBar.tsx";
 
 const EMPTY_STYLE: CSSProperties = {
@@ -351,6 +351,30 @@ export function InspectorPanel(): ReactNode {
           }}
         >
           删除元素
+        </button>
+        <button
+          type="button"
+          data-role="element-lock"
+          data-locked={selectedElement.locked ? "true" : "false"}
+          title={selectedElement.locked ? "解锁后才能拖动/缩放/删除" : "锁定后拖动、缩放、删除都被拦住"}
+          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+          onClick={() => {
+            const plan = planElementLock({
+              elements: scene.elements,
+              sceneId: scene.id,
+              elementId,
+              // 按钮是开关：点一下就把当前状态取反
+              locked: !selectedElement.locked,
+            });
+            if (!plan.ok) {
+              reportCommandError(selectedElement.locked ? "解锁元素" : "锁定元素", plan.reason);
+              return;
+            }
+            // 不改选中：锁完还要继续看这个元素，清掉选中会让右栏瞬间变空态
+            applyDocCommands([plan.command], "element.flags");
+          }}
+        >
+          {selectedElement.locked ? "解锁" : "锁定"}
         </button>
       </section>
       <Inspector

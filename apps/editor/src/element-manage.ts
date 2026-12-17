@@ -79,3 +79,49 @@ export function planTextElementAdd(input: NewTextInput): AddPlan {
     },
   };
 }
+
+export type LockPlan =
+  | {
+      readonly ok: true;
+      readonly command: {
+        readonly kind: "element.flags";
+        readonly sceneId: string;
+        readonly elementId: string;
+        readonly locked: boolean;
+      };
+    }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * 锁定 / 解锁（`ELM-02`）。`element.flags` 从 T26 起就存在，但界面一直没有入口
+ * ——而 `locked` 的语义被别处广泛依赖：对齐会跳过锁定元素、拖拽/缩放在交互层被拦、
+ * 删除会拒绝。**一个改不出来的开关等于没有这个字段**，所以这里补上界面那一步。
+ *
+ * 两处拒绝：
+ * 1. 找不到元素（文档刚变过、选中态已失效）；
+ * 2. 目标状态与现值相同 —— 不产命令。`applyElementFlags` 对同值会返回 `{ok:true, doc}`
+ *    且 doc 不变，但我们仍要在这里挡掉：否则撤销栈里会多一个"什么都没做"的步，
+ *    用户按 Ctrl+Z 时以为撤销失败了。
+ *
+ * 注意 `hidden` 不在这里做：`Element` schema 没有该字段，`applyElementFlags` 会显式
+ * 拒绝（VALIDATION）而不是静默忽略——要加隐藏得先动契约（见台账 backlog）。
+ */
+export function planElementLock(input: {
+  readonly elements: readonly { readonly id: string; readonly locked: boolean }[];
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly locked: boolean;
+}): LockPlan {
+  const target = input.elements.find((element) => element.id === input.elementId);
+  if (target === undefined) return { ok: false, reason: "找不到要改标记的元素" };
+  if (target.locked === input.locked) {
+    return {
+      ok: false,
+      reason: input.locked ? "已经是「已锁定」，没有可提交的改动" : "已经是「未锁定」，没有可提交的改动",
+    };
+  }
+  return {
+    ok: true,
+    command: { kind: "element.flags", sceneId: input.sceneId, elementId: input.elementId, locked: input.locked },
+  };
+}
