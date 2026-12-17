@@ -1,0 +1,324 @@
+diff --git a/apps/editor/src/InspectorPanel.tsx b/apps/editor/src/InspectorPanel.tsx
+index d5a709f..b292dca 100644
+--- a/apps/editor/src/InspectorPanel.tsx
++++ b/apps/editor/src/InspectorPanel.tsx
+@@ -32,7 +32,14 @@ const PANEL_STYLE: CSSProperties = {
+   backgroundColor: "var(--color-bg-surface)",
+ };
+ 
+-import { planElementDuplicate, planElementLock, planElementRemove, planTextElementAdd } from "./element-manage.ts";
++import {
++  planElementDuplicate,
++  planElementDuplicateMany,
++  planElementLock,
++  planElementRemove,
++  planElementRemoveMany,
++  planTextElementAdd,
++} from "./element-manage.ts";
+ import { ArrangeBar } from "./ArrangeBar.tsx";
+ 
+ const EMPTY_STYLE: CSSProperties = {
+@@ -98,10 +105,13 @@ export function InspectorPanel(): ReactNode {
+     applyDocCommands,
+     reportCommandError,
+     selectedElement,
++    selectedElements,
++    selectedElementIds,
+     patchField,
+     scene,
+     selectedElementId,
+     select,
++    selectMany,
+   } = useEditor();
+ 
+   const keyframe =
+@@ -325,6 +335,84 @@ export function InspectorPanel(): ReactNode {
+     );
+   }
+ 
++  /**
++   * 多选（`ELM-04`）：属性面板只对单元素有意义，这里换成一条批量动作行。
++   * 此前多选后按「删除元素」只删掉最后一个——框选三块掉一块，最容易被当成按钮坏了。
++   * 批量删除/复制都拼成**一次 applyDocCommands**（N 条命令 = 一步历史），
++   * 否则 Ctrl+Z 一次只回来一块。
++   */
++  if (selectedElementIds.length > 1) {
++    return (
++      <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
++        <section style={{ ...SECTION_STYLE, borderBottom: "var(--border-width) solid var(--color-border)" }}>
++          <ArrangeBar />
++        </section>
++        <section
++          data-role="element-actions-many"
++          style={{ display: "flex", gap: "var(--space-2)", paddingBottom: "var(--space-2)" }}
++        >
++          <button
++            type="button"
++            data-role="element-remove-many"
++            title="有任何一个锁定就整批拒绝，并点名是哪几个"
++            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
++            onClick={() => {
++              const plan = planElementRemoveMany({
++                sceneId: scene.id,
++                elements: scene.elements,
++                elementIds: selectedElementIds,
++              });
++              if (!plan.ok) {
++                reportCommandError("批量删除元素", plan.reason);
++                return;
++              }
++              // 删完清空选中：右栏还指着已删元素会显示上一次的快照
++              if (applyDocCommands(plan.commands, "element.remove")) select(null);
++            }}
++          >
++            删除 {String(selectedElementIds.length)} 个
++          </button>
++          <button
++            type="button"
++            data-role="element-duplicate-many"
++            title="每份副本按序号错开 0.02，整批是一次历史"
++            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
++            onClick={() => {
++              let cursor = 0;
++              const plan = planElementDuplicateMany({
++                elements: scene.elements,
++                elementIds: selectedElementIds,
++                nextId: (source) => {
++                  cursor += 1;
++                  return uniqueElementId(scene, `${source.type}-copy-${String(cursor)}`);
++                },
++              });
++              if (!plan.ok) {
++                reportCommandError("批量复制元素", plan.reason);
++                return;
++              }
++              const commands = plan.elements.map((element) => ({
++                kind: "element.add" as const,
++                sceneId: scene.id,
++                element,
++              }));
++              // 复制后选中整批副本：用户下一步一定是挪位置或改内容
++              if (applyDocCommands(commands, "element.add")) {
++                selectMany(plan.elements.map((element) => element.id));
++              }
++            }}
++          >
++            复制 {String(selectedElementIds.length)} 个
++          </button>
++        </section>
++        <p data-role="element-many-hint" style={EMPTY_STYLE}>
++          已选中 {String(selectedElementIds.length)} 个元素（{selectedElements.map((element) => element.name ?? element.type).join("、")}）。
++          整批位置用上面的对齐/分布；逐个微调请只选一个。
++        </p>
++      </aside>
++    );
++  }
++
+   const elementId = selectedElement.id;
+   return (
+     <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
+diff --git a/apps/editor/src/element-manage.test.ts b/apps/editor/src/element-manage.test.ts
+index ec3fccb..0670885 100644
+--- a/apps/editor/src/element-manage.test.ts
++++ b/apps/editor/src/element-manage.test.ts
+@@ -12,8 +12,10 @@ import {
+   ELEMENT_NAME_MAX,
+   NEW_TEXT_TEXT,
+   planElementDuplicate,
++  planElementDuplicateMany,
+   planElementLock,
+   planElementRemove,
++  planElementRemoveMany,
+   planTextElementAdd,
+ } from "./element-manage.ts";
+ 
+@@ -175,3 +177,75 @@ describe("复制元素（ELM-03）", () => {
+     expect(planElementDuplicate({ elements: [], elementId: "zz", newElementId: "t2" }).ok).toBe(false);
+   });
+ });
++
++describe("多选批量删除（ELM-04）", () => {
++  const two = [textElement(), textElement({ id: "t2" })];
++
++  it("普通多选一次产 N 条 element.remove，宿主能把它们当一次历史提交", () => {
++    const plan = planElementRemoveMany({ sceneId: "s1", elements: two, elementIds: ["t1", "t2"] });
++    expect(plan.ok).toBe(true);
++    if (!plan.ok) return;
++    expect(plan.commands).toHaveLength(2);
++    expect(plan.commands.map((command) => command.elementId)).toEqual(["t1", "t2"]);
++    expect(plan.commands.every((command) => command.kind === "element.remove")).toBe(true);
++  });
++
++  it("任何一个锁定就整批拒绝，并点名是哪几个——不跳过、不留半批", () => {
++    const withLocked = [textElement(), textElement({ id: "t2", locked: true }), textElement({ id: "t3" })];
++    const plan = planElementRemoveMany({ sceneId: "s1", elements: withLocked, elementIds: ["t1", "t2", "t3"] });
++    expect(plan.ok).toBe(false);
++    if (!plan.ok) {
++      expect(plan.reason).toContain("锁定");
++      expect(plan.reason).toContain("t2");
++    }
++  });
++
++  it("空选中拒绝：别产一条空命令序列", () => {
++    expect(planElementRemoveMany({ sceneId: "s1", elements: two, elementIds: [] }).ok).toBe(false);
++  });
++
++  it("选中项已不在场景（文档刚变过）点名缺的 id", () => {
++    const plan = planElementRemoveMany({ sceneId: "s1", elements: two, elementIds: ["t1", "zz"] });
++    expect(plan.ok).toBe(false);
++    if (!plan.ok) expect(plan.reason).toContain("zz");
++  });
++});
++
++describe("多选批量复制（ELM-04）", () => {
++  const first = textElement();
++  const two = [first, textElement({ id: "t2" })];
++
++  it("每份副本按序号错位：第 1 份 +0.02、第 2 份 +0.04，不会叠成一张", () => {
++    const plan = planElementDuplicateMany({
++      elements: two,
++      elementIds: ["t1", "t2"],
++      nextId: (_source, index) => `c${String(index)}`,
++    });
++    expect(plan.ok).toBe(true);
++    if (!plan.ok) return;
++    expect(plan.elements.map((element) => element.id)).toEqual(["c0", "c1"]);
++    expect(plan.elements[0]?.transform.x).toBeCloseTo(first.transform.x + 0.02, 5);
++    expect(plan.elements[1]?.transform.x).toBeCloseTo(first.transform.x + 0.04, 5);
++    // zIndex 依次往上，不与副本自身打架（基准取场景最大值）
++    expect(plan.elements[0]?.zIndex).toBe(first.zIndex + 1);
++    expect(plan.elements[1]?.zIndex).toBe(first.zIndex + 2);
++  });
++
++  it("有锁定就整批拒绝（复制品会立刻可拖，但用户得先知道自己锁了谁）", () => {
++    const locked = [textElement({ locked: true }), textElement({ id: "t2" })];
++    const plan = planElementDuplicateMany({ elements: locked, elementIds: ["t1", "t2"], nextId: () => "c" });
++    expect(plan.ok).toBe(false);
++    if (!plan.ok) expect(plan.reason).toContain("先解锁");
++  });
++
++  it("复制后会超出元素上限时拒绝，并说出上限值", () => {
++    const many = Array.from({ length: LIMITS.elementsPerScene }, (_, index) => textElement({ id: `t${String(index)}` }));
++    const plan = planElementDuplicateMany({ elements: many, elementIds: ["t0", "t1"], nextId: () => "c" });
++    expect(plan.ok).toBe(false);
++    if (!plan.ok) expect(plan.reason).toContain(String(LIMITS.elementsPerScene));
++  });
++
++  it("空选中拒绝", () => {
++    expect(planElementDuplicateMany({ elements: two, elementIds: [], nextId: () => "c" }).ok).toBe(false);
++  });
++});
+diff --git a/apps/editor/src/element-manage.ts b/apps/editor/src/element-manage.ts
+index 2ce9d3a..188ae68 100644
+--- a/apps/editor/src/element-manage.ts
++++ b/apps/editor/src/element-manage.ts
+@@ -13,6 +13,7 @@
+  */
+ import { LIMITS } from "@repo/schema";
+ import type { Element, TextElement } from "@repo/schema";
++import type { ElementRemoveCommand } from "@repo/editor-core";
+ 
+ export type RemovePlan = { readonly ok: true } | { readonly ok: false; readonly reason: string };
+ 
+@@ -199,3 +200,101 @@ export function planElementDuplicate(input: {
+     },
+   };
+ }
++
++/* ------------------------------------------------------------------ *
++ * 多选批量（`ELM-04`）
++ * ------------------------------------------------------------------ */
++
++export type RemoveManyPlan =
++  | { readonly ok: true; readonly commands: readonly ElementRemoveCommand[] }
++  | { readonly ok: false; readonly reason: string };
++
++/**
++ * 多选批量删除（`ELM-04`）。此前右栏的「删除元素」只认最后一个选中元素：
++ * 框选三块按删除，只掉一块，另外两块还在——这是**最容易被当成"按钮坏了"**的一类。
++ *
++ * 一处关键取舍：**有任何一个锁定就整批拒绝**，而不是"跳过锁定的删其余"。
++ * 理由是失败要看得见：跳过意味着用户看到"某个块还在"，却不知道是锁定导致的，
++ * 也不知道自己该去解锁哪一个。拒绝时点名是哪几个，用户一步就能改对。
++ */
++export function planElementRemoveMany(input: {
++  readonly sceneId: string;
++  readonly elements: readonly Element[];
++  readonly elementIds: readonly string[];
++}): RemoveManyPlan {
++  const ids = input.elementIds;
++  if (ids.length === 0) return { ok: false, reason: "先选至少一个元素" };
++  const missing = ids.filter((id) => !input.elements.some((element) => element.id === id));
++  if (missing.length > 0) {
++    return { ok: false, reason: `选中的元素已不在本场景：${missing.join("、")}` };
++  }
++  const locked = ids.filter((id) => input.elements.find((element) => element.id === id)?.locked === true);
++  if (locked.length > 0) {
++    return {
++      ok: false,
++      reason: `有 ${String(locked.length)} 个元素已锁定，先解锁再删：${locked.join("、")}`,
++    };
++  }
++  return {
++    ok: true,
++    commands: ids.map((elementId) => ({ kind: "element.remove" as const, sceneId: input.sceneId, elementId })),
++  };
++}
++
++export type DuplicateManyPlan =
++  | { readonly ok: true; readonly elements: readonly Element[] }
++  | { readonly ok: false; readonly reason: string };
++
++/**
++ * 多选批量复制。每份副本的错位量按序号累加（0.02、0.04…），否则整批副本会叠成一张，
++ * 用户只会看到"好像只复制了一份"。`id` 由宿主注入发号器（纯函数不认识场景）。
++ */
++export function planElementDuplicateMany(input: {
++  readonly elements: readonly Element[];
++  readonly elementIds: readonly string[];
++  readonly nextId: (source: Element, index: number) => string;
++}): DuplicateManyPlan {
++  const ids = input.elementIds;
++  if (ids.length === 0) return { ok: false, reason: "先选至少一个元素" };
++  const sources = ids.map((id) => input.elements.find((element) => element.id === id));
++  const missing = ids.filter((id, index) => sources[index] === undefined);
++  if (missing.length > 0) {
++    return { ok: false, reason: `选中的元素已不在本场景：${missing.join("、")}` };
++  }
++  const locked = sources.filter((source) => source?.locked === true);
++  if (locked.length > 0) {
++    return { ok: false, reason: `有 ${String(locked.length)} 个元素已锁定，先解锁再复制` };
++  }
++  if (input.elements.length + ids.length > LIMITS.elementsPerScene) {
++    return {
++      ok: false,
++      reason: `复制后会超过本场景上限 ${String(LIMITS.elementsPerScene)}，先删几个再复制`,
++    };
++  }
++  let maxZ = 0;
++  for (const element of input.elements) {
++    if (element.zIndex > maxZ) maxZ = element.zIndex;
++  }
++  const copies: Element[] = [];
++  for (const [index, source] of sources.entries()) {
++    if (source === undefined) continue;
++    const { x, y, width, height } = source.transform;
++    const step = DUPLICATE_OFFSET * (index + 1);
++    const label = source.name ?? TYPE_LABELS[source.type];
++    const base = label
++      .slice(0, Math.max(1, ELEMENT_NAME_MAX - DUPLICATE_SUFFIX.length))
++      .trimEnd();
++    copies.push({
++      ...source,
++      id: input.nextId(source, index),
++      name: `${base}${DUPLICATE_SUFFIX}`,
++      transform: {
++        ...source.transform,
++        x: Math.min(x + step, Math.max(0, 1 - width)),
++        y: Math.min(y + step, Math.max(0, 1 - height)),
++      },
++      zIndex: Math.min(10000, maxZ + 1 + index),
++    });
++  }
++  return { ok: true, elements: copies };
++}
