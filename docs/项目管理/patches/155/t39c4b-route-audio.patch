@@ -1,0 +1,98 @@
+diff --git a/e2e/exp-export.spec.ts b/e2e/exp-export.spec.ts
+index baf41db..b1b233d 100644
+--- a/e2e/exp-export.spec.ts
++++ b/e2e/exp-export.spec.ts
+@@ -18,8 +18,14 @@
+  * 排程把 cue 的 `start` 丢了、或跨场景累加错了，那样时间戳照样连续，只有**内容**会跑到
+  * 0 / 4 / 8s 去。所以内容层才是音画同步的凭证，时间轴层守着"覆盖范围"。
+  *
+- * 素材用 `data:` URL 内联（4s / 8kHz / 单声道 WAV ≈64KB）：不依赖 Supabase 存储、不依赖
+- * 网络与 CORS。导出取字节走 `fetch(src)`，`data:` 一样能取（schema 的 `z.url()` 也放行）。
++ * 素材用 `page.route()` 拦一条假 URL（`https://e2e-audio.invalid/exp01-burst.wav`）现造现喂：
++ * 不依赖 Supabase 存储、不依赖外网，doc 里的 `src` 只是一个短 URL。
++ *
++ * **为什么不用 `data:` URL 内联**：第一版就是这么写的（4s WAV ≈64KB，base64 后 doc URL ≈114KB），
++ * 结果播放页直接起不来 —— `player-stage` 20s 内 `element(s) not found`。原因是 **URL 长度**：
++ * 整条 `?doc=` 是 request line 的一部分，Node 的 HTTP 服务端上限 16KB，超了直接回 `431`，
++ * 页面根本没被渲染（VM 侧实测：`?doc=` 4KB → 200，20KB / 114KB → 431）。
++ * 这条以后别再踩：**往 `?doc=` 里塞素材一定会在 16KB 处撞墙**，要喂二进制就走拦截或存储。
+  */
+ import { execFileSync } from "node:child_process";
+ import { expect, test } from "@playwright/test";
+@@ -33,8 +39,10 @@ const FPS = 30;
+ const SYNC_BUDGET_MS = 80;
+ import { PLAYER_URL } from "./env.ts";
+ 
+-/** 素材：8kHz 单声道，够 opus 编，且小到能塞进 URL */
++/** 素材：8kHz 单声道就够 opus 编，用拦截喂进去，不占 URL 长度 */
+ const SRC_RATE = 8000;
++/** doc 里只放这个短 URL；真正的字节由 `page.route()` 拦下来现给 */
++const AUDIO_URL = "https://e2e-audio.invalid/exp01-burst.wav";
+ const SRC_MS = 4000;
+ /** 素材自己的时间轴上，脉冲在哪里响 */
+ const BURST_MS = [0, 2000];
+@@ -81,7 +89,7 @@ function encodeDoc(doc: unknown): string {
+  * 需要渐变是因为硬切会在频谱上摊一层宽带噪声，10ms 窗的 RMS 起点就被抹糊了，
+  * 判据会从"±几毫秒"退化成"±半个脉冲"。
+  */
+-function makeBurstWav(): string {
++function makeBurstWav(): Buffer {
+   const total = Math.round((SRC_MS * SRC_RATE) / 1000);
+   const bytes = new Uint8Array(44 + total * 2);
+   const view = new DataView(bytes.buffer);
+@@ -116,11 +124,10 @@ function makeBurstWav(): string {
+       view.setInt16(44 + position * 2, Math.round(sample * 32767), true);
+     }
+   }
+-  return `data:audio/wav;base64,${Buffer.from(bytes).toString("base64")}`;
++  return Buffer.from(bytes);
+ }
+ 
+ function makeDoc(): unknown {
+-  const src = makeBurstWav();
+   const scenes = Array.from({ length: SCENE_COUNT }, (_, index) => ({
+     id: `s${String(index)}`,
+     name: `S${String(index + 1)}`,
+@@ -129,7 +136,7 @@ function makeDoc(): unknown {
+     audio: [
+       {
+         id: `a${String(index)}`,
+-        src,
++        src: AUDIO_URL,
+         start: CUE_START_MS,
+         duration: CUE_DURATION_MS,
+         volume: 1,
+@@ -243,8 +250,32 @@ function nearestPtsMs(values: readonly number[], targetMs: number): number | nul
+ test("EXP-01 导出 12s 含音频作品：分辨率 / 帧率 / 时长 + 音画偏差 ≤80ms", async ({ page }, testInfo) => {
+   test.setTimeout(300_000);
+ 
++  // 素材在导出时由页面 `fetch(src)` 取：拦下来现给字节，省掉存储与 CORS 依赖
++  const wav = makeBurstWav();
++  await page.route("**/exp01-burst.wav", (route) =>
++    route.fulfill({
++      status: 200,
++      headers: {
++        "content-type": "audio/wav",
++        "access-control-allow-origin": "*",
++        "cache-control": "no-store",
++      },
++      body: wav,
++    }),
++  );
++
+   await page.goto(`${PLAYER_URL}/?doc=${encodeDoc(makeDoc())}`);
+-  await expect(page.locator('[data-role="player-stage"]')).toBeVisible({ timeout: 20_000 });
++
++  // 先等「舞台」或「错误条」二者之一（`T39-c3` 的教训）：只等舞台会把"文档没解析成功"
++  // 伪装成"慢"，20s 后只剩一句 element not found，真正的原因（431 / 校验失败）全被吞掉。
++  const stage = page.locator('[data-role="player-stage"]');
++  const errorBar = page.locator('[data-role="player-error"]');
++  await expect
++    .poll(async () => (await stage.count()) + (await errorBar.count()), { timeout: 20_000 })
++    .toBeGreaterThan(0);
++  const errorText = (await errorBar.count()) > 0 ? ((await errorBar.first().textContent()) ?? "") : "";
++  expect(errorText, `播放页报错而不是渲染舞台：${errorText}`).toBe("");
++  await expect(stage).toBeVisible({ timeout: 5_000 });
+ 
+   await page.locator('[data-role="player-export"]').click();
+ 
