@@ -1,0 +1,1560 @@
+diff --git a/apps/editor/src/AssetsPanel.tsx b/apps/editor/src/AssetsPanel.tsx
+index 77f00f6..38828e9 100644
+--- a/apps/editor/src/AssetsPanel.tsx
++++ b/apps/editor/src/AssetsPanel.tsx
+@@ -1,29 +1,34 @@
+ /**
+- * 素材库抽屉（CAN-01b）：列出当前项目已就绪的音频，点「插入」把它变成时间轴上的音频条。
++ * 素材库抽屉（`CAN-01b` → `T38-a`）：列出当前项目的全部素材（音频 / 图片 / 视频），
++ * 音频点「插入」直接变成时间轴上的音频条；图片/视频先能看见、能删，插入路径归 `T38-b`。
+  *
+  * 分两层：
+- * - `AssetsPanel`：**哑组件**，只吃 props（列表、忙碌、错误、回调）。它不知道 doc、不知道命令，
+- *   于是"按钮点了会发生什么"全在宿主里，可以单独渲染测。
++ * - `AssetsPanel`：**哑组件**，只吃 props（列表、缩略图地址表、忙碌、错误、回调）。它不知道 doc、
++ *   不知道命令，于是"按钮点了会发生什么"全在宿主里，可以单独渲染测。
+  * - `AssetsHost`：宿主，从 context 取 `assets` 来源与 `applyDocCommands`，
+  *   把 `getPublicAssetUrl` → `planAudioInsertion` → `audio.add` 串起来，失败原因走同一条
+  *   `reportCommandError` 提示条（不另造一套弹窗）。
+  *
+- * 为什么不用 `assets.add` 之外的入口：插入必须是**一条命令、一次历史**，这样 `Ctrl+z` 一次撤掉。
+- * 也不要拿签名 URL 当 `src`——它五分钟就过期，写进 doc 会让作品之后静默（见 docs 122）。
++ * 缩略图（`T38-a` 的 D1/D2）：本地生成、不落库，地址由 `publicUrl` 推出（同目录 `thumb.webp`）。
++ * **取不到就降级成类型图标**——`T38-a` 之前上传的老素材一定没有缩略图对象，破图比没图更难看得多。
++ *
++ * 为什么插入必须走一条命令：这样 `Ctrl+z` 一次撤掉整条音频。也不要拿签名 URL 当 `src`——
++ * 它五分钟就过期，写进 doc 会让作品之后静默（见 docs 122）。
+  */
+ import { useCallback, useEffect, useState } from "react";
+ import type { ReactNode } from "react";
+-import type { AssetSummary } from "@repo/data";
+ import { uniqueAudioCueId } from "@repo/editor-core";
++import type { AssetSummary, AssetPublicUrl, DataResult } from "@repo/data";
+ import { useEditor } from "./app-provider.tsx";
+ import { assetDurationLabel, assetReferences, assetSizeLabel, planAudioInsertion } from "./asset-insert.ts";
++import { isThumbnailable } from "./asset-thumb.ts";
+ import { planAssetUpload } from "./asset-upload.ts";
+ 
+ const PANEL_STYLE = {
+   position: "absolute",
+   top: "calc(100% + var(--space-3))",
+   right: "var(--space-4)",
+-  width: "320px",
++  width: "380px",
+   maxHeight: "60vh",
+   overflowY: "auto",
+   padding: "var(--space-4)",
+@@ -36,16 +41,80 @@ const PANEL_STYLE = {
+   zIndex: 30,
+ } as const;
+ 
+-const ROW_STYLE = {
++/** 两列栅格：素材一多，逐行列表会让人滚到怀疑人生；缩略图一眼能扫完 */
++const GRID_STYLE = {
++  display: "grid",
++  gridTemplateColumns: "1fr 1fr",
++  gap: "var(--space-3)",
++  marginTop: "var(--space-3)",
++} as const;
++
++const CARD_STYLE = {
++  display: "flex",
++  flexDirection: "column",
++  gap: "var(--space-2)",
++  padding: "var(--space-2)",
++  border: "var(--border-width) solid var(--color-border)",
++  borderRadius: "4px",
++  minWidth: 0,
++} as const;
++
++const THUMB_BOX_STYLE = {
++  position: "relative",
++  width: "100%",
++  aspectRatio: "16 / 9",
+   display: "flex",
+   alignItems: "center",
+-  gap: "var(--space-3)",
+-  padding: "var(--space-2) 0",
+-  borderTop: "var(--border-width) solid var(--color-border)",
++  justifyContent: "center",
++  borderRadius: "3px",
++  overflow: "hidden",
++  backgroundColor: "rgb(0 0 0 / 0.04)",
+ } as const;
+ 
++const MUTED = { color: "var(--color-text-muted)" } as const;
++
++/** 类型读法：列表里要一眼分出音频/图片/视频，MIME 二级类型太细 */
++function kindLabel(mimeType: string): string {
++  if (mimeType.startsWith("video/")) return "视频";
++  if (mimeType.startsWith("image/")) return "图片";
++  if (mimeType.startsWith("audio/")) return "音频";
++  return "其它";
++}
++
++/** 像素尺寸：音频/未知没有像素，显示「—」而不是「0×0」 */
++function pixelLabel(asset: AssetSummary): string {
++  if (asset.width <= 0 || asset.height <= 0) return "—";
++  return `${String(asset.width)}×${String(asset.height)}`;
++}
++
++/** 单张缩略图：加载失败（老素材没有 thumb.webp、桶里对象被单独删掉）就换类型图标 */
++function Thumb(props: { readonly url: string | undefined; readonly kind: string }): ReactNode {
++  const [failed, setFailed] = useState(false);
++  if (props.url === undefined || failed) {
++    return (
++      <span data-role="asset-thumb-fallback" style={{ ...MUTED, fontSize: "var(--font-size-xs, 11px)" }}>
++        {props.kind}
++      </span>
++    );
++  }
++  return (
++    <img
++      data-role="asset-thumb"
++      src={props.url}
++      alt=""
++      loading="lazy"
++      onError={() => {
++        setFailed(true);
++      }}
++      style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
++    />
++  );
++}
++
+ export interface AssetsPanelProps {
+   readonly items: readonly AssetSummary[];
++  /** assetId → 缩略图 URL；缺项表示没有缩略图（降级成类型图标） */
++  readonly thumbs: Readonly<Record<string, string>>;
+   readonly loading: boolean;
+   readonly error: string | null;
+   readonly busy: boolean;
+@@ -58,18 +127,18 @@ export interface AssetsPanelProps {
+ }
+ 
+ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+-  const { items, loading, error, busy, onInsert, onRemove, onUpload, onClose } = props;
++  const { items, thumbs, loading, error, busy, onInsert, onRemove, onUpload, onClose } = props;
+   /** 待确认删除的素材 id；null 表示没有确认态 */
+   const [confirming, setConfirming] = useState<string | null>(null);
+   return (
+     <div data-role="assets-panel" style={PANEL_STYLE}>
+       <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
+         <strong style={{ fontWeight: "var(--font-weight-medium)" }}>素材库</strong>
+-        <span style={{ color: "var(--color-text-muted)" }}>音频</span>
++        <span style={MUTED}>音频 / 图片 / 视频</span>
+         <button
+           type="button"
+           data-role="assets-close"
+-          style={{ marginLeft: "auto", border: "none", background: "transparent", cursor: "pointer" }}
++          style={{ marginLeft: "auto", border: "none", background: "transparent", font: "inherit", cursor: "pointer" }}
+           onClick={onClose}
+         >
+           关闭
+@@ -82,7 +151,7 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+         </p>
+       )}
+ 
+-      <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", marginTop: "var(--space-3)" }}>
++      <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", marginTop: "var(--space-3)", flexWrap: "wrap" }}>
+         <label
+           data-role="asset-upload"
+           style={{
+@@ -95,79 +164,105 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+             opacity: busy ? 0.5 : 1,
+           }}
+         >
+-          上传音频
++          上传素材
+           <input
+             type="file"
+-            accept="audio/*"
++            accept="audio/*,image/*,video/*"
+             data-role="asset-upload-input"
+             disabled={busy}
+             style={{ display: "none" }}
+             onChange={(event) => {
+               const picked = event.target.files?.[0];
+-              // 清空 value：同一个文件连选两次时 change 不会触发，用户会以为按钮坏了
++              // 清空 value：同一个文件连选两次时 change 不触发，用户会以为按钮坏了
+               event.target.value = "";
+               if (picked === undefined) return;
+               onUpload(picked);
+             }}
+           />
+         </label>
+-        <span style={{ color: "var(--color-text-muted)", fontSize: "var(--font-size-xs, 11px)" }}>
+-          单条 ≤ 50MB，只收音频
+-        </span>
++        <span style={{ ...MUTED, fontSize: "var(--font-size-xs, 11px)" }}>单条 ≤ 50MB</span>
+       </div>
+ 
+       {loading ? (
+-        <p data-role="assets-loading" style={{ color: "var(--color-text-muted)", marginTop: "var(--space-3)" }}>
++        <p data-role="assets-loading" style={{ ...MUTED, marginTop: "var(--space-3)" }}>
+           正在读取素材…
+         </p>
+       ) : null}
+ 
+       {!loading && error === null && items.length === 0 ? (
+-        <p data-role="assets-empty" style={{ color: "var(--color-text-muted)", marginTop: "var(--space-3)" }}>
+-          这个项目还没有音频素材。点上面「上传音频」把文件传进来，传完就会出现在这里。
++        <p data-role="assets-empty" style={{ ...MUTED, marginTop: "var(--space-3)" }}>
++          这个项目还没有素材。点上面「上传素材」把音频 / 图片 / 视频传进来。
+         </p>
+       ) : null}
+ 
+-      {items.map((asset) => (
+-        <div key={asset.id} data-role="asset-row" data-asset-id={asset.id} style={ROW_STYLE}>
+-          <div style={{ minWidth: 0, flex: 1 }}>
+-            <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+-              {asset.fileName}
++      {items.length === 0 ? null : (
++        <div style={GRID_STYLE}>
++          {items.map((asset) => (
++            <div key={asset.id} data-role="asset-row" data-asset-id={asset.id} style={CARD_STYLE}>
++              <div style={THUMB_BOX_STYLE}>
++                <Thumb url={isThumbnailable(asset.mimeType) ? thumbs[asset.id] : undefined} kind={kindLabel(asset.mimeType)} />
++              </div>
++              <div style={{ minWidth: 0 }}>
++                <div
++                  style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
++                  title={asset.fileName}
++                >
++                  {asset.fileName}
++                </div>
++                <div style={{ ...MUTED, fontSize: "var(--font-size-xs, 11px)" }}>
++                  {kindLabel(asset.mimeType)} · {pixelLabel(asset)} · {assetDurationLabel(asset.durationMs)} ·{" "}
++                  {assetSizeLabel(asset.byteSize)}
++                </div>
++              </div>
++              <div style={{ display: "flex", gap: "var(--space-2)", marginTop: "auto", alignItems: "center" }}>
++                <button
++                  type="button"
++                  data-role="asset-insert"
++                  disabled={busy}
++                  style={{
++                    border: "var(--border-width) solid var(--color-border)",
++                    borderRadius: "4px",
++                    padding: "2px 8px",
++                    background: "transparent",
++                    font: "inherit",
++                    cursor: busy ? "wait" : "pointer",
++                  }}
++                  onClick={() => {
++                    onInsert(asset.id);
++                  }}
++                >
++                  {asset.mimeType.startsWith("audio/") ? "插入当前场景" : "插入画布…"}
++                </button>
++                <button
++                  type="button"
++                  data-role="asset-remove"
++                  disabled={busy}
++                  style={{
++                    marginLeft: "auto",
++                    border: "none",
++                    background: "transparent",
++                    color: "var(--color-danger, #b42318)",
++                    font: "inherit",
++                    cursor: busy ? "wait" : "pointer",
++                    padding: "0 2px",
++                  }}
++                  onClick={() => {
++                    if (confirming !== asset.id) {
++                      // 第一次点只换文案：素材是硬删，误点的代价不可撤销
++                      setConfirming(asset.id);
++                      return;
++                    }
++                    setConfirming(null);
++                    onRemove(asset.id);
++                  }}
++                >
++                  {confirming === asset.id ? "确认删" : "删"}
++                </button>
++              </div>
+             </div>
+-            <div style={{ color: "var(--color-text-muted)", fontSize: "var(--font-size-xs, 11px)" }}>
+-              {assetDurationLabel(asset.durationMs)} · {assetSizeLabel(asset.byteSize)}
+-            </div>
+-          </div>
+-          <button
+-            type="button"
+-            data-role="asset-remove"
+-            disabled={busy}
+-            style={{ border: "none", background: "transparent", color: "var(--color-danger, #b42318)", font: "inherit", cursor: busy ? "wait" : "pointer", padding: "0 2px" }}
+-            onClick={() => {
+-              if (confirming !== asset.id) {
+-                // 第一次点只换文案：素材是硬删，误点的代价是不可撤销
+-                setConfirming(asset.id);
+-                return;
+-              }
+-              setConfirming(null);
+-              onRemove(asset.id);
+-            }}
+-          >
+-            {confirming === asset.id ? "确认删" : "删"}
+-          </button>
+-          <button
+-            type="button"
+-            data-role="asset-insert"
+-            disabled={busy}
+-            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: busy ? "wait" : "pointer" }}
+-            onClick={() => {
+-              onInsert(asset.id);
+-            }}
+-          >
+-            插入当前场景
+-          </button>
++          ))}
+         </div>
+-      ))}
++      )}
+     </div>
+   );
+ }
+@@ -175,20 +270,47 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
+   const { assets, scene, doc, applyDocCommands, reportCommandError } = useEditor();
+   const [items, setItems] = useState<readonly AssetSummary[] | null>(null);
++  const [thumbs, setThumbs] = useState<Readonly<Record<string, string>>>({});
+   const [error, setError] = useState<string | null>(null);
+   const [busy, setBusy] = useState(false);
+ 
++  const loadThumbs = useCallback(
++    (list: readonly AssetSummary[]): void => {
++      if (assets === null) return;
++      // 只给图片/视频取：音频没有画面，白发 N 个请求只会拖慢面板
++      const targets = list.filter((asset) => isThumbnailable(asset.mimeType));
++      if (targets.length === 0) {
++        setThumbs({});
++        return;
++      }
++      void Promise.all(
++        targets.map(async (asset): Promise<[string, string] | null> => {
++          const res: DataResult<AssetPublicUrl> = await assets.thumbUrl(asset.id);
++          return res.ok ? [asset.id, res.data.url] : null;
++        }),
++      ).then((pairs) => {
++        const next: Record<string, string> = {};
++        for (const pair of pairs) {
++          if (pair !== null) next[pair[0]] = pair[1];
++        }
++        setThumbs(next);
++      });
++    },
++    [assets],
++  );
++
+   const load = useCallback((): void => {
+     if (assets === null) return;
+     void assets.list().then((res) => {
+       if (res.ok) {
+-        // 只留音频：素材库这一屏是给音频条用的，图片素材塞进来只会让人以为能拖上画布
+-        setItems(res.data.filter((asset) => asset.mimeType.startsWith("audio/")));
++        // T38-a 起不再按音频过滤：图片/视频也要在库里看得见（插入路径归 T38-b）
++        setItems(res.data);
++        loadThumbs(res.data);
+       } else {
+         setError(res.error.message);
+       }
+     });
+-  }, [assets]);
++  }, [assets, loadThumbs]);
+ 
+   useEffect(() => {
+     load();
+@@ -217,6 +339,11 @@ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
+         }
+         // 删成功后从列表里摘掉，不重新拉全量——用户刚看到的就是这份列表
+         setItems((prev) => (prev === null ? null : prev.filter((item) => item.id !== assetId)));
++        setThumbs((prev) => {
++          const next = { ...prev };
++          delete next[assetId];
++          return next;
++        });
+       });
+     },
+     [assets, doc, reportCommandError],
+@@ -239,7 +366,11 @@ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
+           reportCommandError("上传素材", res.error.message);
+           return;
+         }
+-        // 重新拉一次列表：新素材的 fileName / 大小 / 时长都由库算，前端不拼这条记录
++        if (res.data.thumbFailed === true) {
++          // 不当作失败：素材已经在库里了，只是列表里会是类型图标。说清楚，别让人以为上传坏了
++          setError("素材已上传，但缩略图没生成出来（列表里会显示类型图标），不影响使用");
++        }
++        // 重新拉一次列表：宽高时长都由库/直传阶段算好，前端不拼这条记录
+         load();
+       });
+     },
+@@ -259,7 +390,12 @@ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
+         }
+         const asset = items?.find((item) => item.id === assetId);
+         if (asset === undefined) {
+-          reportCommandError("插入音频", "素材已不在列表里，重开素材库再试");
++          reportCommandError("插入素材", "素材已不在列表里，重开素材库再试");
++          return;
++        }
++        if (!asset.mimeType.startsWith("audio/")) {
++          // T38-b 才做画布插入；现在明说，而不是把图片当音频塞进时间轴
++          reportCommandError("插入素材", "图片/视频插入画布还没接通（下一刀 T38-b），先传着备用");
+           return;
+         }
+         const plan = planAudioInsertion({
+@@ -283,6 +419,7 @@ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
+   return (
+     <AssetsPanel
+       items={items ?? []}
++      thumbs={thumbs}
+       loading={items === null && error === null}
+       error={error}
+       busy={busy}
+diff --git a/apps/editor/src/app-provider.tsx b/apps/editor/src/app-provider.tsx
+index cf62a38..34cb1cf 100644
+--- a/apps/editor/src/app-provider.tsx
++++ b/apps/editor/src/app-provider.tsx
+@@ -65,13 +65,18 @@ export interface AssetsSource {
+   readonly list: () => Promise<DataResult<AssetSummary[]>>;
+   /** 长期地址（`/object/public/…`）；签名 URL 不能进文档，见 docs 122 */
+   readonly url: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
++  /**
++   * 缩略图地址（T38-a）：由原图的 public URL 推出（同目录 `thumb.webp`），不额外查库。
++   * 取不到时返回失败——面板会降级成类型图标，不把破图挂在列表里。
++   */
++  readonly thumbUrl: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
+   /** 删素材。已经在 doc 里被引用的素材由调用方（面板）先拦，这一层不管引用 */
+   readonly remove: (assetId: string) => Promise<DataResult<void>>;
+   /**
+    * 上传（`AST-02`）：三段（begin → 直传 → commit）在 data 层与 `asset-upload.ts`，
+    * 这里只把「一个 File 进、一个结果出」暴露给面板——面板不该知道签名地址长什么样。
+    */
+-  readonly upload: (file: File) => Promise<DataResult<{ readonly assetId: string }>>;
++  readonly upload: (file: File) => Promise<DataResult<{ readonly assetId: string; readonly thumbFailed?: true }>>;
+ }
+ 
+ export interface EditorContextValue {
+@@ -402,6 +407,7 @@ export function EditorProvider({
+     return {
+       list: () => ops.list(target.projectId),
+       url: (assetId: string) => ops.publicUrl(assetId),
++      thumbUrl: (assetId: string) => ops.thumbUrl(assetId),
+       remove: (assetId: string) => ops.remove(assetId),
+       // AST-02：上传。projectId 同样由闭包固定——界面不该有机会往别的项目里塞文件
+       upload: (file: File) => ops.upload(file),
+diff --git a/apps/editor/src/asset-thumb.test.ts b/apps/editor/src/asset-thumb.test.ts
+new file mode 100644
+index 0000000..07b46a9
+--- /dev/null
++++ b/apps/editor/src/asset-thumb.test.ts
+@@ -0,0 +1,80 @@
++/**
++ * 缩略图（`T38-a`）的纯逻辑用例。jsdom 里没有 `createImageBitmap`、也没有真的解码器，
++ * 所以这里**只测能脱离浏览器验证的部分**：尺寸算法、类型判定、以及"失败必须返回 null"。
++ *
++ * 真图片/真视频能出图这件事只能靠人在真浏览器里点一次（`T38-b` 的手动验收里做），
++ * 在 jsdom 里造假只会得到"看起来通过"的假绿。
++ */
++import { describe, expect, it } from "vitest";
++import {
++  THUMB_MAX_EDGE,
++  isThumbnailable,
++  makeThumbnail,
++  thumbSize,
++} from "./asset-thumb.ts";
++
++describe("thumbSize：等比缩到最长边", () => {
++  it("横图：长边压到 320，短边等比", () => {
++    expect(thumbSize(1920, 1080)).toEqual({ width: 320, height: 180 });
++  });
++
++  it("竖图：高的那边压到 320", () => {
++    expect(thumbSize(1080, 1920)).toEqual({ width: 180, height: 320 });
++  });
++
++  it("比上限还小的图不放大（放大只会糊）", () => {
++    expect(thumbSize(100, 80)).toEqual({ width: 100, height: 80 });
++  });
++
++  it("极端细长也至少留 1 像素（0 会让 canvas 编不出码）", () => {
++    const size = thumbSize(4000, 3);
++    expect(size?.width).toBe(THUMB_MAX_EDGE);
++    expect(size?.height).toBe(1);
++  });
++
++  it("0 / 负数 / NaN / 非有限数一律 null（失败点不往下游漂）", () => {
++    expect(thumbSize(0, 100)).toBeNull();
++    expect(thumbSize(100, 0)).toBeNull();
++    expect(thumbSize(-10, 100)).toBeNull();
++    expect(thumbSize(Number.NaN, 100)).toBeNull();
++    expect(thumbSize(Number.POSITIVE_INFINITY, 100)).toBeNull();
++  });
++
++  it("maxEdge 非正数时 null（配置写错要立刻暴露，而不是返回原尺寸）", () => {
++    expect(thumbSize(100, 100, 0)).toBeNull();
++  });
++});
++
++describe("isThumbnailable：只有图片和视频要缩略图", () => {
++  it("图片 / 视频要", () => {
++    expect(isThumbnailable("image/png")).toBe(true);
++    expect(isThumbnailable("image/heic")).toBe(true);
++    expect(isThumbnailable("video/mp4")).toBe(true);
++    expect(isThumbnailable("video/quicktime")).toBe(true);
++  });
++
++  it("音频不要（没有画面，画出来是黑块）", () => {
++    expect(isThumbnailable("audio/wav")).toBe(false);
++    expect(isThumbnailable("")).toBe(false);
++  });
++});
++
++describe("makeThumbnail：任何失败都是 null，绝不抛", () => {
++  const file = (name: string, type: string): File => new File(["x"], name, { type });
++
++  it("音频直接返回 null（连解码都不试）", async () => {
++    await expect(makeThumbnail(file("bgm.wav", "audio/wav"))).resolves.toBeNull();
++  });
++
++  it("图片在 jsdom（没有 createImageBitmap）里返回 null", async () => {
++    expect(typeof createImageBitmap).not.toBe("function");
++    await expect(makeThumbnail(file("cover.png", "image/png"))).resolves.toBeNull();
++  });
++
++  it("视频解码不出帧时按超时返回 null，不会把上传挂住", async () => {
++    const started = Date.now();
++    await expect(makeThumbnail(file("clip.mp4", "video/mp4"), 20)).resolves.toBeNull();
++    // 超时是上限不是承诺：这里只验证"它确实会结束"
++    expect(Date.now() - started).toBeLessThan(2000);
++  });
++});
+diff --git a/apps/editor/src/asset-thumb.ts b/apps/editor/src/asset-thumb.ts
+new file mode 100644
+index 0000000..d387650
+--- /dev/null
++++ b/apps/editor/src/asset-thumb.ts
+@@ -0,0 +1,148 @@
++/**
++ * 缩略图生成（`T38-a`，docs 141 D1 / D2）。
++ *
++ * 只做一件事：**把本地 File 变成一张 320px 的 webp Blob**，对象路径由调用方拼
++ * （`<projectId>/<assetId>/thumb.webp`，见 `packages/data` 的 `assetThumbPath`）。
++ *
++ * 三条设计取舍，都是踩过的判断：
++ *
++ * 1. **在浏览器里生成，不做服务端转码。** 图片走 `createImageBitmap`，视频抽 0.1s 那一帧，
++ *    两者最后都画到 canvas 上编码成 webp。这一版没有 worker、没有 ffmpeg.wasm、没有 Edge
++ *    Function 运行时；一张 320px 缩略图用现成能力 30ms 内出得来。**明确不做**格式转码
++ *    （mp4→webm），导出走的是播放页 WebCodecs，取材不需要转码。
++ * 2. **3 秒超时，超时当没有。** 4K 视频首帧解码偶尔会卡十几秒；缩略图只是列表观感，
++ *    不能把整个上传流程挂住，也不能让用户看到"上传中"一直转。超时返回 `null`，
++ *    面板降级成类型图标。
++ * 3. **失败一律返回 `null`，绝不抛。** 缩略图失败不该阻断"素材已经传上去了"这个事实——
++ *    调用方拿到 `null` 继续提交，库里那条素材是完整可用的。
++ *
++ * 为什么不从公网 URL 重新解码生成：`/object/public/...` 与 dev server 不同源，
++ * canvas 会被 taint，`toBlob` 直接 SecurityError。所以只处理手上的 File。
++ */
++
++/** 缩略图最长边（px）。320 够在高 DPI 的网格里显示 160 宽的卡片 */
++export const THUMB_MAX_EDGE = 320;
++/** 超时上限：超过就当失败，别让列表卡在上传态 */
++export const THUMB_TIMEOUT_MS = 3000;
++/** 编码格式与质量：webp 在 320px 下 0.8 已经看不出块 */
++export const THUMB_MIME = "image/webp";
++export const THUMB_QUALITY = 0.8;
++/** 对象文件名。目录由 `(projectId, assetId)` 决定，文件名固定，避免列表要存额外字段 */
++export const THUMB_FILE_NAME = "thumb.webp";
++/** 视频抽帧位置：太靠 0 会拿到黑场，0.1s 是"有内容的第一帧"的经验值 */
++export const VIDEO_SEEK_SECONDS = 0.1;
++
++export interface ThumbSize {
++  readonly width: number;
++  readonly height: number;
++}
++
++/**
++ * 等比缩到最长边不超过 `maxEdge`。**纯函数**，也是这个文件里唯一能脱离 DOM 测的部分。
++ *
++ * 返回 `null` 的情形必须显式（0 宽、0 高、非有限数）：`canvas` 尺寸为 0 时 `toBlob`
++ * 返回 `null`，如果不提前拦，失败点会漂到下游、报一个"缩略图为空"的糊涂错。
++ */
++export function thumbSize(width: number, height: number, maxEdge: number = THUMB_MAX_EDGE): ThumbSize | null {
++  if (!Number.isFinite(width) || !Number.isFinite(height)) return null;
++  if (width <= 0 || height <= 0) return null;
++  if (maxEdge <= 0) return null;
++  const scale = Math.min(1, maxEdge / Math.max(width, height));
++  return {
++    // 至少 1 像素：1×1 的素材缩到 0 会让 canvas 无法编码
++    width: Math.max(1, Math.round(width * scale)),
++    height: Math.max(1, Math.round(height * scale)),
++  };
++}
++
++/** 这个 MIME 是不是我们能出缩略图的类型（音频没有画面，直接跳过） */
++export function isThumbnailable(mimeType: string): boolean {
++  return mimeType.startsWith("image/") || mimeType.startsWith("video/");
++}
++
++/**
++ * 从本地文件生成缩略图。**任何失败都是 `null`**：不支持的 MIME、环境缺
++ * `createImageBitmap`（jsdom）、解码失败、超时——调用方只需要判 null。
++ */
++export async function makeThumbnail(file: File, timeoutMs: number = THUMB_TIMEOUT_MS): Promise<Blob | null> {
++  if (!isThumbnailable(file.type)) return null;
++  let timer: ReturnType<typeof setTimeout> | undefined;
++  const timeout = new Promise<null>((resolve) => {
++    timer = setTimeout(() => {
++      resolve(null);
++    }, timeoutMs);
++  });
++  try {
++    const work = file.type.startsWith("video/") ? videoThumb(file) : imageThumb(file);
++    return await Promise.race([work, timeout]);
++  } catch {
++    return null;
++  } finally {
++    if (timer !== undefined) clearTimeout(timer);
++  }
++}
++
++async function imageThumb(file: File): Promise<Blob | null> {
++  // jsdom 没有 createImageBitmap：显式判，别让 "not a function" 抛到调用方
++  if (typeof createImageBitmap !== "function") return null;
++  const bitmap = await createImageBitmap(file);
++  try {
++    return await drawToBlob(bitmap, bitmap.width, bitmap.height);
++  } finally {
++    bitmap.close();
++  }
++}
++
++async function videoThumb(file: File): Promise<Blob | null> {
++  const url = URL.createObjectURL(file);
++  const video = document.createElement("video");
++  video.muted = true;
++  video.playsInline = true;
++  video.preload = "metadata";
++  video.src = url;
++  try {
++    // loadeddata 才保证"这一帧能画"，loadedmetadata 只保证尺寸已知
++    await once(video, "loadeddata");
++    const duration = Number.isFinite(video.duration) ? video.duration : 0;
++    video.currentTime = duration > 0 ? Math.min(VIDEO_SEEK_SECONDS, duration / 2) : VIDEO_SEEK_SECONDS;
++    await once(video, "seeked");
++    return await drawToBlob(video, video.videoWidth, video.videoHeight);
++  } finally {
++    URL.revokeObjectURL(url);
++  }
++}
++
++/** 一次性等一个事件；`error` 一律 reject，由上层 catch 成 null */
++function once(target: HTMLVideoElement, event: "loadeddata" | "seeked"): Promise<void> {
++  return new Promise((resolve, reject) => {
++    const onDone = (): void => {
++      target.removeEventListener(event, onDone);
++      target.removeEventListener("error", onFail);
++      resolve();
++    };
++    const onFail = (): void => {
++      target.removeEventListener(event, onDone);
++      target.removeEventListener("error", onFail);
++      reject(new Error("media decode failed"));
++    };
++    target.addEventListener(event, onDone, { once: true });
++    target.addEventListener("error", onFail, { once: true });
++  });
++}
++
++/** 画到 canvas 再编码。`sourceWidth/Height` 是原始像素尺寸，缩放由 `thumbSize` 决定 */
++async function drawToBlob(source: CanvasImageSource, width: number, height: number): Promise<Blob | null> {
++  const size = thumbSize(width, height);
++  if (size === null) return null;
++  const canvas = document.createElement("canvas");
++  canvas.width = size.width;
++  canvas.height = size.height;
++  const ctx = canvas.getContext("2d");
++  if (ctx === null) return null;
++  ctx.drawImage(source, 0, 0, size.width, size.height);
++  return new Promise<Blob | null>((resolve) => {
++    canvas.toBlob((blob) => {
++      resolve(blob);
++    }, THUMB_MIME, THUMB_QUALITY);
++  });
++}
+diff --git a/apps/editor/src/asset-upload.test.ts b/apps/editor/src/asset-upload.test.ts
+index 662f84c..c208296 100644
+--- a/apps/editor/src/asset-upload.test.ts
++++ b/apps/editor/src/asset-upload.test.ts
+@@ -1,14 +1,15 @@
+ /**
+- * `AST-02` 素材上传的顺序与失败语义（纯逻辑，注入三段依赖）。
++ * `AST-02` / `T38-a` 素材上传的顺序与失败语义（纯逻辑，注入三段依赖）。
+  *
+- * 重点盯的是**不该发生**的三种形状：
+- * ① 空文件 / 超限 / 非音频 走到 begin——会留下一条 pending 行，用户看不见但库里占着；
++ * 重点盯的是**不该发生**的四种形状：
++ * ① 空文件 / 超限 / 类型不支持 走到 begin——会留下一条 pending 行，用户看不见但库里占着；
+  * ② 直传失败仍然 commit——列表里出现"已就绪"的素材，点插入 404；
+- * ③ 硬猜 durationMs——`planAudioInsertion` 会拿错时长去算插入区间。
++ * ③ 硬猜 width/height/durationMs——`planAudioInsertion` 会拿错时长算区间，图片会按 0×0 装框；
++ * ④ 缩略图失败把整个上传一起判死——素材已经传好了，少一张图不该让人重传 40MB。
+  */
+ import { describe, expect, it } from "vitest";
+ import { MAX_ASSET_BYTES, planAssetUpload, uploadAsset } from "./asset-upload.ts";
+-import type { UploadIo } from "./asset-upload.ts";
++import type { AssetMetadata, UploadIo } from "./asset-upload.ts";
+ 
+ const file = (over: Partial<{ name: string; type: string; size: number }> = {}): File => {
+   const f = new File(["x"], over.name ?? "bgm.wav", { type: over.type ?? "audio/wav" });
+@@ -17,12 +18,26 @@ const file = (over: Partial<{ name: string; type: string; size: number }> = {}):
+   return f;
+ };
+ 
++/** 音频元数据：没有像素尺寸，时长可以有也可以没有 */
++const AUDIO_META: AssetMetadata = { width: 0, height: 0, durationMs: 4200 };
++const IMAGE_META: AssetMetadata = { width: 1920, height: 1080 };
++
++/** 默认 readMeta：不碰浏览器 DOM，直接给固定值 */
++const meta = (value: AssetMetadata | null) => async (): Promise<AssetMetadata | null> => value;
++
+ describe("上传前的判断", () => {
+-  it("正常音频放行", () => {
++  it("音频 / 图片 / 视频三类放行（T38-a 起不再只收音频）", () => {
+     expect(planAssetUpload({ fileName: "bgm.wav", mimeType: "audio/wav", byteSize: 2048 }).ok).toBe(true);
++    expect(planAssetUpload({ fileName: "cover.png", mimeType: "image/png", byteSize: 2048 }).ok).toBe(true);
++    expect(planAssetUpload({ fileName: "clip.mp4", mimeType: "video/mp4", byteSize: 2048 }).ok).toBe(true);
+   });
+ 
+-  it("空文件拒绝（传上去也没有声音）", () => {
++  it("MIME 为空时按扩展名兜底（macOS 上 .mov 的 type 常是空串）", () => {
++    expect(planAssetUpload({ fileName: "clip.mov", mimeType: "", byteSize: 2048 }).ok).toBe(true);
++    expect(planAssetUpload({ fileName: "sheet.xlsx", mimeType: "", byteSize: 2048 }).ok).toBe(false);
++  });
++
++  it("空文件拒绝（传上去也没有内容）", () => {
+     const plan = planAssetUpload({ fileName: "a.wav", mimeType: "audio/wav", byteSize: 0 });
+     expect(plan.ok).toBe(false);
+     if (!plan.ok) expect(plan.reason).toContain("0 字节");
+@@ -34,10 +49,10 @@ describe("上传前的判断", () => {
+     if (!plan.ok) expect(plan.reason).toContain("上限 50MB");
+   });
+ 
+-  it("非音频拒绝，并且说清为什么现在不收", () => {
+-    const plan = planAssetUpload({ fileName: "x.png", mimeType: "image/png", byteSize: 2048 });
++  it("非媒体类型拒绝，并且说清收什么", () => {
++    const plan = planAssetUpload({ fileName: "x.zip", mimeType: "application/zip", byteSize: 2048 });
+     expect(plan.ok).toBe(false);
+-    if (!plan.ok) expect(plan.reason).toContain("只收音频");
++    if (!plan.ok) expect(plan.reason).toContain("只收音频 / 图片 / 视频");
+   });
+ 
+   it("文件名只有空格也拒（素材库里认不出它）", () => {
+@@ -51,16 +66,17 @@ describe("三段顺序与失败语义", () => {
+     return { calls };
+   };
+ 
+-  it("happy path：begin → put → commit 依次发生，meta 里不猜时长", async () => {
++  it("happy path：begin → put → commit 依次发生，meta 带真实时长", async () => {
+     const log = record();
+     const io: UploadIo = {
++      readMeta: meta(AUDIO_META),
+       begin: async (input) => {
+         log.calls.push(`begin:${input.fileName}`);
+         return { ok: true, data: { assetId: "a1", uploadUrl: "https://signed" } };
+       },
+-      commit: async (assetId, meta) => {
+-        log.calls.push(`commit:${assetId}:${String(meta.width)}x${String(meta.height)}`);
+-        expect(meta).not.toHaveProperty("durationMs");
++      commit: async (assetId, m) => {
++        log.calls.push(`commit:${assetId}:${String(m.width)}x${String(m.height)}`);
++        expect(m.durationMs).toBe(4200);
+         return {
+           ok: true,
+           data: {
+@@ -86,9 +102,131 @@ describe("三段顺序与失败语义", () => {
+     expect(log.calls).toEqual(["begin:bgm.wav", "put:https://signed", "commit:a1:0x0"]);
+   });
+ 
++  it("元数据读不出：**连 begin 都不发生**（不留 pending 孤儿行）", async () => {
++    const log = record();
++    const io: UploadIo = {
++      readMeta: meta(null),
++      begin: async () => {
++        log.calls.push("begin");
++        throw new Error("不该被调用");
++      },
++      commit: async () => {
++        throw new Error("不该被调用");
++      },
++      putFile: async () => ({ ok: true }),
++    };
++    const result = await uploadAsset(file({ name: "weird.heic", type: "image/heic" }), io);
++    expect(result.ok).toBe(false);
++    if (!result.ok) {
++      expect(result.error.code).toBe("VALIDATION");
++      expect(result.error.message).toContain("weird.heic");
++    }
++    expect(log.calls).toEqual([]);
++  });
++
++  it("缩略图在 commit 之前上传；缩略图失败**不阻断** commit", async () => {
++    const log = record();
++    const io: UploadIo = {
++      readMeta: meta(IMAGE_META),
++      begin: async () => ({ ok: true, data: { assetId: "i1", uploadUrl: "https://signed" } }),
++      putFile: async () => ({ ok: true }),
++      makeThumb: async () => {
++        log.calls.push("thumb");
++        return new Blob(["t"], { type: "image/webp" });
++      },
++      putThumb: async () => {
++        // 上传成功但接口报错：素材本身没毛病，不能因此判整个上传失败
++        return { ok: false, status: 500 };
++      },
++      commit: async () => {
++        log.calls.push("commit");
++        return {
++          ok: true,
++          data: {
++            id: "i1",
++            projectId: "p1",
++            fileName: "cover.png",
++            mimeType: "image/png",
++            byteSize: 2048,
++            width: 1920,
++            height: 1080,
++            createdAtMs: 1,
++          },
++        };
++      },
++    };
++    const result = await uploadAsset(file({ name: "cover.png", type: "image/png" }), io);
++    expect(result.ok).toBe(true);
++    // 顺序：缩略图必须在 commit 之前（否则会出现"素材在了但没图"的闪烁）
++    expect(log.calls).toEqual(["thumb", "commit"]);
++    // 图没传成要如实带回，界面才知道该提示"缩略图没成"
++    if (result.ok) expect(result.data.thumbFailed).toBe(true);
++  });
++
++  it("生成不出缩略图（返回 null）就跳过上传，照样 commit", async () => {
++    const log = record();
++    const io: UploadIo = {
++      readMeta: meta(IMAGE_META),
++      begin: async () => ({ ok: true, data: { assetId: "i1", uploadUrl: "https://signed" } }),
++      putFile: async () => ({ ok: true }),
++      makeThumb: async () => null,
++      putThumb: async () => {
++        log.calls.push("putThumb");
++        return { ok: true };
++      },
++      commit: async () => {
++        log.calls.push("commit");
++        return {
++          ok: true,
++          data: {
++            id: "i1",
++            projectId: "p1",
++            fileName: "cover.png",
++            mimeType: "image/png",
++            byteSize: 2048,
++            width: 1920,
++            height: 1080,
++            createdAtMs: 1,
++          },
++        };
++      },
++    };
++    const result = await uploadAsset(file({ name: "cover.png", type: "image/png" }), io);
++    expect(result.ok).toBe(true);
++    expect(log.calls).toEqual(["commit"]);
++    if (result.ok) expect(result.data.thumbFailed).toBe(true);
++  });
++
++  it("音频没有缩略图不算失败（否则每次传音频都报错）", async () => {
++    const io: UploadIo = {
++      readMeta: meta(AUDIO_META),
++      begin: async () => ({ ok: true, data: { assetId: "a1", uploadUrl: "https://signed" } }),
++      putFile: async () => ({ ok: true }),
++      makeThumb: async () => null,
++      putThumb: async () => ({ ok: true }),
++      commit: async () => ({
++        ok: true,
++        data: {
++          id: "a1",
++          projectId: "p1",
++          fileName: "bgm.wav",
++          mimeType: "audio/wav",
++          byteSize: 2048,
++          width: 0,
++          height: 0,
++          createdAtMs: 1,
++        },
++      }),
++    };
++    const result = await uploadAsset(file(), io);
++    expect(result.ok).toBe(true);
++    if (result.ok) expect(result.data).not.toHaveProperty("thumbFailed");
++  });
++
+   it("直传失败：**不 commit**，错误里点明「仍是未就绪、可直接重试」", async () => {
+     const log = record();
+     const io: UploadIo = {
++      readMeta: meta(AUDIO_META),
+       begin: async () => ({ ok: true, data: { assetId: "a1", uploadUrl: "https://signed" } }),
+       commit: async () => {
+         log.calls.push("commit");
+@@ -108,6 +246,7 @@ describe("三段顺序与失败语义", () => {
+ 
+   it("begin 失败就直接返回：连行都没落，谈不到孤儿", async () => {
+     const io: UploadIo = {
++      readMeta: meta(AUDIO_META),
+       begin: async () => ({ ok: false, error: { code: "CONFLICT", message: "同名已存在" } }),
+       commit: async () => {
+         throw new Error("不该被调用");
+@@ -123,6 +262,7 @@ describe("三段顺序与失败语义", () => {
+ 
+   it("commit 失败原样返回（行仍在 pending，重试安全）", async () => {
+     const io: UploadIo = {
++      readMeta: meta(AUDIO_META),
+       begin: async () => ({ ok: true, data: { assetId: "a1", uploadUrl: "https://signed" } }),
+       commit: async () => ({ ok: false, error: { code: "UNKNOWN", message: "写库失败" } }),
+       putFile: async () => ({ ok: true }),
+diff --git a/apps/editor/src/asset-upload.ts b/apps/editor/src/asset-upload.ts
+index 41032e4..45c1b2c 100644
+--- a/apps/editor/src/asset-upload.ts
++++ b/apps/editor/src/asset-upload.ts
+@@ -1,26 +1,45 @@
+ /**
+- * 素材上传（`AST-02`）：data 层早就拆好了三段（`beginAssetUpload` 插 pending 行 →
+- * 客户端直传 → `commitAssetUpload` 置 ready），但界面一直没有入口 ——
+- * 于是素材库只能"列 / 插 / 删"已有素材，**新的进不来**。这一层补两件事：
++ * 素材上传（`AST-02` → `T38-a`）：data 层早就拆好了三段（`beginAssetUpload` 插 pending 行 →
++ * 客户端直传 → `commitAssetUpload` 置 ready）。这一层管三件事：
+  *
+  * 1. `planAssetUpload`：**上传前**的判断（空文件 / 超限 / 类型）。放在上传之前，
+  *    因为这三类错误在 `beginAssetUpload` 里只会变成"插了一行再失败"——留下一条
+  *    pending 记录，用户回到列表看不到它，却在库里占了一行，下次同名上传还会撞 `storage_path` 唯一。
+- * 2. `uploadAsset`：**顺序**与**失败语义**。三段的顺序不能换，理由写在函数里。
++ * 2. `readAssetMetadata`：**先拿到宽高/时长再 commit**。`assets` 表有这三列，
++ *    `commitAssetUpload` 也收它们；传个 `0×0` 进去等于给后面留一条永远渲染不对的数据
++ *    （图片按 0×0 装框会塌成一团）。读不出来就**拒绝上传**，而不是猜。
++ * 3. `uploadAsset`：**顺序**与**失败语义**。顺序不能换，理由写在函数里。
+  *
+- * 只收音频：素材库这一屏现在只服务时间轴上的音频条（`audio.add` 的唯一消费方）。
+- * 图片/视频收进来也没有拖上画布的入口，只会让人以为"能拖"，所以直接拒并说清原因。
++ * 收哪些类型（docs 141 D3 之后）：`audio/*`、`image/*`、`video/*` 全进。音频只进时间轴，
++ * 图片/视频进画布——插入路径归 `T38-b`，这一刀先保证"进得来、看得见"。
+  */
+ import type { Asset, AssetSummary, DataResult } from "@repo/data";
+ 
+ /** 单条素材上限 50MB：无私钥直传走浏览器，再大就要分块；这一版不做分块 */
+ export const MAX_ASSET_BYTES = 50 * 1024 * 1024;
+ 
+-/** 只收音频。前缀比较，不列白名单——`audio/wav`、`audio/mpeg`、`audio/webm` 都该进 */
+-export const ASSET_MIME_PREFIX = "audio/";
++/**
++ * 允许的 MIME 前缀。前缀比较，不列白名单——`image/jpeg`、`image/webp`、`video/quicktime`
++ * 都该进；写成白名单会在遇到 HEIC / mp4 的变体时莫名其妙拒掉。
++ */
++export const ASSET_MIME_PREFIXES = ["audio/", "image/", "video/"] as const;
++
++/** 兼容旧引用：历史上这个常量是单个字符串 */
++export const ASSET_MIME_PREFIX = ASSET_MIME_PREFIXES[0];
++
++/** 允许的扩展名兜底：有些系统给 `.mov` 的 `type` 是空串，MIME 判不了就按文件名再判一次 */
++const ASSET_EXTENSIONS = [".wav", ".mp3", ".m4a", ".aac", ".ogg", ".webm", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".mp4", ".mov", ".m4v"] as const;
+ 
+ export type UploadPlan = { readonly ok: true; readonly fileName: string } | { readonly ok: false; readonly reason: string };
+ 
++/** 类型判定：先看 MIME 前缀，MIME 为空（拖拽/部分系统）时看扩展名 */
++export function isSupportedAsset(fileName: string, mimeType: string): boolean {
++  if (ASSET_MIME_PREFIXES.some((prefix) => mimeType.startsWith(prefix))) return true;
++  if (mimeType !== "") return false;
++  const lower = fileName.toLowerCase();
++  return ASSET_EXTENSIONS.some((ext) => lower.endsWith(ext));
++}
++
+ export function planAssetUpload(input: {
+   readonly fileName: string;
+   readonly mimeType: string;
+@@ -28,7 +47,7 @@ export function planAssetUpload(input: {
+ }): UploadPlan {
+   const fileName = input.fileName.trim();
+   if (fileName === "") return { ok: false, reason: "文件没有名字，无法在素材库里认出它" };
+-  if (input.byteSize <= 0) return { ok: false, reason: "文件是空的（0 字节），传上去也没有声音" };
++  if (input.byteSize <= 0) return { ok: false, reason: "文件是空的（0 字节），传上去也没有内容" };
+   if (input.byteSize > MAX_ASSET_BYTES) {
+     const mb = (input.byteSize / 1024 / 1024).toFixed(1);
+     return {
+@@ -36,15 +55,93 @@ export function planAssetUpload(input: {
+       reason: `文件 ${mb}MB 超过单条上限 ${String(MAX_ASSET_BYTES / 1024 / 1024)}MB，先压缩或切成两段`,
+     };
+   }
+-  if (!input.mimeType.startsWith(ASSET_MIME_PREFIX)) {
++  if (!isSupportedAsset(fileName, input.mimeType)) {
+     return {
+       ok: false,
+-      reason: `只收音频（${ASSET_MIME_PREFIX}*）：素材库这一屏只服务时间轴上的音频条，图片/视频还没有拖进画布的入口`,
++      reason: `只收音频 / 图片 / 视频（${ASSET_MIME_PREFIXES.join("、")}*），这个文件是 ${input.mimeType === "" ? "未知类型" : input.mimeType}`,
+     };
+   }
+   return { ok: true, fileName };
+ }
+ 
++/**
++ * 读元数据的硬超时。为什么要它：`loadedmetadata` 在编解码不支持的文件上**可能永远不触发**
++ * （浏览器既不报错也不加载），没有超时就是一个永转的「正在上传」。3s 与缩略图同一档。
++ */
++export const METADATA_TIMEOUT_MS = 3000;
++
++/** 素材的尺寸/时长。音频没有像素尺寸，用 0 表示（`assets` 表的 width/height 是 not null） */
++export interface AssetMetadata {
++  readonly width: number;
++  readonly height: number;
++  readonly durationMs?: number;
++}
++
++/**
++ * 读元数据。**读不出来返回 null，由调用方拒绝上传**。
++ *
++ * 三种类型三条路：图片 `createImageBitmap`；视频 `<video>` 的 `loadedmetadata`；
++ * 音频 `<audio>` 的 `loadedmetadata`。都不依赖服务端。
++ */
++export async function readAssetMetadata(file: File): Promise<AssetMetadata | null> {
++  try {
++    if (file.type.startsWith("image/")) return await imageMetadata(file);
++    if (file.type.startsWith("video/")) return await mediaMetadata(file, "video");
++    if (file.type.startsWith("audio/")) return await mediaMetadata(file, "audio");
++    return null;
++  } catch {
++    return null;
++  }
++}
++
++async function imageMetadata(file: File): Promise<AssetMetadata | null> {
++  if (typeof createImageBitmap !== "function") return null;
++  const bitmap = await createImageBitmap(file);
++  try {
++    if (bitmap.width <= 0 || bitmap.height <= 0) return null;
++    return { width: bitmap.width, height: bitmap.height };
++  } finally {
++    bitmap.close();
++  }
++}
++
++async function mediaMetadata(file: File, kind: "audio" | "video"): Promise<AssetMetadata | null> {
++  const url = URL.createObjectURL(file);
++  const el = kind === "video" ? document.createElement("video") : document.createElement("audio");
++  el.preload = "metadata";
++  el.src = url;
++  try {
++    await new Promise<void>((resolve, reject) => {
++      const timer = setTimeout(() => {
++        cleanup();
++        reject(new Error("metadata timeout"));
++      }, METADATA_TIMEOUT_MS);
++      const ok = (): void => {
++        cleanup();
++        resolve();
++      };
++      const fail = (): void => {
++        cleanup();
++        reject(new Error("metadata failed"));
++      };
++      const cleanup = (): void => {
++        clearTimeout(timer);
++        el.removeEventListener("loadedmetadata", ok);
++        el.removeEventListener("error", fail);
++      };
++      el.addEventListener("loadedmetadata", ok, { once: true });
++      el.addEventListener("error", fail, { once: true });
++    });
++    const duration = Number.isFinite(el.duration) && el.duration > 0 ? Math.round(el.duration * 1000) : undefined;
++    if (kind === "audio") return { width: 0, height: 0, ...(duration === undefined ? {} : { durationMs: duration }) };
++    const video = el as HTMLVideoElement;
++    if (video.videoWidth <= 0 || video.videoHeight <= 0) return null;
++    return { width: video.videoWidth, height: video.videoHeight, ...(duration === undefined ? {} : { durationMs: duration }) };
++  } finally {
++    URL.revokeObjectURL(url);
++  }
++}
++
+ /** 三段各自的最小契约，注入进来是为了能在单测里按任意一步失败 */
+ export interface UploadIo {
+   readonly begin: (input: {
+@@ -54,30 +151,52 @@ export interface UploadIo {
+   }) => Promise<DataResult<{ readonly assetId: string; readonly uploadUrl: string }>>;
+   readonly commit: (
+     assetId: string,
+-    meta: { readonly width: number; readonly height: number },
++    meta: AssetMetadata,
+   ) => Promise<DataResult<Asset>>;
+   /** 直传：把字节 PUT 到签名地址。返回非 2xx 即失败 */
+   readonly putFile: (url: string, file: File) => Promise<{ readonly ok: boolean; readonly status?: number }>;
++  /**
++   * 缩略图上传（可选）。**失败不阻断**：素材本身已经传好了，缺一张图只是列表难看。
++   * 缺省时整步跳过——单测与不需要缩略图的宿主不必实现它。
++   */
++  readonly putThumb?: (assetId: string, blob: Blob) => Promise<{ readonly ok: boolean; readonly status?: number }>;
++  /** 元数据读取（可选）：默认走浏览器 DOM；单测注入固定值 */
++  readonly readMeta?: (file: File) => Promise<AssetMetadata | null>;
++  /** 缩略图生成（可选）：默认 `makeThumbnail`；单测注入固定 Blob 或 null */
++  readonly makeThumb?: (file: File) => Promise<Blob | null>;
+ }
+ 
+ /**
+- * 顺序是：**先插 pending 行 → 直传 → 再 commit**。三条不能换，理由逐条：
++ * 顺序是：**先插 pending 行 → 直传 → 缩略图 → 再 commit**。四条不能换，理由逐条：
+  *
+  * - 先插行：`storage_path` 由服务端生成（`<projectId>/<assetId>/<fileName>`），Client 拿不到
+  *   这个路径就没法直传；同时它给了我们一个可重试的把手。
+  * - 直传失败**绝不 commit**：commit 会把 pending 行置成 ready（`ready_at_ms`），
+  *   而对象根本没上传——于是列表里出现一条"已就绪"的素材，点插入时 404。这比留在 pending 更糟：
+  *   pending 行至少不会被 `listAssets`（它带 `ready_at_ms is not null`）选出来骗人。
+- * - commit 失败就报错，让用户重试：行仍在 pending，重试是安全的。
+- *
+- * `width/height` 传 0：音频没有像素尺寸，而 `commitAssetUpload` 的 meta 要求这两个数是必填。
+- * `durationMs` **不传**——浏览器不解码音频，硬猜时长会让 `planAudioInsertion` 拿一个错值去算
+- * 插入区间；宁可留空、让列表显示"时长未知"，等 `T38` 的转码链路回来再填。
++ * - 缩略图在 commit **之前**：commit 之后素材立刻出现在列表里，此时缩略图还没传完，
++ *   用户会看到"有素材但没图"的一瞬间，然后再跳一下。放在前面则要么图在、要么降级成图标。
++ * - 元数据在读不出来时**直接失败**（不 commit）：`width/height` 传 0 会留下一条永远渲染不对的行。
+  */
+-export async function uploadAsset(
+-  file: File,
+-  io: UploadIo,
+-): Promise<DataResult<{ readonly assetId: string }>> {
++export interface UploadOutcome {
++  readonly assetId: string;
++  /** 原文件传上去了，但缩略图没成（生成失败/上传失败）。列表会降级成类型图标 */
++  readonly thumbFailed?: true;
++}
++
++export async function uploadAsset(file: File, io: UploadIo): Promise<DataResult<UploadOutcome>> {
++  const readMeta = io.readMeta ?? readAssetMetadata;
++  const meta = await readMeta(file);
++  if (meta === null) {
++    return {
++      ok: false,
++      error: {
++        code: "VALIDATION",
++        message: `读不出「${file.name}」的尺寸（视频/图片可能是编码不被支持），换一个文件或先转码再传`,
++      },
++    };
++  }
++
+   const begun = await io.begin({ fileName: file.name, mimeType: file.type, byteSize: file.size });
+   if (!begun.ok) return begun;
+ 
+@@ -92,12 +211,39 @@ export async function uploadAsset(
+     };
+   }
+ 
+-  const committed = await io.commit(begun.data.assetId, { width: 0, height: 0 });
++  // 缩略图：只在宿主给了 putThumb 时才做。任何失败都只是"少一张图"，不影响提交；
++  // 但要如实告诉调用方（`thumbFailed`），否则用户看到列表里没图会以为上传坏了
++  let thumbFailed = false;
++  if (io.putThumb !== undefined) {
++    const makeThumb = io.makeThumb ?? ((f: File) => makeThumbnailFor(f));
++    const thumb = await makeThumb(file);
++    if (thumb === null) {
++      thumbFailed = isThumbnailableType(file.type);
++    } else {
++      const put = await io.putThumb(begun.data.assetId, thumb);
++      thumbFailed = !put.ok;
++    }
++  }
++
++  const committed = await io.commit(begun.data.assetId, meta);
+   if (!committed.ok) return committed;
+-  return { ok: true, data: { assetId: begun.data.assetId } };
++  return thumbFailed
++    ? { ok: true, data: { assetId: begun.data.assetId, thumbFailed: true } }
++    : { ok: true, data: { assetId: begun.data.assetId } };
++}
++
++/** 默认缩略图实现单独包一层：`asset-thumb.ts` 只在真要用时才拉进来（首包体积） */
++async function makeThumbnailFor(file: File): Promise<Blob | null> {
++  const mod = await import("./asset-thumb.ts");
++  return mod.makeThumbnail(file);
++}
++
++/** 音频本来就没有缩略图，不能算失败（否则每次传音频都会报"缩略图失败"） */
++function isThumbnailableType(mimeType: string): boolean {
++  return mimeType.startsWith("image/") || mimeType.startsWith("video/");
+ }
+ 
+ /** 列表里怎么称呼一条"刚传上来但还没解码"的素材 */
+ export function uploadedNote(asset: AssetSummary): string {
+-  return asset.durationMs === undefined ? "已上传，时长未知（待转码）" : "已上传";
++  return asset.durationMs === undefined ? "已上传，时长未知" : "已上传";
+ }
+diff --git a/apps/editor/src/assets-panel.test.tsx b/apps/editor/src/assets-panel.test.tsx
+index 2456f05..eb5b088 100644
+--- a/apps/editor/src/assets-panel.test.tsx
++++ b/apps/editor/src/assets-panel.test.tsx
+@@ -1,5 +1,5 @@
+ /**
+- * CAN-01b：素材库抽屉的渲染层用例（哑组件，不连库）。
++ * CAN-01b / T38-a：素材库抽屉的渲染层用例（哑组件，不连库）。
+  *
+  * 宿主那一半（`getPublicAssetUrl` → `planAudioInsertion` → `audio.add`）只在真浏览器/真库里
+  * 才走得通，所以这里有意识地**不造假数据穿透到命令层**：那会得到"看起来插进去了"的假绿。
+@@ -34,7 +34,27 @@ function mount(props: Parameters<typeof AssetsPanel>[0]): void {
+   });
+ }
+ 
+-const base = { loading: false, error: null, busy: false, onRemove: () => undefined, onUpload: () => undefined, onClose: () => undefined };
++const base = {
++  loading: false,
++  error: null,
++  busy: false,
++  thumbs: {} as Readonly<Record<string, string>>,
++  onRemove: () => undefined,
++  onUpload: () => undefined,
++  onClose: () => undefined,
++};
++
++/** 图片素材：尺寸/时长与音频不同，单测要能单独造 */
++const imageAsset = (id: string, fileName: string): AssetSummary => ({
++  id,
++  projectId: "p1",
++  fileName,
++  mimeType: "image/png",
++  byteSize: 4096,
++  width: 1920,
++  height: 1080,
++  createdAtMs: 1,
++});
+ 
+ beforeEach(() => {
+   container = document.createElement("div");
+@@ -53,7 +73,7 @@ afterEach(() => {
+ describe("素材库抽屉", () => {
+   it("空列表：给出空态文案，且没有任何插入按钮", () => {
+     mount({ ...base, items: [], onInsert: () => undefined });
+-    expect(document.querySelector('[data-role="assets-empty"]')?.textContent).toContain("还没有音频素材");
++    expect(document.querySelector('[data-role="assets-empty"]')?.textContent).toContain("还没有素材");
+     expect(document.querySelectorAll('[data-role="asset-insert"]')).toHaveLength(0);
+   });
+ 
+@@ -106,11 +126,11 @@ describe("素材库抽屉", () => {
+ });
+ 
+ describe("上传入口（AST-02）", () => {
+-  it("上传控件存在，accept 只放音频", () => {
++  it("上传控件存在，accept 放开到音频/图片/视频", () => {
+     mount({ ...base, items: [], onInsert: () => undefined });
+     const input = document.querySelector<HTMLInputElement>('[data-role="asset-upload-input"]');
+     expect(input).not.toBeNull();
+-    expect(input?.getAttribute("accept")).toBe("audio/*");
++    expect(input?.getAttribute("accept")).toBe("audio/*,image/*,video/*");
+   });
+ 
+   it("选到文件就把 File 交出去（判断在上层，哑组件不拦）", () => {
+@@ -133,3 +153,53 @@ describe("上传入口（AST-02）", () => {
+     expect(input?.disabled).toBe(true);
+   });
+ });
++
++describe("缩略图与多类型（T38-a）", () => {
++  it("有 thumbs 就渲染 img，没有就渲染类型图标（不留破图）", () => {
++    mount({
++      ...base,
++      items: [asset("a1", "bgm.wav", 1000), imageAsset("i1", "cover.png")],
++      thumbs: { i1: "http://x/thumb.webp" },
++      onInsert: () => undefined,
++    });
++    const rows = document.querySelectorAll('[data-role="asset-row"]');
++    expect(rows).toHaveLength(2);
++    // 音频没有画面：不取缩略图，直接图标
++    expect(rows[0]?.querySelector('[data-role="asset-thumb"]')).toBeNull();
++    expect(rows[0]?.querySelector('[data-role="asset-thumb-fallback"]')?.textContent).toBe("音频");
++    // 图片有地址：<img>，且懒加载
++    const img = rows[1]?.querySelector<HTMLImageElement>('[data-role="asset-thumb"]');
++    expect(img?.getAttribute("src")).toBe("http://x/thumb.webp");
++    expect(img?.getAttribute("loading")).toBe("lazy");
++  });
++
++  it("缩略图加载失败后换成图标（老素材没有 thumb.webp 也不会破图）", () => {
++    mount({
++      ...base,
++      items: [imageAsset("i1", "cover.png")],
++      thumbs: { i1: "http://x/missing.webp" },
++      onInsert: () => undefined,
++    });
++    const img = document.querySelector<HTMLImageElement>('[data-role="asset-thumb"]');
++    expect(img).not.toBeNull();
++    act(() => {
++      img?.dispatchEvent(new Event("error"));
++    });
++    expect(document.querySelector('[data-role="asset-thumb"]')).toBeNull();
++    expect(document.querySelector('[data-role="asset-thumb-fallback"]')?.textContent).toBe("图片");
++  });
++
++  it("图片素材也列出：文件名、类型、尺寸都显示", () => {
++    mount({ ...base, items: [imageAsset("i1", "cover.png")], onInsert: () => undefined });
++    const row = document.querySelector('[data-role="asset-row"]');
++    expect(row?.textContent).toContain("cover.png");
++    expect(row?.textContent).toContain("图片");
++    expect(row?.textContent).toContain("1920×1080");
++  });
++
++  it("音频没有像素尺寸时显示「—」而不是 0×0", () => {
++    mount({ ...base, items: [asset("a1", "bgm.wav", 1000)], onInsert: () => undefined });
++    expect(document.querySelector('[data-role="asset-row"]')?.textContent).toContain("—");
++    expect(document.querySelector('[data-role="asset-row"]')?.textContent).not.toContain("0×0");
++  });
++});
+diff --git a/apps/editor/src/main.tsx b/apps/editor/src/main.tsx
+index 889e3db..08c2c73 100644
+--- a/apps/editor/src/main.tsx
++++ b/apps/editor/src/main.tsx
+@@ -6,6 +6,7 @@ import "@repo/ui/range.css";
+ import { applyTheme } from "@repo/ui";
+ import { createRoot } from "react-dom/client";
+ import type { DataApi } from "@repo/data";
++import { assetThumbUrlFromPublic } from "@repo/data";
+ import { readStoredTheme } from "./theme-pref.ts";
+ 
+ // 落盘主题必须在 createRoot 之前：否则首帧是亮色、第二帧才变暗，切换像是「跳了一下」
+@@ -69,6 +70,12 @@ void loadEditorDoc({
+       assets: {
+         list: (pid) => api.listAssets(pid),
+         publicUrl: (assetId) => api.getPublicAssetUrl(assetId),
++        // T38-a：缩略图地址由原图的 public URL 推出（同目录 + 固定文件名），不额外查库
++        thumbUrl: async (assetId) => {
++          const res = await api.getPublicAssetUrl(assetId);
++          if (!res.ok) return res;
++          return { ok: true as const, data: { url: assetThumbUrlFromPublic(res.data.url) } };
++        },
+         remove: (assetId) => api.deleteAsset(assetId),
+         // AST-02：三段顺序在 asset-upload.ts（begin → 直传 → commit），main 只把
+         // 「begin/commit 走 data 层」「直传走 fetch PUT」这两件事接上，不在这里重写顺序。
+@@ -82,6 +89,13 @@ void loadEditorDoc({
+                 byteSize: input.byteSize,
+               }),
+             commit: (assetId, meta) => api.commitAssetUpload(assetId, meta),
++            // 缩略图落在 <projectId>/<assetId>/thumb.webp：路径由 data 层的 assetThumbPath 决定，
++            // 这里只把「本地生成的 Blob」交出去。失败不阻断（asset-upload.ts 里已判）
++            putThumb: (assetId, blob) =>
++              api.uploadAssetThumb({ projectId: loaded.projectId, assetId, blob }).then((res) => ({
++                ok: res.ok,
++                ...(res.ok ? {} : { status: 0 }),
++              })),
+             putFile: async (url, f) => {
+               // 签名上传地址自带令牌，只需要 content-type；不要额外加 Authorization，
+               // 否则会被当成另一套凭据覆盖掉 URL 里的签名
+diff --git a/apps/editor/src/save-session.ts b/apps/editor/src/save-session.ts
+index efd1268..ee2f185 100644
+--- a/apps/editor/src/save-session.ts
++++ b/apps/editor/src/save-session.ts
+@@ -66,10 +66,12 @@ export interface TrashOps {
+ export interface AssetOps {
+   readonly list: (projectId: string) => Promise<DataResult<AssetSummary[]>>;
+   readonly publicUrl: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
++  /** T38-a：缩略图地址。由 publicUrl 推出（同目录 thumb.webp），取不到时由面板降级成图标 */
++  readonly thumbUrl: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
+   /** CAN-01c：删素材（行 + Storage 对象一起）；`deleteAsset` 已在 data 层，这里只做映射 */
+   readonly remove: (assetId: string) => Promise<DataResult<void>>;
+   /** AST-02：上传一个文件。顺序与失败语义在 `asset-upload.ts`，这里只映射到一个文件进/结果出 */
+-  readonly upload: (file: File) => Promise<DataResult<{ readonly assetId: string }>>;
++  readonly upload: (file: File) => Promise<DataResult<{ readonly assetId: string; readonly thumbFailed?: true }>>;
+ }
+ 
+ export interface SaveTarget {
+diff --git a/packages/data/src/api.test.ts b/packages/data/src/api.test.ts
+index f20f705..afa2d32 100644
+--- a/packages/data/src/api.test.ts
++++ b/packages/data/src/api.test.ts
+@@ -2,6 +2,7 @@ import type { Doc } from "@repo/schema";
+ import type { SupabaseClient } from "@supabase/supabase-js";
+ import { describe, expect, it, vi } from "vitest";
+ import type { DataApi, DocRecord, DocVersionSummary } from "./api";
++import { assetThumbPath, assetThumbUrlFromPublic } from "./api";
+ import { createDataApi } from "./create-data-api";
+ import { createFakeClient } from "./testing/fake-supabase";
+ 
+@@ -33,9 +34,10 @@ describe("A2 方法数量", () => {
+   // 数字本身就是契约的一部分：少一个说明实现漏了，多一个说明有人偷偷加了方法却没进签名表。
+   // CAN-01a 再 27 -> 28（一个 getPublicAssetUrl）。数字改动必须连带改这条断言——
+   // 它就是设计里那张"签名表"的活体版本。
+-  it("createDataApi 恰好产出 28 个方法", () => {
++  // T38-a 再 28 -> 29（一个 uploadAssetThumb：缩略图不落库，但对象要进桶）。
++  it("createDataApi 恰好产出 29 个方法", () => {
+     const { api } = setup();
+-    expect(Object.keys(api)).toHaveLength(28);
++    expect(Object.keys(api)).toHaveLength(29);
+   });
+ });
+ 
+@@ -194,6 +196,41 @@ describe("CAN-01a 长期素材地址", () => {
+   });
+ });
+ 
++describe("T38-a 缩略图（不落库，路径可推导）", () => {
++  it("assetThumbPath：<projectId>/<assetId>/thumb.webp，与原图同目录", () => {
++    expect(assetThumbPath("p1", "a1")).toBe("p1/a1/thumb.webp");
++  });
++
++  it("assetThumbUrlFromPublic：换掉最后一段文件名，前面目录原样保留", () => {
++    expect(assetThumbUrlFromPublic("https://x.storage/object/public/assets/p1/a1/bgm.wav")).toBe(
++      "https://x.storage/object/public/assets/p1/a1/thumb.webp",
++    );
++  });
++
++  it("assetThumbUrlFromPublic：URL 里没有斜杠时原样返回（宁可给原图也不给空串）", () => {
++    expect(assetThumbUrlFromPublic("thumbless")).toBe("thumbless");
++  });
++
++  it("uploadAssetThumb：落在推导路径上，webp + upsert（重传是覆盖不是 409）", async () => {
++    const { fake, api } = setup();
++    const res = await api.uploadAssetThumb({ projectId: "p1", assetId: "a1", blob: new Blob(["t"]) });
++    expect(res.ok).toBe(true);
++    expect(fake.uploadedObjects).toEqual([{ path: "p1/a1/thumb.webp", contentType: "image/webp", upsert: true }]);
++  });
++
++  it("uploadAssetThumb：桶拒绝时返回失败结果，不抛", async () => {
++    const { fake, api } = setup();
++    fake.uploadError = "new row violates row-level security policy";
++    const res = await api.uploadAssetThumb({ projectId: "p1", assetId: "a1", blob: new Blob(["t"]) });
++    expect(res.ok).toBe(false);
++    // 人类可读 message 是通用文案（不把服务器原文拼进去），原始错误进 cause
++    if (!res.ok) {
++      expect(res.error.code).toBe("UNKNOWN");
++      expect((res.error.cause as { message: string }).message).toContain("row-level security");
++    }
++  });
++});
++
+ describe("A8 坏文档不进库", () => {
+   it("scenes 为空的 doc -> VALIDATION，且假 client 写入次数为 0", async () => {
+     const { fake, api } = setup();
+diff --git a/packages/data/src/api.ts b/packages/data/src/api.ts
+index 6434eac..11ad922 100644
+--- a/packages/data/src/api.ts
++++ b/packages/data/src/api.ts
+@@ -148,6 +148,30 @@ export type AssetSummary = Omit<Asset, "durationMs"> & {
+   readonly durationMs?: number;
+ };
+ 
++/**
++ * 缩略图对象路径（docs 141 D2）：**不落库**，由 `(projectId, assetId)` 推导。
++ *
++ * 为什么是推导而不是新列：`assets` 表已经有 `storage_path` 与宽高时长，缩略图只是同一目录下的
++ * 一个固定文件名；加列要配套迁移、RLS 复核、行映射改字段，而"路径能不能推出来"这件事
++ * 一条纯函数就能钉死（单测直接测这个函数）。
++ */
++export function assetThumbPath(projectId: string, assetId: string): string {
++  return `${projectId}/${assetId}/thumb.webp`;
++}
++
++/**
++ * 由"原图的 public URL"推出"同目录缩略图 URL"。纯字符串替换，不查库。
++ *
++ * 放在这里而不是界面里：路径形状（同目录 + 固定文件名）是数据层的约定，
++ * 界面只该拿到"一条 URL"。结尾没有斜杠时 `lastIndexOf("/")` 返回 -1，此时原样返回，
++ * 让调用方拿到的仍是可用地址（破图比错地址更容易被发现）。
++ */
++export function assetThumbUrlFromPublic(publicUrl: string): string {
++  const cut = publicUrl.lastIndexOf("/");
++  if (cut < 0) return publicUrl;
++  return `${publicUrl.slice(0, cut)}/thumb.webp`;
++}
++
+ export type AssetUrl = {
+   readonly url: string;
+   readonly expiresAtMs: number;
+@@ -263,8 +287,19 @@ export interface DataApi {
+     meta: CommitAssetUploadMeta,
+   ): Promise<DataResult<Asset>>;
+   deleteAsset(assetId: AssetId): Promise<DataResult<void>>;
++  /**
++   * 上传缩略图（docs 141）：对象落在 `assetThumbPath(projectId, assetId)`，桶内 RLS 按路径首段
++   * 判项目归属，所以不需要新策略、也不需要迁移。
++   */
++  uploadAssetThumb(input: UploadAssetThumbInput): Promise<DataResult<void>>;
+ }
+ 
++export type UploadAssetThumbInput = {
++  readonly projectId: ProjectId;
++  readonly assetId: AssetId;
++  readonly blob: Blob;
++};
++
+ export type CreateDataApi = (deps: DataDeps) => DataApi;
+ 
+ export type DataDeps = {
+diff --git a/packages/data/src/create-data-api.ts b/packages/data/src/create-data-api.ts
+index a2291be..a4f1f99 100644
+--- a/packages/data/src/create-data-api.ts
++++ b/packages/data/src/create-data-api.ts
+@@ -32,7 +32,7 @@ import type {
+   ShareTokenRecord,
+   TrashedProjectSummary,
+ } from "./api";
+-import { EXPORT_MAX_DURATION_MS, TRASH_RETENTION_MS } from "./api";
++import { EXPORT_MAX_DURATION_MS, TRASH_RETENTION_MS, assetThumbPath } from "./api";
+ import type { DataResult } from "./errors";
+ import { exportJobInsertRow, exportJobPatchRow, toExportJobRecord } from "./rows";
+ import { shareTokenInsertRow, toShareTokenRecord } from "./rows";
+@@ -486,6 +486,23 @@ export const createDataApi: CreateDataApi = (deps) => {
+         return toResult<void>(err);
+       }
+     },
++    async uploadAssetThumb(input) {
++      try {
++        // 路径由 (projectId, assetId) 推导，桶内 RLS 只看路径首段是否属于当前用户的项目，
++        // 所以这条走的还是既有 insert 策略；`upsert` 让"重传同一张缩略图"是覆盖而不是 409。
++        const { error } = await client.storage
++          .from(BUCKET)
++          .upload(assetThumbPath(input.projectId, input.assetId), input.blob, {
++            contentType: "image/webp",
++            upsert: true,
++          });
++        if (error) return toResult<void>(error);
++        return ok(undefined);
++      } catch (err) {
++        return toResult<void>(err);
++      }
++    },
++
+     async createShareToken(input) {
+       try {
+         const timestamp = input.nowMs ?? now();
+diff --git a/packages/data/src/testing/fake-supabase.ts b/packages/data/src/testing/fake-supabase.ts
+index e5e4504..e938356 100644
+--- a/packages/data/src/testing/fake-supabase.ts
++++ b/packages/data/src/testing/fake-supabase.ts
+@@ -99,6 +99,10 @@ export class FakeSupabaseClient {
+   throwOnFrom = false;
+   /** 记录被 remove 的存储对象路径，供删除顺序断言。 */
+   readonly removedObjects: string[] = [];
++  /** 记录被 upload 的对象（T38-a 缩略图），供"缩略图落在推导路径上"断言 */
++  readonly uploadedObjects: { path: string; contentType: string | undefined; upsert: boolean }[] = [];
++  /** 置为错误文本后 upload 返回该错误，模拟桶策略拒绝 */
++  uploadError: string | null = null;
+ 
+   private currentBucket = "";
+ 
+@@ -128,6 +132,18 @@ export class FakeSupabaseClient {
+     return Promise.resolve({ data: { signedUrl: `https://fake.storage/${this.currentBucket}/${path}?upload=signed`, token: "tok", path }, error: null });
+   }
+ 
++  upload(
++    path: string,
++    _body: unknown,
++    options?: { readonly contentType?: string; readonly upsert?: boolean },
++  ): Promise<{ data: { path: string } | null; error: { message: string } | null }> {
++    if (this.uploadError !== null) {
++      return Promise.resolve({ data: null, error: { message: this.uploadError } });
++    }
++    this.uploadedObjects.push({ path, contentType: options?.contentType, upsert: options?.upsert === true });
++    return Promise.resolve({ data: { path }, error: null });
++  }
++
+   remove(paths: string[]): Promise<{ data: { path: string }[] | null; error: null }> {
+     this.removedObjects.push(...paths);
+     return Promise.resolve({ data: paths.map((p) => ({ path: p })), error: null });
