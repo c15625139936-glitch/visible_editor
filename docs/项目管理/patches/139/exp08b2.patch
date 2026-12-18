@@ -1,0 +1,23 @@
+diff --git a/e2e/exp08-autoexport.spec.ts b/e2e/exp08-autoexport.spec.ts
+--- a/e2e/exp08-autoexport.spec.ts
++++ b/e2e/exp08-autoexport.spec.ts
+@@ -82,6 +82,8 @@ test.describe("EXP-08 无手势自动导出", () => {
+     const file = testInfo.outputPath("exp08.webm");
+     await download.saveAs(file);
+ 
++    // 导出行是条件渲染的（`exportLine === ""` 时不挂 DOM），先断言"在"，再读文本
++    await expect(page.locator('[data-role="player-export-line"]')).toHaveCount(1);
+     const exportLine = (await page.locator('[data-role="player-export-line"]').textContent()) ?? "";
+     expect(exportLine).toContain("dur=");
+     expect(exportLine).not.toContain("导出失败");
+@@ -98,7 +100,8 @@ test.describe("EXP-08 无手势自动导出", () => {
+       .catch(() => false);
+     expect(download, "export= 空值不该触发导出").toBe(false);
+ 
+-    const exportLine = (await page.locator('[data-role="player-export-line"]').textContent()) ?? "";
+-    expect(exportLine).toBe("");
++    // 没导出就**没有**导出行：这个元素是条件渲染的，断言"不存在"而不是读空串——
++    // 对不存在的 locator 调 textContent() 会等满 30 秒再超时，红得毫无信息量
++    await expect(page.locator('[data-role="player-export-line"]')).toHaveCount(0);
+   });
+ });
