@@ -1,0 +1,1051 @@
+diff --git a/apps/player/src/App.tsx b/apps/player/src/App.tsx
+index ec8539f..79a184c 100644
+--- a/apps/player/src/App.tsx
++++ b/apps/player/src/App.tsx
+@@ -269,6 +269,8 @@ function Player({
+ 
+   const runExport = async (): Promise<void> => {
+     if (exporting) return;
++    // 导出的音轨来源与播放同源：scene.audio + 场景起点累加
++    const audioClips = buildAudioClips(doc);
+     const controller = new AbortController();
+     abortRef.current = controller;
+     setExporting(true);
+@@ -293,8 +295,13 @@ function Player({
+           shouldCancel: () => controller.signal.aborted,
+         },
+         signal: controller.signal,
++        // 音轨：与播放页共用同一份 cue 换算（buildAudioClips），不在这里再写一遍
++        ...(audioClips.length === 0 ? {} : { audio: { clips: audioClips } }),
+       });
+-      setExportLine(`P6 dur=${String(result.durationMs)} frames=${String(result.framesTotal)}/${String(planned)} closed=${String(result.counters.bitmapsClosed)} warns=${String(result.counters.encodeFailures + result.counters.missed)} dropped=${String(result.progress.framesDropped)} reason=${result.progress.reason ?? "none"} urlLen=${String(location.search.length)}`);
++      const audioNote = result.audio.included
++        ? `audio=on:${String(result.audio.chunks)}`
++        : `audio=off:${result.audio.reason ?? "unknown"}`;
++      setExportLine(`${audioNote} P6 dur=${String(result.durationMs)} frames=${String(result.framesTotal)}/${String(planned)} closed=${String(result.counters.bitmapsClosed)} warns=${String(result.counters.encodeFailures + result.counters.missed)} dropped=${String(result.progress.framesDropped)} reason=${result.progress.reason ?? "none"} urlLen=${String(location.search.length)}`);
+       const objectUrl = URL.createObjectURL(result.blob);
+       const link = document.createElement("a");
+       link.href = objectUrl;
+diff --git a/packages/renderer/src/export/audio-track.test.ts b/packages/renderer/src/export/audio-track.test.ts
+new file mode 100644
+index 0000000..de5282b
+--- /dev/null
++++ b/packages/renderer/src/export/audio-track.test.ts
+@@ -0,0 +1,342 @@
++/**
++ * 导出音轨（`T46`）单测：排程、边界截断、失败语义、分块时间戳。
++ *
++ * 这里不碰浏览器 API：`OfflineAudioContext` / `AudioEncoder` / `AudioData` 全部用替身，
++ * 断言的是"我们**要求** Web Audio 做什么"（`start/stop/setValueAtTime/linearRamp` 的参数）
++ * 与"我们喂给编码器的字节是什么形状"（平面布局、长度、时间戳）。
++ * 真正的混音结果只能靠真机听/靠 ffprobe 验，不在单测里假装。
++ */
++import { describe, expect, it } from "vitest";
++
++import {
++  AudioTrackUnavailableError,
++  encodeTimeline,
++  mixTimeline,
++  renderAudioTrack,
++} from "./audio-track.ts";
++import type {
++  AudioDataLike,
++  AudioDataInitLike,
++  AudioEncoderInitLike,
++  AudioEncoderLike,
++  EncodedAudioChunkLike,
++  ExportAudioClip,
++  OfflineAudioBufferLike,
++  OfflineAudioContextLike,
++} from "./audio-track.ts";
++
++const SAMPLE_RATE = 48_000;
++
++interface GainCall {
++  readonly clipId: string;
++  readonly method: "setValueAtTime" | "linearRampToValueAtTime";
++  readonly value: number;
++  readonly when: number;
++}
++
++interface SourceCall {
++  readonly clipId: string;
++  readonly method: "start" | "stop";
++  readonly when: number;
++  readonly offset?: number;
++  readonly duration?: number;
++}
++
++function makeClip(over: Partial<ExportAudioClip> = {}): ExportAudioClip {
++  return {
++    clipId: "cue-1",
++    src: "blob:audio-1",
++    startMs: 0,
++    durationMs: 1000,
++    fadeInMs: 0,
++    fadeOutMs: 0,
++    gain: 1,
++    ...over,
++  };
++}
++
++/** 记录排程调用的假 OfflineAudioContext：decode 一律成功，渲染结果是一段可预测的斜坡 */
++function createFakeContext(): {
++  readonly context: OfflineAudioContextLike;
++  readonly gains: GainCall[];
++  readonly sources: SourceCall[];
++} {
++  const gains: GainCall[] = [];
++  const sources: SourceCall[] = [];
++  let currentClip = "unknown";
++  const length = SAMPLE_RATE; // 1s
++  const rendered: OfflineAudioBufferLike = {
++    duration: 1,
++    length,
++    numberOfChannels: 1,
++    sampleRate: SAMPLE_RATE,
++    getChannelData: (channel: number) => {
++      const data = new Float32Array(length);
++      for (let i = 0; i < length; i += 1) data[i] = (i % 100) / 100 + channel;
++      return data;
++    },
++  };
++  const context: OfflineAudioContextLike = {
++    sampleRate: SAMPLE_RATE,
++    length,
++    destination: {},
++    createGain: () => ({
++      gain: {
++        value: 1,
++        setValueAtTime: (value, when) => {
++          gains.push({ clipId: currentClip, method: "setValueAtTime", value, when });
++        },
++        linearRampToValueAtTime: (value, when) => {
++          gains.push({ clipId: currentClip, method: "linearRampToValueAtTime", value, when });
++        },
++      },
++      connect: () => undefined,
++      disconnect: () => undefined,
++    }),
++    createBufferSource: () => ({
++      buffer: null,
++      connect: () => undefined,
++      disconnect: () => undefined,
++      start: (when = 0, offset = 0, duration?: number) => {
++        sources.push(
++          duration === undefined
++            ? { clipId: currentClip, method: "start", when, offset }
++            : { clipId: currentClip, method: "start", when, offset, duration },
++        );
++      },
++      stop: (when = 0) => {
++        sources.push({ clipId: currentClip, method: "stop", when });
++      },
++    }),
++    decodeAudioData: async () => rendered,
++    startRendering: async () => rendered,
++  };
++  // clipId 只用于报错定位，排程断言按顺序取，不需要精确绑定
++  return {
++    context,
++    gains,
++    sources,
++    setClip: (id: string) => {
++      currentClip = id;
++    },
++  } as never;
++}
++
++const noBytes = async (): Promise<ArrayBuffer> => new ArrayBuffer(8);
++
++describe("mixTimeline", () => {
++  it("淡入淡出排到具体时刻，且 start/stop 用秒（不是毫秒）", async () => {
++    const fake = createFakeContext() as unknown as {
++      context: OfflineAudioContextLike;
++      gains: GainCall[];
++      sources: SourceCall[];
++    };
++    await mixTimeline([makeClip({ startMs: 200, durationMs: 1000, fadeInMs: 200, fadeOutMs: 400, gain: 0.5 })], 2000, {
++      createContext: () => fake.context,
++      fetchBytes: noBytes,
++    });
++
++    expect(fake.sources).toEqual([
++      { clipId: "unknown", method: "start", when: 0.2, offset: 0, duration: 1 },
++      { clipId: "unknown", method: "stop", when: 1.2 },
++    ]);
++    expect(fake.gains).toEqual([
++      { clipId: "unknown", method: "setValueAtTime", value: 0, when: 0.2 },
++      { clipId: "unknown", method: "linearRampToValueAtTime", value: 0.5, when: 0.4 },
++      { clipId: "unknown", method: "setValueAtTime", value: 0.5, when: 0.8 },
++      { clipId: "unknown", method: "linearRampToValueAtTime", value: 0, when: 1.2 },
++    ]);
++  });
++
++  it("fadeIn+fadeOut 超过时长：先保淡入，淡出压到剩余长度", async () => {
++    const fake = createFakeContext() as unknown as {
++      context: OfflineAudioContextLike;
++      gains: GainCall[];
++    };
++    await mixTimeline([makeClip({ startMs: 0, durationMs: 500, fadeInMs: 400, fadeOutMs: 400 })], 500, {
++      createContext: () => fake.context,
++      fetchBytes: noBytes,
++    });
++    // 淡入 0→0.4s，淡出只剩 0.1s：0.4s 起降到 0.5s
++    expect(fake.gains.map((call) => [call.method, call.when])).toEqual([
++      ["setValueAtTime", 0],
++      ["linearRampToValueAtTime", 0.4],
++      ["setValueAtTime", 0.4],
++      ["linearRampToValueAtTime", 0.5],
++    ]);
++  });
++
++  it("cue 超出总时长时截断到总时长", async () => {
++    const fake = createFakeContext() as unknown as {
++      context: OfflineAudioContextLike;
++      sources: SourceCall[];
++    };
++    await mixTimeline([makeClip({ startMs: 800, durationMs: 5000 })], 1000, {
++      createContext: () => fake.context,
++      fetchBytes: noBytes,
++    });
++    expect(fake.sources).toEqual([
++      { clipId: "unknown", method: "start", when: 0.8, offset: 0, duration: 0.2 },
++      { clipId: "unknown", method: "stop", when: 1 },
++    ]);
++  });
++
++  it("完全落在窗口外的 cue 不排程", async () => {
++    const fake = createFakeContext() as unknown as {
++      context: OfflineAudioContextLike;
++      sources: SourceCall[];
++      gains: GainCall[];
++    };
++    await mixTimeline([makeClip({ startMs: 1500, durationMs: 100 })], 1000, {
++      createContext: () => fake.context,
++      fetchBytes: noBytes,
++    });
++    expect(fake.sources).toEqual([]);
++    expect(fake.gains).toEqual([]);
++  });
++
++  it("取字节失败 → AudioTrackUnavailableError，带 clipId", async () => {
++    const fake = createFakeContext() as unknown as { context: OfflineAudioContextLike };
++    await expect(
++      mixTimeline([makeClip({ clipId: "cue-bad" })], 1000, {
++        createContext: () => fake.context,
++        fetchBytes: async () => {
++          throw new Error("HTTP 404");
++        },
++      }),
++    ).rejects.toThrowError(/音频素材取不到（cue-bad）：HTTP 404/u);
++  });
++
++  it("解码失败 → AudioTrackUnavailableError，带 clipId", async () => {
++    const fake = createFakeContext() as unknown as { context: OfflineAudioContextLike };
++    const broken: OfflineAudioContextLike = {
++      ...fake.context,
++      decodeAudioData: async () => {
++        throw new Error("EncodingError");
++      },
++    };
++    await expect(
++      mixTimeline([makeClip({ clipId: "cue-decode" })], 1000, {
++        createContext: () => broken,
++        fetchBytes: noBytes,
++      }),
++    ).rejects.toThrowError(/音频素材解码失败（cue-decode）：EncodingError/u);
++  });
++});
++
++interface EncodedCapture {
++  readonly chunks: EncodedAudioChunkLike[];
++  readonly data: AudioDataInitLike[];
++}
++
++function makeEncoder(capture: EncodedCapture, failAt?: number): (init: AudioEncoderInitLike) => AudioEncoderLike {
++  return (init) => {
++    let index = 0;
++    const output = (chunk: EncodedAudioChunkLike): void => {
++      capture.chunks.push(chunk);
++      init.output(chunk);
++    };
++    return {
++      encode(data: AudioDataLike) {
++        const initData = data as unknown as AudioDataInitLike;
++        capture.data.push(initData);
++        // 真编码器是异步通过 output 交付的；这里同步交付，但**必须走 output**
++        output({ timestamp: initData.timestamp });
++        index += 1;
++        if (failAt !== undefined && index === failAt) init.error(new Error("编码器崩了"));
++      },
++      flush: async () => undefined,
++      close: () => undefined,
++    };
++  };
++}
++
++function makePcm(frames: number, channels: number): OfflineAudioBufferLike {
++  return {
++    duration: frames / SAMPLE_RATE,
++    length: frames,
++    numberOfChannels: channels,
++    sampleRate: SAMPLE_RATE,
++    getChannelData: (channel: number) => {
++      const data = new Float32Array(frames);
++      for (let i = 0; i < frames; i += 1) data[i] = channel * 1000 + i;
++      return data;
++    },
++  };
++}
++
++describe("encodeTimeline", () => {
++  const closeCalls: number[] = [];
++
++  it("按 20ms 分块，时间戳由采样点算且单调，数据是平面布局", async () => {
++    closeCalls.length = 0;
++    const capture: EncodedCapture = { chunks: [], data: [] };
++    const frames = SAMPLE_RATE / 5; // 200ms → 10 块 20ms
++    const result = await encodeTimeline(makePcm(frames, 2), {
++      createEncoder: makeEncoder(capture),
++      createAudioData: (init) =>
++        ({
++          ...init,
++          close: () => {
++            closeCalls.push(init.timestamp);
++          },
++        }) as unknown as AudioDataLike,
++    });
++
++    expect(result.chunks).toHaveLength(10);
++    expect(result.chunks[0]?.chunk.timestamp).toBe(0);
++    expect(result.chunks.map((item) => item.chunk.timestamp)).toEqual(
++      Array.from({ length: 10 }, (_, index) => Math.round((index * 960 * 1_000_000) / SAMPLE_RATE)),
++    );
++    // 平面布局：前 960 个是 ch0，紧接 960 个是 ch1
++    const first = capture.data[0];
++    expect(first?.data).toHaveLength(960 * 2);
++    expect(first?.data[0]).toBe(0);
++    expect(first?.data[959]).toBe(959);
++    expect(first?.data[960]).toBe(1000);
++    expect(first?.numberOfFrames).toBe(960);
++    // AudioData 恰好 close 一次（每块一次）
++    expect(closeCalls).toHaveLength(10);
++  });
++
++  it("末尾不足一块时按实际帧数编", async () => {
++    const capture: EncodedCapture = { chunks: [], data: [] };
++    const frames = 1000; // 960 + 40
++    const result = await encodeTimeline(makePcm(frames, 1), {
++      createEncoder: makeEncoder(capture),
++      createAudioData: (init) => ({ ...init, close: () => undefined }) as unknown as AudioDataLike,
++    });
++    expect(result.chunks).toHaveLength(2);
++    expect(capture.data[1]?.numberOfFrames).toBe(40);
++  });
++
++  it("编码器报错 → AudioTrackUnavailableError", async () => {
++    const capture: EncodedCapture = { chunks: [], data: [] };
++    await expect(
++      encodeTimeline(makePcm(2000, 1), {
++        createEncoder: makeEncoder(capture, 2),
++        createAudioData: (init) => ({ ...init, close: () => undefined }) as unknown as AudioDataLike,
++      }),
++    ).rejects.toThrowError(/音频编码失败：编码器崩了/u);
++  });
++
++  it("一块都没产出来 → AudioTrackUnavailableError（不假装有音轨）", async () => {
++    await expect(
++      encodeTimeline(makePcm(0, 1), {
++        createEncoder: () => ({
++          encode: () => undefined,
++          flush: async () => undefined,
++          close: () => undefined,
++        }),
++        createAudioData: (init) => ({ ...init, close: () => undefined }) as unknown as AudioDataLike,
++      }),
++    ).rejects.toThrowError(/没有产出任何数据块/u);
++  });
++});
++
++describe("renderAudioTrack", () => {
++  it("没有 cue 时直接明示，不产出一条空音轨", async () => {
++    await expect(renderAudioTrack([], 1000)).rejects.toBeInstanceOf(AudioTrackUnavailableError);
++    await expect(renderAudioTrack([], 1000)).rejects.toThrowError(/作品里没有音频/u);
++  });
++});
+diff --git a/packages/renderer/src/export/audio-track.ts b/packages/renderer/src/export/audio-track.ts
+new file mode 100644
+index 0000000..7b9323f
+--- /dev/null
++++ b/packages/renderer/src/export/audio-track.ts
+@@ -0,0 +1,405 @@
++/**
++ * 导出音轨（`T46`）：把 `scene.audio` 的 cue 离线混成一条 PCM，再编成 Opus 块。
++ *
++ * ## 为什么不能复用 engine 的 Mixer
++ * `@repo/engine` 的 `createMixer` 是**实时前瞻排程器**：每次 `apply(tMs, clips)` 读一次
++ * `audioNowMs()`，只在 `lookaheadMs` 窗口里排源。`OfflineAudioContext` 在 `startRendering()`
++ * 之前 `currentTime` 恒为 0，排程器会永远卡在 0 处反复排同一批源——它服务的是"现在该响什么"，
++ * 而导出要的是"整条时间轴一次算完"。两者的时间模型不同，硬接只会产出一份错误的混音。
++ *
++ * 这里走 Web Audio 自己的**采样级排程**：每个 cue 一个 `BufferSource → Gain`，
++ * 淡入淡出用 `linearRampToValueAtTime` 排到具体时刻，`startRendering()` 一次性渲染。
++ * 时间由采样点决定，不受墙钟影响——这与导出视频"时间戳只由帧点决定"是同一条纪律。
++ *
++ * ## 失败语义：整条音轨要么全有，要么明示没有
++ * 任何一条 cue 取不到 / 解不开，都抛 `AudioTrackUnavailableError`（带 clipId 与原因）。
++ * **不做"跳过一个 cue 继续"**：那样会产出一份音画错位却看不出来的片子，比无声更糟。
++ * 由 `exportVideo` 捕获后在 `ExportResult.audio.reason` 里写明，宿主必须显示出来。
++ *
++ * ## 可注入
++ * 浏览器 API（`OfflineAudioContext` / `AudioEncoder` / `AudioData`）全部收在工厂参数后面，
++ * 所以 node 里能用替身跑完整排程与分块逻辑，只有"浏览器 API 那层"是替身。
++ */
++
++/** 时间轴上的一条音频 cue（`scene.audio` 项 + 场景起点已累加） */
++export interface ExportAudioClip {
++  /** 排程身份，只用于报错定位 */
++  readonly clipId: string;
++  /** 素材地址（喂给 `resolveSrc`） */
++  readonly src: string;
++  /** 时间轴起点（毫秒） */
++  readonly startMs: number;
++  readonly durationMs: number;
++  readonly fadeInMs: number;
++  readonly fadeOutMs: number;
++  /** 0..1 */
++  readonly gain: number;
++}
++
++/** `OfflineAudioContext` 里本模块用到的表面 */
++export interface OfflineAudioParamLike {
++  value: number;
++  setValueAtTime(value: number, when: number): void;
++  linearRampToValueAtTime(value: number, when: number): void;
++}
++
++export interface OfflineAudioGainLike {
++  readonly gain: OfflineAudioParamLike;
++  connect(destination: unknown): void;
++  disconnect(): void;
++}
++
++export interface OfflineAudioBufferLike {
++  readonly duration: number;
++  readonly length: number;
++  readonly numberOfChannels: number;
++  readonly sampleRate: number;
++  getChannelData(channel: number): Float32Array;
++}
++
++export interface OfflineAudioSourceLike {
++  buffer: OfflineAudioBufferLike | null;
++  connect(destination: unknown): void;
++  disconnect(): void;
++  start(when?: number, offset?: number, duration?: number): void;
++  stop(when?: number): void;
++}
++
++export interface OfflineAudioContextLike {
++  readonly sampleRate: number;
++  readonly length: number;
++  readonly destination: unknown;
++  createGain(): OfflineAudioGainLike;
++  createBufferSource(): OfflineAudioSourceLike;
++  decodeAudioData(bytes: ArrayBuffer): Promise<OfflineAudioBufferLike>;
++  startRendering(): Promise<OfflineAudioBufferLike>;
++}
++
++/** `AudioData` 最小表面：导出只用 `close()`，其余由编码器读 */
++export interface AudioDataLike {
++  close(): void;
++}
++
++export interface AudioDataInitLike {
++  readonly format: "f32-planar";
++  readonly sampleRate: number;
++  readonly numberOfFrames: number;
++  readonly numberOfChannels: number;
++  /** 微秒 */
++  readonly timestamp: number;
++  /** 平面布局：先 ch0 全部采样，再 ch1 */
++  readonly data: Float32Array;
++}
++
++export type AudioDataFactory = (init: AudioDataInitLike) => AudioDataLike;
++
++/** 编码块的最小表面：只要求 `timestamp`（微秒），供封装层按时间交错 */
++export interface EncodedAudioChunkLike {
++  readonly timestamp: number;
++}
++
++export interface EncodedAudioChunkMetadataLike {
++  readonly decoderConfig?: unknown;
++}
++
++export interface AudioEncoderInitLike {
++  readonly config: {
++    readonly codec: "opus";
++    readonly sampleRate: number;
++    readonly numberOfChannels: number;
++    readonly bitrate: number;
++  };
++  readonly output: (chunk: EncodedAudioChunkLike, meta?: EncodedAudioChunkMetadataLike) => void;
++  readonly error: (reason: Error) => void;
++}
++
++export interface AudioEncoderLike {
++  encode(data: AudioDataLike): void;
++  flush(): Promise<void>;
++  close(): void;
++}
++
++export type AudioEncoderFactory = (init: AudioEncoderInitLike) => AudioEncoderLike;
++
++/** 音轨不可用：整条放弃，原因必须传给宿主 */
++export class AudioTrackUnavailableError extends Error {
++  readonly code = "AUDIO_TRACK_UNAVAILABLE";
++  constructor(reason: string) {
++    super(reason);
++    this.name = "AudioTrackUnavailableError";
++  }
++}
++
++export interface AudioTrackDeps {
++  readonly createContext?:
++    | ((sampleRate: number, numberOfChannels: number, length: number) => OfflineAudioContextLike)
++    | undefined;
++  readonly fetchBytes?: ((src: string) => Promise<ArrayBuffer>) | undefined;
++  readonly resolveSrc?: ((src: string) => string) | undefined;
++  readonly createEncoder?: AudioEncoderFactory | undefined;
++  readonly createAudioData?: AudioDataFactory | undefined;
++  /** 默认 48000（Opus 只收 8/12/16/24/48kHz，48k 最通用） */
++  readonly sampleRate?: number | undefined;
++  /** 默认 2（stereo 封顶，不做多声道） */
++  readonly numberOfChannels?: number | undefined;
++  /** 编码分块粒度，默认 20ms（Opus 帧长的整数倍） */
++  readonly chunkMs?: number | undefined;
++}
++
++export interface EncodedAudioChunkWithMeta {
++  readonly chunk: EncodedAudioChunkLike;
++  readonly meta: EncodedAudioChunkMetadataLike | undefined;
++}
++
++export interface RenderedAudioTrack {
++  readonly chunks: readonly EncodedAudioChunkWithMeta[];
++  readonly sampleRate: number;
++  readonly numberOfChannels: number;
++  readonly frameCount: number;
++  readonly durationMs: number;
++}
++
++const DEFAULT_SAMPLE_RATE = 48_000;
++const DEFAULT_CHANNELS = 2;
++const DEFAULT_CHUNK_MS = 20;
++const AUDIO_BITRATE = 128_000;
++
++/** 毫秒 → 秒，取到微秒（Web Audio 的时刻精度是采样级，微秒足够且能消掉浮点尾巴） */
++const roundSec = (ms: number): number => Math.round(ms * 1000) / 1_000_000;
++
++/** 宿主没给 fetch 时用全局 fetch；测试与 node 宿主必须注入 */
++async function defaultFetchBytes(src: string): Promise<ArrayBuffer> {
++  const response = await fetch(src);
++  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
++  return response.arrayBuffer();
++}
++
++const createOfflineContextDefault = (
++  sampleRate: number,
++  numberOfChannels: number,
++  length: number,
++): OfflineAudioContextLike => {
++  const ctor = (globalThis as unknown as {
++    OfflineAudioContext?: new (channels: number, length: number, sampleRate: number) => OfflineAudioContextLike;
++  }).OfflineAudioContext;
++  if (ctor === undefined) {
++    throw new AudioTrackUnavailableError("这个环境没有 OfflineAudioContext，无法离线混音");
++  }
++  return new ctor(numberOfChannels, length, sampleRate);
++};
++
++const createWebCodecsAudioData: AudioDataFactory = (init) => {
++  const ctor = (globalThis as unknown as {
++    AudioData?: new (init: AudioDataInitLike) => AudioDataLike;
++  }).AudioData;
++  if (ctor === undefined) throw new AudioTrackUnavailableError("这个环境没有 WebCodecs AudioData");
++  return new ctor(init);
++};
++
++const createWebCodecsAudioEncoder: AudioEncoderFactory = ({ config, output, error }) => {
++  const ctor = (globalThis as unknown as {
++    AudioEncoder?:
++      | (new (init: {
++          output: (chunk: EncodedAudioChunkLike, meta?: EncodedAudioChunkMetadataLike) => void;
++          error: (reason: Error) => void;
++        }) => {
++          configure(config: AudioEncoderInitLike["config"]): void;
++          encode(data: AudioDataLike): void;
++          flush(): Promise<void>;
++          close(): void;
++        })
++      | undefined;
++  }).AudioEncoder;
++  if (ctor === undefined) {
++    // Safari 16.4 之前没有 AudioEncoder：这条必须明示，不能悄悄出一段无声视频
++    throw new AudioTrackUnavailableError("这个浏览器没有 WebCodecs AudioEncoder（Safari 16.4 以下）");
++  }
++  const encoder = new ctor({ output, error });
++  encoder.configure({
++    codec: config.codec,
++    sampleRate: config.sampleRate,
++    numberOfChannels: config.numberOfChannels,
++    bitrate: config.bitrate,
++  });
++  return {
++    encode(data) {
++      encoder.encode(data);
++    },
++    flush(): Promise<void> {
++      return encoder.flush();
++    },
++    close(): void {
++      encoder.close();
++    },
++  };
++};
++
++/**
++ * 把 cue 表混成一条 PCM。
++ *
++ * 三处边界，全部有意为之：
++ * - cue 超出总时长 → 截断到总时长（不延长作品）；
++ * - `fadeIn + fadeOut > 时长` → 先保淡入，淡出压到剩余长度（与 engine 的 `clampedFades` 同向）；
++ * - 无淡入/淡出时也在末端写一次 0，避免直接 `stop()` 造成爆音。
++ */
++export async function mixTimeline(
++  clips: readonly ExportAudioClip[],
++  durationMs: number,
++  deps: AudioTrackDeps = {},
++): Promise<OfflineAudioBufferLike> {
++  const sampleRate = deps.sampleRate ?? DEFAULT_SAMPLE_RATE;
++  const channels = deps.numberOfChannels ?? DEFAULT_CHANNELS;
++  const frames = Math.max(1, Math.ceil((durationMs * sampleRate) / 1000));
++  const createContext = deps.createContext ?? createOfflineContextDefault;
++  const fetchBytes = deps.fetchBytes ?? defaultFetchBytes;
++  const resolveSrc = deps.resolveSrc ?? ((src: string): string => src);
++
++  const context = createContext(sampleRate, channels, frames);
++  for (const clip of clips) {
++    const startMs = Math.max(0, clip.startMs);
++    const endMs = Math.min(durationMs, clip.startMs + clip.durationMs);
++    if (endMs <= startMs) continue;
++
++    let bytes: ArrayBuffer;
++    try {
++      bytes = await fetchBytes(resolveSrc(clip.src));
++    } catch (reason) {
++      throw new AudioTrackUnavailableError(
++        `音频素材取不到（${clip.clipId}）：${reason instanceof Error ? reason.message : String(reason)}`,
++      );
++    }
++    let buffer: OfflineAudioBufferLike;
++    try {
++      buffer = await context.decodeAudioData(bytes);
++    } catch (reason) {
++      throw new AudioTrackUnavailableError(
++        `音频素材解码失败（${clip.clipId}）：${reason instanceof Error ? reason.message : String(reason)}`,
++      );
++    }
++
++    const source = context.createBufferSource();
++    source.buffer = buffer;
++    const gainNode = context.createGain();
++    source.connect(gainNode);
++    gainNode.connect(context.destination);
++
++    // 一律在**毫秒空间**算完再换算成秒：`1.2 - 0.4` 这种减法留在秒上会给出 0.7999999999999999，
++    // 排程点差一微秒听不出来，但断言会红，且调试时让人怀疑排程写错了
++    const fadeInMs = Math.min(Math.max(0, clip.fadeInMs), endMs - startMs);
++    let fadeOutMs = Math.min(Math.max(0, clip.fadeOutMs), endMs - startMs);
++    if (fadeInMs + fadeOutMs > endMs - startMs) {
++      fadeOutMs = Math.max(0, endMs - startMs - fadeInMs);
++    }
++    const t0 = roundSec(startMs);
++    const t1 = roundSec(endMs);
++    const goal = clip.gain;
++
++    gainNode.gain.setValueAtTime(fadeInMs > 0 ? 0 : goal, t0);
++    if (fadeInMs > 0) gainNode.gain.linearRampToValueAtTime(goal, roundSec(startMs + fadeInMs));
++    if (fadeOutMs > 0) {
++      gainNode.gain.setValueAtTime(goal, roundSec(endMs - fadeOutMs));
++      gainNode.gain.linearRampToValueAtTime(0, t1);
++    } else {
++      gainNode.gain.setValueAtTime(goal, t1);
++    }
++
++    source.start(t0, 0, roundSec(endMs - startMs));
++    source.stop(t1);
++  }
++
++  return context.startRendering();
++}
++
++/**
++ * 把 PCM 切成 Opus 块。
++ *
++ * `timestamp` 由**采样点**算（`offset / sampleRate * 1e6`），与视频侧"时间戳只由帧点决定"
++ * 同一条纪律；不用墙钟、不用累计浮点（每块单独乘除，避免误差累积）。
++ */
++export async function encodeTimeline(
++  pcm: OfflineAudioBufferLike,
++  deps: AudioTrackDeps = {},
++): Promise<RenderedAudioTrack> {
++  const sampleRate = pcm.sampleRate;
++  const channels = pcm.numberOfChannels;
++  const frameCount = pcm.length;
++  const chunkMs = deps.chunkMs ?? DEFAULT_CHUNK_MS;
++  const chunkFrames = Math.max(1, Math.round((chunkMs * sampleRate) / 1000));
++  const createEncoder = deps.createEncoder ?? createWebCodecsAudioEncoder;
++  const createAudioData = deps.createAudioData ?? createWebCodecsAudioData;
++
++  const chunks: EncodedAudioChunkWithMeta[] = [];
++  const failures: Error[] = [];
++  const encoder = createEncoder({
++    config: {
++      codec: "opus",
++      sampleRate,
++      numberOfChannels: channels,
++      bitrate: AUDIO_BITRATE,
++    },
++    output: (chunk, meta) => {
++      chunks.push({ chunk, meta });
++    },
++    error: (reason) => {
++      failures.push(reason);
++    },
++  });
++
++  try {
++    for (let offset = 0; offset < frameCount; offset += chunkFrames) {
++      const count = Math.min(chunkFrames, frameCount - offset);
++      const data = new Float32Array(count * channels);
++      for (let channel = 0; channel < channels; channel += 1) {
++        data.set(pcm.getChannelData(channel).subarray(offset, offset + count), channel * count);
++      }
++      const audioData = createAudioData({
++        format: "f32-planar",
++        sampleRate,
++        numberOfFrames: count,
++        numberOfChannels: channels,
++        timestamp: Math.round((offset * 1_000_000) / sampleRate),
++        data,
++      });
++      try {
++        encoder.encode(audioData);
++      } finally {
++        audioData.close();
++      }
++      const failure = failures[0];
++      if (failure !== undefined) throw new AudioTrackUnavailableError(`音频编码失败：${failure.message}`);
++    }
++    await encoder.flush();
++  } finally {
++    encoder.close();
++  }
++
++  const afterFlush = failures[0];
++  if (afterFlush !== undefined) {
++    throw new AudioTrackUnavailableError(`音频编码失败：${afterFlush.message}`);
++  }
++  // 一块都没编出来：说明这个环境的编码器实际上不可用，宁可明示无音轨
++  if (chunks.length === 0) {
++    throw new AudioTrackUnavailableError("音频编码器没有产出任何数据块");
++  }
++
++  return {
++    chunks,
++    sampleRate,
++    numberOfChannels: channels,
++    frameCount,
++    durationMs: Math.round((frameCount * 1000) / sampleRate),
++  };
++}
++
++/** 一条龙：混音 → 编码。宿主只调这个 */
++export async function renderAudioTrack(
++  clips: readonly ExportAudioClip[],
++  durationMs: number,
++  deps: AudioTrackDeps = {},
++): Promise<RenderedAudioTrack> {
++  if (clips.length === 0) {
++    throw new AudioTrackUnavailableError("作品里没有音频");
++  }
++  const pcm = await mixTimeline(clips, durationMs, deps);
++  return encodeTimeline(pcm, deps);
++}
+diff --git a/packages/renderer/src/export/exporter.ts b/packages/renderer/src/export/exporter.ts
+index 1eb6380..74b8cc9 100644
+--- a/packages/renderer/src/export/exporter.ts
++++ b/packages/renderer/src/export/exporter.ts
+@@ -33,6 +33,14 @@ import type {
+   OffscreenVideoOptions,
+   ResolveFrame,
+ } from "../renderToCanvas";
++import { AudioTrackUnavailableError, renderAudioTrack } from "./audio-track";
++import type {
++  AudioDataFactory,
++  AudioEncoderFactory,
++  ExportAudioClip,
++  OfflineAudioContextLike,
++  RenderedAudioTrack,
++} from "./audio-track";
+ import { createExportScheduler } from "./scheduler";
+ import type { ExportProgress, SchedulerDeps } from "./scheduler";
+ 
+@@ -94,10 +102,26 @@ export interface ExportMuxerInit {
+    * webm-muxer 自己算不出来，见 `writeWebmDuration`。
+    */
+   readonly durationMs: number;
++  /**
++   * 有音轨时才传。`undefined` = 纯视频路径（T32 的行为逐字节不变）。
++   * 传了就必须真的加 `audio` 轨，否则容器里没有声音而时长又按音频算，会自相矛盾。
++   */
++  readonly audio?:
++    | {
++        readonly codec: "A_OPUS";
++        readonly sampleRate: number;
++        readonly numberOfChannels: number;
++      }
++    | undefined;
+ }
+ 
+ export interface ExportMuxer {
+   addVideoChunk(chunk: EncodedVideoChunk, meta?: EncodedVideoChunkMetadata): void;
++  /**
++   * 音轨块。可选：纯视频宿主不必实现；`exportVideo` 发现缺这个方法时会把
++   * `audio.included` 置 false 并写明原因，**不会静默出哑片**。
++   */
++  addAudioChunk?(chunk: EncodedAudioChunk, meta?: EncodedAudioChunkMetadata): void;
+   finalize(): void;
+   toArrayBuffer(): ArrayBuffer;
+ }
+@@ -131,6 +155,35 @@ export interface ExportVideoOptions {
+   readonly createEncoder?: ExportEncoderFactory | undefined;
+   readonly createMuxer?: ExportMuxerFactory | undefined;
+   readonly createVideoFrame?: ExportVideoFrameFactory | undefined;
++  /**
++   * 音轨输入（`T46`）。省略 = 纯视频导出（历史行为）。
++   * `clips` 由宿主从 `doc.scenes[].audio` 累加场景起点得出（与播放页 `buildAudioClips` 同源）。
++   */
++  readonly audio?: ExportAudioOptions | undefined;
++}
++
++/** 音轨输入：cue 表 + 取字节/解码/编码/混音的注入点 */
++export interface ExportAudioOptions {
++  readonly clips: readonly ExportAudioClip[];
++  readonly fetchBytes?: ((src: string) => Promise<ArrayBuffer>) | undefined;
++  readonly resolveSrc?: ((src: string) => string) | undefined;
++  readonly sampleRate?: number | undefined;
++  readonly numberOfChannels?: number | undefined;
++  readonly chunkMs?: number | undefined;
++  /** node 单测注入：`OfflineAudioContext` 替身 */
++  readonly createContext?:
++    | ((sampleRate: number, numberOfChannels: number, length: number) => OfflineAudioContextLike)
++    | undefined;
++  readonly createEncoder?: AudioEncoderFactory | undefined;
++  readonly createAudioData?: AudioDataFactory | undefined;
++}
++
++/** 音轨结论。`included=false` 时必须把 `reason` 显示给用户，绝不允许悄悄出哑片 */
++export interface ExportAudioStatus {
++  readonly included: boolean;
++  readonly reason: string | null;
++  /** 编出来的音频块数（included=true 时 > 0） */
++  readonly chunks: number;
+ }
+ 
+ export interface ExportCounters {
+@@ -160,6 +213,8 @@ export interface ExportResult {
+   /** 本轮只实现 A 案，如实写死，不把别的实现伪装成 WebCodecs */
+   readonly encoder: "webcodecs";
+   readonly counters: ExportCounters;
++  /** 音轨结论（`T46`）。纯视频导出时 `included=false`、`reason` 说明"这次导出没有音轨" */
++  readonly audio: ExportAudioStatus;
+   readonly progress: ExportProgress;
+ }
+ 
+@@ -266,12 +321,29 @@ export function writeWebmDuration(buffer: ArrayBuffer, libraryMs: number, actual
+  * 导出只为用例能直接驱动它：node 里没有 WebCodecs，`exportVideo` 那条路进不去真封装器，
+  * 而"回写确实发生在把 buffer 交出去之前"只能在这里测。不从包入口再导出。
+  */
+-export const createWebmMuxer: ExportMuxerFactory = ({ codec, width, height, frameRate, durationMs }) => {
++export const createWebmMuxer: ExportMuxerFactory = ({
++  codec,
++  width,
++  height,
++  frameRate,
++  durationMs,
++  audio,
++}) => {
+   const target = new ArrayBufferTarget();
+   const muxer = new Muxer({
+     target,
+     type: "webm",
+     video: { codec, width, height, frameRate },
++    // 只在有音轨时加：`audio` 写成恒等配置会让容器永远带一条空轨
++    ...(audio === undefined
++      ? {}
++      : {
++          audio: {
++            codec: audio.codec,
++            sampleRate: audio.sampleRate,
++            numberOfChannels: audio.numberOfChannels,
++          },
++        }),
+   });
+   // 复刻库自己的算法（`Math.floor(chunk.timestamp / 1e3)` 取最大值）：回写时要用它
+   // 确认"现值确实是库算出来的那个"，而不是靠猜。单位毫秒。
+@@ -281,6 +353,9 @@ export const createWebmMuxer: ExportMuxerFactory = ({ codec, width, height, fram
+       lastChunkMs = Math.max(lastChunkMs, Math.floor(chunk.timestamp / 1e3));
+       muxer.addVideoChunk(chunk, meta);
+     },
++    addAudioChunk(chunk, meta) {
++      muxer.addAudioChunk(chunk, meta);
++    },
+     finalize() {
+       muxer.finalize();
+     },
+@@ -315,13 +390,74 @@ export async function exportVideo(doc: Doc, options: ExportVideoOptions): Promis
+   // 入参已经中断时事件不会再触发：得手动把状态同步过来，否则会白跑一整轮
+   if (options.signal?.aborted === true) forwardAbort();
+ 
++  // 音轨先做：混音 + 编码是纯计算，失败要能在建 muxer 之前定下来（muxer 一旦带 audio 配置就收不回去）
++  let audioTrack: RenderedAudioTrack | null = null;
++  let audioReason: string | null = null;
++  if (options.audio !== undefined) {
++    try {
++      audioTrack = await renderAudioTrack(options.audio.clips, duration, {
++        ...(options.audio.fetchBytes === undefined ? {} : { fetchBytes: options.audio.fetchBytes }),
++        ...(options.audio.resolveSrc === undefined ? {} : { resolveSrc: options.audio.resolveSrc }),
++        ...(options.audio.sampleRate === undefined ? {} : { sampleRate: options.audio.sampleRate }),
++        ...(options.audio.numberOfChannels === undefined
++          ? {}
++          : { numberOfChannels: options.audio.numberOfChannels }),
++        ...(options.audio.chunkMs === undefined ? {} : { chunkMs: options.audio.chunkMs }),
++        ...(options.audio.createContext === undefined ? {} : { createContext: options.audio.createContext }),
++        ...(options.audio.createEncoder === undefined ? {} : { createEncoder: options.audio.createEncoder }),
++        ...(options.audio.createAudioData === undefined
++          ? {}
++          : { createAudioData: options.audio.createAudioData }),
++      });
++    } catch (reason) {
++      // 整条放弃并记原因：跳过一个 cue 继续会产出音画错位却看不出来的片子
++      audioReason =
++        reason instanceof AudioTrackUnavailableError
++          ? reason.message
++          : `音轨准备失败：${reason instanceof Error ? reason.message : String(reason)}`;
++      audioTrack = null;
++    }
++  }
++
+   const muxer = (options.createMuxer ?? createWebmMuxer)({
+     codec: "V_VP8",
+     width,
+     height,
+     frameRate: fps,
+     durationMs: duration,
++    ...(audioTrack === null
++      ? {}
++      : {
++          audio: {
++            codec: "A_OPUS" as const,
++            sampleRate: audioTrack.sampleRate,
++            numberOfChannels: audioTrack.numberOfChannels,
++          },
++        }),
+   });
++
++  // 封装器不收音轨时不能假装有：把结论改成"没有"，原因写明
++  if (audioTrack !== null && muxer.addAudioChunk === undefined) {
++    audioReason = "封装器不支持音轨（addAudioChunk 未实现）";
++    audioTrack = null;
++  }
++
++  // 音频块按时间戳与视频交错写入：先攒着，每编完一帧就把"到这一帧时刻为止"的音频块灌进去，
++  // 保证封装器看到的时间戳整体单调（webm-muxer 按到达顺序切 cluster）
++  const audioChunks = audioTrack?.chunks ?? [];
++  const addAudio = muxer.addAudioChunk;
++  let audioCursor = 0;
++  const flushAudioUntil = (limitUs: number): void => {
++    if (addAudio === undefined) return;
++    while (audioCursor < audioChunks.length) {
++      const item = audioChunks[audioCursor];
++      if (item === undefined || item.chunk.timestamp > limitUs) break;
++      const chunk = item.chunk as unknown as EncodedAudioChunk;
++      if (item.meta === undefined) addAudio.call(muxer, chunk);
++      else addAudio.call(muxer, chunk, item.meta as unknown as EncodedAudioChunkMetadata);
++      audioCursor += 1;
++    }
++  };
+   // 用数组收异步回调写进来的值：不用 let + null，避免类型被控制流收窄成 null
+   const encoderErrors: Error[] = [];
+   const reportedCounters: OffscreenVideoCounters[] = [];
+@@ -378,6 +514,7 @@ export async function exportVideo(doc: Doc, options: ExportVideoOptions): Promis
+           throw new Error(`导出失败：编码器拒收第 ${index} 帧（t=${t}ms）`);
+         }
+         scheduler.frameEncoded();
++        flushAudioUntil(t * 1000);
+       } finally {
+         frame.close();
+       }
+@@ -426,6 +563,7 @@ export async function exportVideo(doc: Doc, options: ExportVideoOptions): Promis
+       throw failure;
+     }
+ 
++    flushAudioUntil(Number.POSITIVE_INFINITY);
+     scheduler.beginFlush();
+     await encoder.flush();
+     const afterFlush = encoderErrors[0];
+@@ -457,6 +595,11 @@ export async function exportVideo(doc: Doc, options: ExportVideoOptions): Promis
+         encodeFailures,
+         bitmapsClosed,
+       },
++      audio: {
++        included: audioTrack !== null,
++        reason: audioTrack !== null ? null : (audioReason ?? "未提供音轨输入"),
++        chunks: audioChunks.length,
++      },
+       progress,
+     };
+   } catch (error) {
+diff --git a/packages/renderer/src/index.ts b/packages/renderer/src/index.ts
+index a2822c6..53df560 100644
+--- a/packages/renderer/src/index.ts
++++ b/packages/renderer/src/index.ts
+@@ -72,10 +72,24 @@ export type {
+ // 可用等于没有——消费方（播放页、app）找不到就会在自家再写一遍，正是要防的东西。
+ export { exportVideo, ExportCancelledError } from "./export/exporter";
+ export type {
++  ExportAudioOptions,
++  ExportAudioStatus,
+   ExportCounters,
+   ExportResult,
+   ExportVideoOptions,
+ } from "./export/exporter";
++export {
++  AudioTrackUnavailableError,
++  encodeTimeline,
++  mixTimeline,
++  renderAudioTrack,
++} from "./export/audio-track";
++export type {
++  AudioDataFactory,
++  AudioEncoderFactory,
++  ExportAudioClip,
++  RenderedAudioTrack,
++} from "./export/audio-track";
+ export type { ExportProgress } from "./export/scheduler";
+ export { makeLayersFor } from "./offscreen/layers";
+ export { createAudioAdapter } from "./audio-adapter";
