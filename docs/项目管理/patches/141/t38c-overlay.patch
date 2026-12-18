@@ -1,0 +1,108 @@
+diff --git a/apps/editor/src/AssetsPanel.tsx b/apps/editor/src/AssetsPanel.tsx
+index 15c42d7..f574100 100644
+--- a/apps/editor/src/AssetsPanel.tsx
++++ b/apps/editor/src/AssetsPanel.tsx
+@@ -30,21 +30,34 @@ import {
+ import { isThumbnailable } from "./asset-thumb.ts";
+ import { planAssetUpload } from "./asset-upload.ts";
+ 
++/**
++ * 遮罩层：与历史面板 / 回收站同一套（`fixed` 居中 + 半透明底 + 点遮罩关闭）。
++ *
++ * 这里踩过一次坑：最初写成 `position: "absolute"; top: calc(100% + 12px)`，指望它贴在顶栏下方。
++ * 但 `AssetsHost` 是 `editor-shell` 的直接子节点，而 shell 没有 `position: relative`，
++ * 于是 `100%` 相对的是**视口高度**——面板被推到屏幕下方可视区之外，看起来就是"点素材库没反应"。
++ */
++const OVERLAY_STYLE = {
++  position: "fixed",
++  inset: 0,
++  display: "grid",
++  placeItems: "center",
++  background: "rgba(15, 23, 42, 0.45)",
++  zIndex: 30,
++} as const;
++
+ const PANEL_STYLE = {
+-  position: "absolute",
+-  top: "calc(100% + var(--space-3))",
+-  right: "var(--space-4)",
+-  width: "380px",
+-  maxHeight: "60vh",
++  display: "grid",
++  gap: 2,
++  width: "min(720px, 92vw)",
++  maxHeight: "76vh",
+   overflowY: "auto",
+   padding: "var(--space-4)",
+-  border: "var(--border-width) solid var(--color-border)",
+-  borderRadius: "var(--radius-md, 6px)",
+-  backgroundColor: "var(--color-bg-surface)",
+-  boxShadow: "0 8px 24px rgb(0 0 0 / 0.12)",
++  borderRadius: "10px",
++  backgroundColor: "var(--color-bg-surface, #fff)",
++  boxShadow: "0 8px 32px rgb(0 0 0 / 0.24)",
+   fontFamily: "var(--font-family-ui)",
+   fontSize: "var(--font-size-sm)",
+-  zIndex: 30,
+ } as const;
+ 
+ /** 两列栅格：素材一多，逐行列表会让人滚到怀疑人生；缩略图一眼能扫完 */
+@@ -137,7 +150,15 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+   /** 待确认删除的素材 id；null 表示没有确认态 */
+   const [confirming, setConfirming] = useState<string | null>(null);
+   return (
+-    <div data-role="assets-panel" style={PANEL_STYLE}>
++    <div
++      data-role="assets-overlay"
++      style={OVERLAY_STYLE}
++      onMouseDown={(event) => {
++        // 点遮罩关闭：面板是浮层，点外面就该退出，不需要专门去够右上角的「关闭」
++        if (event.target === event.currentTarget) onClose();
++      }}
++    >
++      <div data-role="assets-panel" style={PANEL_STYLE} onMouseDown={(event) => { event.stopPropagation(); }}>
+       <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
+         <strong style={{ fontWeight: "var(--font-weight-medium)" }}>素材库</strong>
+         <span style={MUTED}>音频 / 图片 / 视频</span>
+@@ -269,6 +290,7 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+           ))}
+         </div>
+       )}
++      </div>
+     </div>
+   );
+ }
+diff --git a/apps/editor/src/assets-panel.test.tsx b/apps/editor/src/assets-panel.test.tsx
+index eb5b088..17ea60d 100644
+--- a/apps/editor/src/assets-panel.test.tsx
++++ b/apps/editor/src/assets-panel.test.tsx
+@@ -203,3 +203,29 @@ describe("缩略图与多类型（T38-a）", () => {
+     expect(document.querySelector('[data-role="asset-row"]')?.textContent).not.toContain("0×0");
+   });
+ });
++
++describe("浮层定位（踩过的坑）", () => {
++  it("遮罩是 fixed 覆盖全屏：absolute + top:100% 会被顶到视口下方，看起来像「点了没反应」", () => {
++    mount({ ...base, items: [], onInsert: () => undefined });
++    const overlay = document.querySelector<HTMLElement>('[data-role="assets-overlay"]');
++    expect(overlay).not.toBeNull();
++    expect(overlay?.style.position).toBe("fixed");
++    // 面板在遮罩里面（不是兄弟节点），居中由遮罩的 place-items 负责
++    expect(overlay?.querySelector('[data-role="assets-panel"]')).not.toBeNull();
++  });
++
++  it("点遮罩关闭；点面板内部不关闭", () => {
++    const onClose = vi.fn();
++    mount({ ...base, items: [], onInsert: () => undefined, onClose });
++    const overlay = document.querySelector<HTMLElement>('[data-role="assets-overlay"]');
++    const panel = document.querySelector<HTMLElement>('[data-role="assets-panel"]');
++    act(() => {
++      panel?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
++    });
++    expect(onClose).not.toHaveBeenCalled();
++    act(() => {
++      overlay?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
++    });
++    expect(onClose).toHaveBeenCalledTimes(1);
++  });
++});
