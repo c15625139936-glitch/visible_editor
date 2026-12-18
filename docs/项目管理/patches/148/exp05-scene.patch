@@ -1,0 +1,99 @@
+diff --git a/e2e/exp05-share-publish.spec.ts b/e2e/exp05-share-publish.spec.ts
+--- a/e2e/exp05-share-publish.spec.ts
++++ b/e2e/exp05-share-publish.spec.ts
+@@ -8,19 +8,24 @@
+  * 台账里这一格长期写着"缺发布链路"，其实是过期的：令牌 + `share-resolve` + 播放页 `?s=` 早在 T37/T36-d 就有了。
+  * 真正没验过的是"陌生人视角"——已有用例都在服务端插令牌后直接 `page.goto`，没有显式声明"无登录态"这层前提。
+  *
+- * ## 首帧 ≤2s 的口径（说清楚，别假装测了像素）
+- * 判据取三个可观测事实同时成立，计时从 `page.goto` 发起算起（含网络，这才是用户体感）：
+- * 1. `player-stage` 可见；
+- * 2. stage 里的 canvas 尺寸等于文档 canvas（1280×720）——证明画布已按真文档建立，不是空壳；
+- * 3. `player-stats` 已经算出 `scene=1/2`（场景数与文档一致）——证明 doc 是从令牌解析出来的。
++ * ## 首帧 ≤2s 的口径
++ * 计时从 `page.goto` 发起算起（含网络，这才是用户体感）。判据是可观测事实同时成立：
++ * 1. `[data-role="scene"]` 可见且盒子非零——**这才是"画面出来了"**；
++ * 2. `[data-role="player-stats"]` 里有 `scene=1/N`（N≥1）——证明 doc 是解析出来的，不是本地 fixture；
++ * 3. 场景盒子宽高比 = 16:9（容差 1%）——证明它是按文档 canvas 建出来的，不是随手一块 div。
+  *
+- * **不**断言"像素非空"：分享的文档里若有跨域图片，canvas 会被 taint，`getImageData` 直接抛，
+- * 用截图像素做判据会在素材一多时假红。这层留给人工目视（docs 145 的四步里）。
++ * ## 为什么不看 `<canvas>`（docs 148 的修正）
++ * 初版写的是"canvas 的 width/height = 1280/720"。这是**凭空假设**：`SceneRenderer` 走的是 DOM 渲染
++ * （`data-role="scene"` + 每个元素一个 `data-role="element"` 的 div），播放页里**没有** `<canvas>`，
++ * 而且这个项目的 canvas 也不是 1280×720。断言一个不存在的结构，只会把"结构不存在"伪装成"页面没出来"。
++ *
++ * **不**断言像素非空：分享文档里若有跨域图片，画布一旦改成 canvas 渲染就会被 taint，
++ * 截图像素判据在真实素材下会假红。这层留人工目视。
+  *
+  * ## 为什么先等"舞台或错误条"二者之一（docs 147 的修正）
+- * 只等舞台会把两种完全不同的失败混成一条：令牌解析 404（产品/数据问题）和解析慢（性能问题）。
+- * 所以先在一个宽窗口里等**两者之一**出现，出现错误条就直接把文案抛出来，剩下的才算"慢"。
+- * 判别窗口单独用 `DIAG_WINDOW_MS`，与 2s 判据分开——诊断窗口长了不代表判据松了。
++ * 只等画面会把两种完全不同的失败混成一条：令牌解析失败（配置/数据问题）和渲染慢（性能问题）。
++ * 先在一个宽窗口里等**两者之一**出现，出现错误条就直接把文案抛出来，剩下的才算"慢"。
++ * 判别窗口 `DIAG_WINDOW_MS` 与 2s 判据分开——诊断窗口长了不代表判据松了。
+  */
+ import { randomUUID } from "node:crypto";
+ import { expect, test } from "@playwright/test";
+@@ -35,13 +40,15 @@
+ /** seed 里的 A 账号项目 */
+ const PROJECT_ID = process.env["EXP05_PROJECT_ID"] ?? "aaaaaaaa-0000-0000-0000-000000000001";
+ /**
+- * 判据阈值：从 goto 到舞台就绪。
++ * 判据阈值：从 goto 到场景可见。
+  * `EXP05_BUDGET_MS` 只为**取读数**时临时放宽（冷启动首跑），放宽后要在同一台机器上再跑一次确认稳态达标——
+  * 不能在放宽的值上宣布用例通过。
+  */
+ const FIRST_FRAME_BUDGET_MS = Number(process.env["EXP05_BUDGET_MS"] ?? 2000);
+ /** 诊断窗口：只用来把"慢"和"报错"分开，不参与判据 */
+ const DIAG_WINDOW_MS = 20_000;
++/** 场景盒子的宽高比容差：canvas 是作品级锁定的，分享出去不该变比例 */
++const ASPECT_TOLERANCE = 0.01;
+ 
+ function missingEnv(): string | null {
+   if (SUPABASE_URL === "") {
+@@ -126,18 +133,33 @@
+         .catch(() => "");
+       expect(errorText, "播放页直接报错了（不是慢，先看这句）").toBe("");
+ 
+-      const stage = page.locator('[data-role="player-stage"]');
+-      await expect(stage).toBeVisible();
+-
+-      // canvas 尺寸 = 文档 canvas：证明画布按真文档建立，而不是渲染了一个空壳
+-      const canvas = stage.locator("canvas").first();
+-      await expect(canvas).toHaveAttribute("width", "1280");
+-      await expect(canvas).toHaveAttribute("height", "720");
++      // 画面出来的标志是场景容器可见，不是舞台（舞台在 doc 就绪前也可能存在）
++      const scene = page.locator('[data-role="scene"]');
++      await expect(scene).toBeVisible({ timeout: DIAG_WINDOW_MS });
++      const elapsed = Date.now() - startedAt;
+ 
+-      // stats 已经按文档算出场景数：证明 doc 来自令牌解析，不是 fixture
+-      await expect(page.locator('[data-role="player-stats"]')).toContainText("scene=1/");
++      // 场景容器按文档 canvas 定尺寸：非零 + 16:9 才叫"真画布"
++      const box = await scene.boundingBox();
++      expect(box, "场景容器没有盒子").not.toBeNull();
++      if (box !== null) {
++        expect(box.width).toBeGreaterThan(0);
++        expect(box.height).toBeGreaterThan(0);
++        const aspect = box.width / box.height;
++        expect(
++          Math.abs(aspect - 16 / 9),
++          `场景宽高比 ${String(aspect)} 不是 16:9：${String(box.width)}×${String(box.height)}`,
++        ).toBeLessThan(ASPECT_TOLERANCE);
++        console.log(
++          `[EXP-05] 场景盒子 ${String(Math.round(box.width))}×${String(Math.round(box.height))}`,
++        );
++      }
++      // 场景 id 非空：证明它对应的是文档里的某个真场景
++      expect((await scene.getAttribute("data-scene-id")) ?? "").not.toBe("");
++
++      // stats 已按文档算出场景数：证明 doc 是从令牌解析出来的，不是本地 fixture
++      const stats = await page.locator('[data-role="player-stats"]').innerText();
++      expect(stats).toMatch(/scene=1\/\d+/u);
+ 
+-      const elapsed = Date.now() - startedAt;
+       console.log(`[EXP-05] 首帧就绪 ${String(elapsed)}ms（预算 ${String(FIRST_FRAME_BUDGET_MS)}ms）`);
+       expect(elapsed, `首帧 ${String(elapsed)}ms 超预算 ${String(FIRST_FRAME_BUDGET_MS)}ms`).toBeLessThanOrEqual(
+         FIRST_FRAME_BUDGET_MS,
