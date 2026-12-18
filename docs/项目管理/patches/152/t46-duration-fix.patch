@@ -1,0 +1,139 @@
+--- a/packages/renderer/src/export/exporter.ts
++++ b/packages/renderer/src/export/exporter.ts
+@@ -321,6 +321,33 @@
+  * 导出只为用例能直接驱动它：node 里没有 WebCodecs，`exportVideo` 那条路进不去真封装器，
+  * 而"回写确实发生在把 buffer 交出去之前"只能在这里测。不从包入口再导出。
+  */
++
++/**
++ * Opus 的 `CodecPrivate`（WebM 里的 `OpusHead`，19 字节）。
++ *
++ * `webm-muxer` 在收到带 `decoderConfig` 的音频块时，会拿 `description` 去写 CodecPrivate；
++ * **`description` 缺失时它不是跳过，而是直接读 `.byteLength` 抛 TypeError**。
++ * Chrome 的 `AudioEncoder` 一般会给，但规范上 opus 并不要求 extradata——换浏览器/换版本就可能没有。
++ * 所以缺了我们自己拼一份：宁可给一份标准 OpusHead，也不要让导出因为一个空字段整单失败。
++ *
++ * pre-skip 取 312 个采样点（48k 下约 6.5ms，libopus 的典型 lookahead）。
++ */
++const OPUS_HEAD_LENGTH = 19;
++const OPUS_PRE_SKIP_SAMPLES = 312;
++function opusHead(numberOfChannels: number, sampleRate: number): Uint8Array {
++  const head = new Uint8Array(OPUS_HEAD_LENGTH);
++  // "OpusHead"
++  head.set([0x4f, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64], 0);
++  const view = new DataView(head.buffer);
++  head[8] = 1; // version
++  head[9] = numberOfChannels;
++  view.setUint16(10, OPUS_PRE_SKIP_SAMPLES, true);
++  view.setUint32(12, sampleRate, true);
++  view.setInt16(16, 0, true); // output gain
++  head[18] = 0; // mapping family
++  return head;
++}
++
+ export const createWebmMuxer: ExportMuxerFactory = ({
+   codec,
+   width,
+@@ -345,8 +372,12 @@
+           },
+         }),
+   });
+-  // 复刻库自己的算法（`Math.floor(chunk.timestamp / 1e3)` 取最大值）：回写时要用它
+-  // 确认"现值确实是库算出来的那个"，而不是靠猜。单位毫秒。
++  // 复刻库自己的算法（`Math.floor(chunk.timestamp / 1e3)` 取**所有轨**的最大值）：
++  // 回写时要用它确认"现值确实是库算出来的那个"，而不是靠猜。单位毫秒。
++  //
++  // 注意"所有轨"：`T46` 之前只有视频轨，取视频末帧就够；加了音轨之后，库算的是
++  // `max(视频末帧, 音频末帧)`。只盯视频会让锁校验失败——这正是加音轨后第一次真机
++  // 导出的报错（`命中 0 处`），因为库写的是 5000 而我们拿 4967 去比。
+   let lastChunkMs = 0;
+   return {
+     addVideoChunk(chunk, meta) {
+@@ -354,6 +385,22 @@
+       muxer.addVideoChunk(chunk, meta);
+     },
+     addAudioChunk(chunk, meta) {
++      lastChunkMs = Math.max(lastChunkMs, Math.floor(chunk.timestamp / 1e3));
++      const config = meta?.decoderConfig;
++      const hasDescription = config?.description !== undefined;
++      if (audio !== undefined && (config === undefined || !hasDescription)) {
++        // 缺 CodecPrivate 时库会崩（读 undefined.byteLength），这里补齐再交
++        muxer.addAudioChunk(chunk, {
++          ...meta,
++          decoderConfig: {
++            codec: "A_OPUS",
++            sampleRate: audio.sampleRate,
++            numberOfChannels: audio.numberOfChannels,
++            description: opusHead(audio.numberOfChannels, audio.sampleRate),
++          },
++        });
++        return;
++      }
+       muxer.addAudioChunk(chunk, meta);
+     },
+     finalize() {
+--- a/packages/renderer/src/export/exporter.test.ts
++++ b/packages/renderer/src/export/exporter.test.ts
+@@ -584,4 +584,62 @@
+       scope.EncodedVideoChunk = previous;
+     }
+   });
++
++  it("带音轨时按两条轨的最大时间戳算（T46 真机报错回归）", () => {
++    // `T46` 第一次真机导出就红在这里：库算的是 max(视频, 音频)=4800，
++    // 适配器只盯视频（0），于是 `writeWebmDuration` 拿着 0 去找 Duration，命中 0 处直接抛错。
++    const scope = globalThis as { EncodedVideoChunk?: unknown; EncodedAudioChunk?: unknown };
++    const previousVideo = scope.EncodedVideoChunk;
++    const previousAudio = scope.EncodedAudioChunk;
++    class ChunkStub {
++      readonly byteLength = 4;
++      private readonly data = new Uint8Array([0x9e, 0x01, 0x2a, 0x04]);
++      constructor(
++        readonly type: "key" | "delta",
++        readonly timestamp: number,
++      ) {}
++      copyTo(destination: Uint8Array): void {
++        destination.set(this.data);
++      }
++    }
++    scope.EncodedVideoChunk = ChunkStub;
++    scope.EncodedAudioChunk = ChunkStub;
++    try {
++      const adapter = createWebmMuxer({
++        codec: "V_VP8",
++        width: 64,
++        height: 64,
++        frameRate: 30,
++        durationMs: 5000,
++        audio: { codec: "A_OPUS", sampleRate: 48_000, numberOfChannels: 2 },
++      });
++      adapter.addVideoChunk(new ChunkStub("key", 0) as unknown as EncodedVideoChunk, undefined);
++      // 库要求每条轨的第一块时间戳是 0；这里第二块拉到 4800ms，才是"音频比视频晚收尾"的现场
++      adapter.addAudioChunk?.(new ChunkStub("key", 0) as unknown as EncodedAudioChunk, {
++        decoderConfig: {
++          codec: "A_OPUS",
++          numberOfChannels: 2,
++          sampleRate: 48_000,
++        },
++      });
++      adapter.addAudioChunk?.(new ChunkStub("key", 4800 * 1000) as unknown as EncodedAudioChunk, {
++        decoderConfig: {
++          codec: "A_OPUS",
++          numberOfChannels: 2,
++          sampleRate: 48_000,
++        },
++      });
++      adapter.finalize();
++
++      const buffer = adapter.toArrayBuffer();
++      const offset = findDurationElement(buffer);
++      expect(offset).not.toBeNull();
++      if (offset === null) return;
++      // 库写 4800，回写后是作品总长 5000：能走到这里就说明 tracker 认了音频那条轨
++      expect(new DataView(buffer).getFloat64(offset + 3, false)).toBe(5000);
++    } finally {
++      scope.EncodedVideoChunk = previousVideo;
++      scope.EncodedAudioChunk = previousAudio;
++    }
++  });
+ });
