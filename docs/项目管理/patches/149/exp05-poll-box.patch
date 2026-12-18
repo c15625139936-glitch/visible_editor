@@ -1,0 +1,181 @@
+diff --git a/e2e/exp05-share-publish.spec.ts b/e2e/exp05-share-publish.spec.ts
+--- a/e2e/exp05-share-publish.spec.ts
++++ b/e2e/exp05-share-publish.spec.ts
+@@ -22,6 +22,15 @@
+  * **不**断言像素非空：分享文档里若有跨域图片，画布一旦改成 canvas 渲染就会被 taint，
+  * 截图像素判据在真实素材下会假红。这层留人工目视。
+  *
++ * ## 为什么不用 `toBeVisible`（docs 149 的修正）
++ * 三次假红都出在它身上：DOM 明明渲染对了（快照里 `scene=1/1 visible=2/2` 都在），
++ * `toBeVisible` 却报 `Received: undefined`。播放页是绝对定位 + `overflow:hidden` + 缩放容器，
++ * "是否可见"在这个页面上是个含糊概念，而我要的其实是**盒子有面积**。
++ * 改成轮询 `getBoundingClientRect()`：宽高都 > 0 才算画面出来，数字进失败信息。
++ *
++ * 同时不再手工 `newContext()` / `close()`：零登录态用 `test.use({ storageState: { cookies: [], origins: [] } })`
++ * 声明，语义一样但不用自己收尾——`close()` 卡住会把真错误盖成"Test timeout exceeded"。
++ *
+  * ## 为什么先等"舞台或错误条"二者之一（docs 147 的修正）
+  * 只等画面会把两种完全不同的失败混成一条：令牌解析失败（配置/数据问题）和渲染慢（性能问题）。
+  * 先在一个宽窗口里等**两者之一**出现，出现错误条就直接把文案抛出来，剩下的才算"慢"。
+@@ -50,6 +59,12 @@
+ /** 场景盒子的宽高比容差：canvas 是作品级锁定的，分享出去不该变比例 */
+ const ASPECT_TOLERANCE = 0.01;
+ 
++/** 页面一次采样：场景盒子的真实宽高 + 错误条文案 */
++interface StageReading {
++  readonly scene: { readonly width: number; readonly height: number; readonly sceneId: string } | null;
++  readonly errorText: string;
++}
++
+ function missingEnv(): string | null {
+   if (SUPABASE_URL === "") {
+     return `缺少 SUPABASE_URL：export 它，或写进 ${STACK.filePath}（取值见 docs 105）`;
+@@ -104,74 +119,89 @@
+   const reason = missingEnv();
+   test.skip(reason !== null, reason ?? "");
+ 
++  /**
++   * 零登录态：空 storageState = 没有 cookie、没有 localStorage、没有 sessionStorage。
++   * 现在这套夹具不写任何请求头层面的东西，声明在这里是为了**语义显式**——
++   * 读代码的人不必去猜"默认到底带不带登录态"。
++   */
++  test.use({ storageState: { cookies: [], origins: [] } });
++
+   test.beforeEach(async () => {
+     const probe = await probeStack(SUPABASE_URL, SERVICE_ROLE);
+     test.skip(probe.state !== "ready", probe.note);
+   });
+ 
+-  test("陌生人打开分享链接：无登录、进播放页、首帧 ≤2s", async ({ browser }) => {
++  test("陌生人打开分享链接：无登录、进播放页、首帧 ≤2s", async ({ page }) => {
+     const { token, version } = await publish();
+     console.log(`[EXP-05] 令牌 ${token.slice(0, 8)}… 钉在 v${String(version)}`);
+ 
+-    // 显式新建上下文 = **零登录态**（没有 storageState、没有 cookie、没有 localStorage）。
+-    // 不用用例自带的 page：那个上下文可能被别的 spec 污染过，"无需登录"就不成立了。
+-    const context = await browser.newContext();
+-    const page = await context.newPage();
+-    try {
+-      const startedAt = Date.now();
+-      await page.goto(`${PLAYER_URL}/?s=${token}`, { waitUntil: "domcontentloaded" });
+-
+-      // 舞台与错误条二者之一先到场：解析失败要当场报原文，不能被"首帧慢"盖住
+-      await page.waitForSelector('[data-role="player-stage"], [data-role="player-error"]', {
+-        state: "attached",
+-        timeout: DIAG_WINDOW_MS,
++    const readStage = async (): Promise<StageReading> =>
++      page.evaluate(() => {
++        const scene = document.querySelector('[data-role="scene"]');
++        const error = document.querySelector('[data-role="player-error"]');
++        const errorText = error?.textContent ?? "";
++        if (scene === null) return { scene: null, errorText };
++        const rect = scene.getBoundingClientRect();
++        return {
++          scene: {
++            width: rect.width,
++            height: rect.height,
++            sceneId: scene.getAttribute("data-scene-id") ?? "",
++          },
++          errorText,
++        };
+       });
+-      const errorText = await page
+-        .locator('[data-role="player-error"]')
+-        .first()
+-        .innerText()
+-        .catch(() => "");
+-      expect(errorText, "播放页直接报错了（不是慢，先看这句）").toBe("");
+-
+-      // 画面出来的标志是场景容器可见，不是舞台（舞台在 doc 就绪前也可能存在）
+-      const scene = page.locator('[data-role="scene"]');
+-      await expect(scene).toBeVisible({ timeout: DIAG_WINDOW_MS });
+-      const elapsed = Date.now() - startedAt;
+-
+-      // 场景容器按文档 canvas 定尺寸：非零 + 16:9 才叫"真画布"
+-      const box = await scene.boundingBox();
+-      expect(box, "场景容器没有盒子").not.toBeNull();
+-      if (box !== null) {
+-        expect(box.width).toBeGreaterThan(0);
+-        expect(box.height).toBeGreaterThan(0);
+-        const aspect = box.width / box.height;
+-        expect(
+-          Math.abs(aspect - 16 / 9),
+-          `场景宽高比 ${String(aspect)} 不是 16:9：${String(box.width)}×${String(box.height)}`,
+-        ).toBeLessThan(ASPECT_TOLERANCE);
+-        console.log(
+-          `[EXP-05] 场景盒子 ${String(Math.round(box.width))}×${String(Math.round(box.height))}`,
+-        );
+-      }
+-      // 场景 id 非空：证明它对应的是文档里的某个真场景
+-      expect((await scene.getAttribute("data-scene-id")) ?? "").not.toBe("");
+-
+-      // stats 已按文档算出场景数：证明 doc 是从令牌解析出来的，不是本地 fixture
+-      const stats = await page.locator('[data-role="player-stats"]').innerText();
+-      expect(stats).toMatch(/scene=1\/\d+/u);
+-
+-      console.log(`[EXP-05] 首帧就绪 ${String(elapsed)}ms（预算 ${String(FIRST_FRAME_BUDGET_MS)}ms）`);
+-      expect(elapsed, `首帧 ${String(elapsed)}ms 超预算 ${String(FIRST_FRAME_BUDGET_MS)}ms`).toBeLessThanOrEqual(
+-        FIRST_FRAME_BUDGET_MS,
+-      );
+-
+-      // 没有任何登录入口，且没有被重定向去要权限
+-      expect(await page.locator('[data-role="login"], [data-role="signin"]').count()).toBe(0);
+-      expect(new URL(page.url()).pathname).not.toContain("login");
+-      // 依然停在 ?s= 上（令牌没被 ?doc= 之类顶掉）
+-      expect(new URL(page.url()).searchParams.get("s")).toBe(token);
+-    } finally {
+-      await context.close();
++
++    const startedAt = Date.now();
++    await page.goto(`${PLAYER_URL}/?s=${token}`, { waitUntil: "domcontentloaded" });
++
++    // 轮询到"画面出来"为止：场景盒子有面积，或者错误条有文案（后者立刻失败并带上原文）
++    let reading = await readStage();
++    while (
++      reading.errorText === "" &&
++      (reading.scene === null || reading.scene.width <= 0 || reading.scene.height <= 0) &&
++      Date.now() - startedAt < DIAG_WINDOW_MS
++    ) {
++      await page.waitForTimeout(50);
++      reading = await readStage();
+     }
++    const elapsed = Date.now() - startedAt;
++
++    expect(reading.errorText, "播放页直接报错了（不是慢，先看这句）").toBe("");
++    expect(reading.scene, `等了 ${String(elapsed)}ms 场景容器仍不存在`).not.toBeNull();
++    const scene = reading.scene;
++    if (scene === null) return;
++
++    console.log(`[EXP-05] 场景盒子 ${String(Math.round(scene.width))}×${String(Math.round(scene.height))}`);
++
++    // 盒子非零：画面真的建出来了（不是空壳）
++    expect(scene.width, "场景宽度为 0").toBeGreaterThan(0);
++    expect(scene.height, "场景高度为 0").toBeGreaterThan(0);
++
++    // 宽高比 = 16:9：按文档 canvas 建立，不是随手一块 div
++    const aspect = scene.width / scene.height;
++    expect(
++      Math.abs(aspect - 16 / 9),
++      `场景宽高比 ${String(aspect.toFixed(4))} 不是 16:9：${String(scene.width)}×${String(scene.height)}`,
++    ).toBeLessThan(ASPECT_TOLERANCE);
++
++    // 场景 id 非空：对应文档里的真场景
++    expect(scene.sceneId, "场景没有 data-scene-id").not.toBe("");
++
++    // stats 已按文档算出场景数：证明 doc 来自令牌解析，不是本地 fixture
++    const stats = await page.locator('[data-role="player-stats"]').innerText();
++    expect(stats).toMatch(/scene=1\/\d+/u);
++    expect(stats).toMatch(/visible=\d+\/[1-9]\d*/u);
++
++    console.log(`[EXP-05] 首帧就绪 ${String(elapsed)}ms（预算 ${String(FIRST_FRAME_BUDGET_MS)}ms）`);
++    expect(elapsed, `首帧 ${String(elapsed)}ms 超预算 ${String(FIRST_FRAME_BUDGET_MS)}ms`).toBeLessThanOrEqual(
++      FIRST_FRAME_BUDGET_MS,
++    );
++
++    // 没有任何登录入口，且没有被重定向去要权限
++    expect(await page.locator('[data-role="login"], [data-role="signin"]').count()).toBe(0);
++    expect(new URL(page.url()).pathname).not.toContain("login");
++    // 依然停在 ?s= 上（令牌没被 ?doc= 之类顶掉）
++    expect(new URL(page.url()).searchParams.get("s")).toBe(token);
+   });
+ });
