@@ -1,0 +1,137 @@
+diff --git a/e2e/prj-autosave.spec.ts b/e2e/prj-autosave.spec.ts
+index 9fa162c..a13b8ac 100644
+--- a/e2e/prj-autosave.spec.ts
++++ b/e2e/prj-autosave.spec.ts
+@@ -11,6 +11,7 @@
+  */
+ import { expect, test } from "@playwright/test";
+ import fs from "node:fs";
++import { probeStack } from "./stack-probe.ts";
+ import path from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+@@ -79,6 +80,14 @@ function makeDoc(): unknown {
+ }
+ 
+ test("PRJ-07 编辑后转为已保存，刷新后内容一致", async ({ page, request }) => {
++  /**
++   * 先探活再跑（`T39-e`）。上面那条 `test.skip(!READY)` 只证明**配置在**，
++   * 不证明**栈在**——第四十九刀收尾时我关掉 Docker 就撞上了这条：69ms 红，
++   * 看着像保存链坏了，其实 54321 上什么都没有。
++   */
++  const stack = await probeStack(API, ANON);
++  test.skip(stack.state !== "ready", stack.note);
++
+   const headers = { apikey: ANON, Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+ 
+   const before = await request.get(`${API}/rest/v1/docs?select=version&project_id=eq.${PROJECT_ID}`, { headers });
+diff --git a/e2e/stack-probe.ts b/e2e/stack-probe.ts
+new file mode 100644
+index 0000000..ebf01a2
+--- /dev/null
++++ b/e2e/stack-probe.ts
+@@ -0,0 +1,76 @@
++/**
++ * 本地 Supabase 栈的**活体探针**（`T39-e`）。
++ *
++ * 起因是一次真实假红：为了让 t40 跑准，我把 Docker 关掉了，于是 `PRJ-07` 在 69ms 就红。
++ * 而那条 spec 的跳过条件是 `test.skip(!READY)`，`READY` 只看 `apps/editor/.env.local`
++ * 里**有没有写**那三行——文件在、栈没起，条件成立，测试照跑，第一条 REST 请求打不通，
++ * `expect(status).toBe(200)` 直接失败。**"配了但没起"被伪装成了代码回归。**
++ *
++ * 这里的判据倒过来：**先探活，再决定跑不跑**。而且不止回答"通不通"，还要回答
++ * "通到哪一步坏了"，因为三种坏法的修法完全不同：
++ *
++ * | 观察 | 结论 | 修法 |
++ * |---|---|---|
++ * | 连不上（fetch 抛错 / 超时） | 栈没起 | `npx --yes supabase start` |
++ * | 401 / 403 | 栈起了，钥匙不对 | 重新生成 `apps/editor/.env.local` |
++ * | 404 | 栈起了，但没有 docs 表 | `npx --yes supabase db reset` |
++ *
++ * 探的是 `docs?select=version&limit=1` 而不是根路径：根路径 404/401 都可能，
++ * 只有真表能证明"迁移跑过"。`limit=1` 是为了不吃整表。
++ */
++
++export type StackState = "ready" | "down" | "key-mismatch" | "schema-missing" | "error";
++
++export interface StackProbe {
++  readonly state: StackState;
++  /** 给人看的结论 + 下一步命令；`ready` 时是空串 */
++  readonly note: string;
++}
++
++/** HTTP 状态 → 结论。抽成纯函数，边界一眼可数（`null` = 请求根本没成） */
++export function classifyStackStatus(status: number | null): StackState {
++  if (status === null) return "down";
++  if (status === 200 || status === 206) return "ready";
++  if (status === 401 || status === 403) return "key-mismatch";
++  if (status === 404) return "schema-missing";
++  return "error";
++}
++
++export function probeNote(state: StackState, api: string, detail = ""): string {
++  switch (state) {
++    case "ready":
++      return "";
++    case "down":
++      return `本地 Supabase 栈没起（${api} 连不上）：跑 npx --yes supabase start 再重试`;
++    case "key-mismatch":
++      return `栈起了但钥匙不对（401/403 ${api}）：重新生成 apps/editor/.env.local 的 anon key`;
++    case "schema-missing":
++      return `栈起了但没有 docs 表（404）：跑 npx --yes supabase db reset 迁移一遍`;
++    case "error":
++      return `栈返回异常状态${detail === "" ? "" : ` ${detail}`}：先看 supabase status，再决定是否重跑`;
++  }
++}
++
++/** 超时故意短：探活失败要快，不能让一条 skip 的判断拖掉 30 秒 */
++export const STACK_PROBE_TIMEOUT_MS = 2500;
++
++export async function probeStack(
++  api: string,
++  key: string,
++  timeoutMs: number = STACK_PROBE_TIMEOUT_MS,
++): Promise<StackProbe> {
++  const base = api.replace(/\/+$/u, "");
++  if (base === "" || key === "") return { state: "down", note: probeNote("down", api || "(空 URL)") };
++  let status: number | null = null;
++  try {
++    const res = await fetch(`${base}/rest/v1/docs?select=version&limit=1`, {
++      headers: { apikey: key, Authorization: `Bearer ${key}` },
++      signal: AbortSignal.timeout(timeoutMs),
++    });
++    status = res.status;
++  } catch {
++    status = null;
++  }
++  const state = classifyStackStatus(status);
++  return { state, note: probeNote(state, base, status === null ? "" : `HTTP ${String(status)}`) };
++}
+diff --git a/e2e/t36d-share-flow.spec.ts b/e2e/t36d-share-flow.spec.ts
+index d9b06f1..9d1531f 100644
+--- a/e2e/t36d-share-flow.spec.ts
++++ b/e2e/t36d-share-flow.spec.ts
+@@ -20,6 +20,7 @@ import { randomUUID } from "node:crypto";
+ import { expect, test } from "@playwright/test";
+ 
+ import { PLAYER_URL } from "./env.ts";
++import { probeStack } from "./stack-probe.ts";
+ import { readStackEnv } from "./stack-env.ts";
+ 
+ const STACK = readStackEnv();
+@@ -124,6 +125,15 @@ test.describe("T36-d 分享链路（真栈）", () => {
+   const reason = missingEnv();
+   test.skip(reason !== null, reason ?? "");
+ 
++  /**
++   * 钥匙齐了不等于栈活着（`T39-e`）：`missingEnv` 只看变量在不在。
++   * 栈没起时这里 skip 并说明"栈没起"，而不是让第一条 REST 断言去当错误信号。
++   */
++  test.beforeEach(async () => {
++    const probe = await probeStack(SUPABASE_URL, SERVICE_ROLE);
++    test.skip(probe.state !== "ready", probe.note);
++  });
++
+   test("① 活令牌：5174/?s= 播出令牌钉住的那一版", async ({ page }) => {
+     const { token, version } = await insertToken();
+     console.log(`[T36-d] 令牌 ${token.slice(0, 8)}… 钉在 v${String(version)}`);
