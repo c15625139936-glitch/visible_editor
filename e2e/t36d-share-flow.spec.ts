@@ -20,6 +20,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
 import { PLAYER_URL } from "./env.ts";
+import { probeStack } from "./stack-probe.ts";
 import { readStackEnv } from "./stack-env.ts";
 
 const STACK = readStackEnv();
@@ -123,6 +124,15 @@ async function revokeToken(token: string): Promise<void> {
 test.describe("T36-d 分享链路（真栈）", () => {
   const reason = missingEnv();
   test.skip(reason !== null, reason ?? "");
+
+  /**
+   * 钥匙齐了不等于栈活着（`T39-e`）：`missingEnv` 只看变量在不在。
+   * 栈没起时这里 skip 并说明"栈没起"，而不是让第一条 REST 断言去当错误信号。
+   */
+  test.beforeEach(async () => {
+    const probe = await probeStack(SUPABASE_URL, SERVICE_ROLE);
+    test.skip(probe.state !== "ready", probe.note);
+  });
 
   test("① 活令牌：5174/?s= 播出令牌钉住的那一版", async ({ page }) => {
     const { token, version } = await insertToken();

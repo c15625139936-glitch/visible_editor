@@ -11,6 +11,7 @@
  */
 import { expect, test } from "@playwright/test";
 import fs from "node:fs";
+import { probeStack } from "./stack-probe.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -79,6 +80,14 @@ function makeDoc(): unknown {
 }
 
 test("PRJ-07 编辑后转为已保存，刷新后内容一致", async ({ page, request }) => {
+  /**
+   * 先探活再跑（`T39-e`）。上面那条 `test.skip(!READY)` 只证明**配置在**，
+   * 不证明**栈在**——第四十九刀收尾时我关掉 Docker 就撞上了这条：69ms 红，
+   * 看着像保存链坏了，其实 54321 上什么都没有。
+   */
+  const stack = await probeStack(API, ANON);
+  test.skip(stack.state !== "ready", stack.note);
+
   const headers = { apikey: ANON, Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
 
   const before = await request.get(`${API}/rest/v1/docs?select=version&project_id=eq.${PROJECT_ID}`, { headers });
