@@ -32,7 +32,7 @@ import type {
   ShareTokenRecord,
   TrashedProjectSummary,
 } from "./api";
-import { EXPORT_MAX_DURATION_MS, TRASH_RETENTION_MS } from "./api";
+import { EXPORT_MAX_DURATION_MS, TRASH_RETENTION_MS, assetThumbPath } from "./api";
 import type { DataResult } from "./errors";
 import { exportJobInsertRow, exportJobPatchRow, toExportJobRecord } from "./rows";
 import { shareTokenInsertRow, toShareTokenRecord } from "./rows";
@@ -486,6 +486,23 @@ export const createDataApi: CreateDataApi = (deps) => {
         return toResult<void>(err);
       }
     },
+    async uploadAssetThumb(input) {
+      try {
+        // 路径由 (projectId, assetId) 推导，桶内 RLS 只看路径首段是否属于当前用户的项目，
+        // 所以这条走的还是既有 insert 策略；`upsert` 让"重传同一张缩略图"是覆盖而不是 409。
+        const { error } = await client.storage
+          .from(BUCKET)
+          .upload(assetThumbPath(input.projectId, input.assetId), input.blob, {
+            contentType: "image/webp",
+            upsert: true,
+          });
+        if (error) return toResult<void>(error);
+        return ok(undefined);
+      } catch (err) {
+        return toResult<void>(err);
+      }
+    },
+
     async createShareToken(input) {
       try {
         const timestamp = input.nowMs ?? now();

@@ -6,6 +6,7 @@ import "@repo/ui/range.css";
 import { applyTheme } from "@repo/ui";
 import { createRoot } from "react-dom/client";
 import type { DataApi } from "@repo/data";
+import { assetThumbUrlFromPublic } from "@repo/data";
 import { readStoredTheme } from "./theme-pref.ts";
 
 // 落盘主题必须在 createRoot 之前：否则首帧是亮色、第二帧才变暗，切换像是「跳了一下」
@@ -69,6 +70,12 @@ void loadEditorDoc({
       assets: {
         list: (pid) => api.listAssets(pid),
         publicUrl: (assetId) => api.getPublicAssetUrl(assetId),
+        // T38-a：缩略图地址由原图的 public URL 推出（同目录 + 固定文件名），不额外查库
+        thumbUrl: async (assetId) => {
+          const res = await api.getPublicAssetUrl(assetId);
+          if (!res.ok) return res;
+          return { ok: true as const, data: { url: assetThumbUrlFromPublic(res.data.url) } };
+        },
         remove: (assetId) => api.deleteAsset(assetId),
         // AST-02：三段顺序在 asset-upload.ts（begin → 直传 → commit），main 只把
         // 「begin/commit 走 data 层」「直传走 fetch PUT」这两件事接上，不在这里重写顺序。
@@ -82,6 +89,13 @@ void loadEditorDoc({
                 byteSize: input.byteSize,
               }),
             commit: (assetId, meta) => api.commitAssetUpload(assetId, meta),
+            // 缩略图落在 <projectId>/<assetId>/thumb.webp：路径由 data 层的 assetThumbPath 决定，
+            // 这里只把「本地生成的 Blob」交出去。失败不阻断（asset-upload.ts 里已判）
+            putThumb: (assetId, blob) =>
+              api.uploadAssetThumb({ projectId: loaded.projectId, assetId, blob }).then((res) => ({
+                ok: res.ok,
+                ...(res.ok ? {} : { status: 0 }),
+              })),
             putFile: async (url, f) => {
               // 签名上传地址自带令牌，只需要 content-type；不要额外加 Authorization，
               // 否则会被当成另一套凭据覆盖掉 URL 里的签名

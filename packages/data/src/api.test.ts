@@ -2,6 +2,7 @@ import type { Doc } from "@repo/schema";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
 import type { DataApi, DocRecord, DocVersionSummary } from "./api";
+import { assetThumbPath, assetThumbUrlFromPublic } from "./api";
 import { createDataApi } from "./create-data-api";
 import { createFakeClient } from "./testing/fake-supabase";
 
@@ -33,9 +34,10 @@ describe("A2 方法数量", () => {
   // 数字本身就是契约的一部分：少一个说明实现漏了，多一个说明有人偷偷加了方法却没进签名表。
   // CAN-01a 再 27 -> 28（一个 getPublicAssetUrl）。数字改动必须连带改这条断言——
   // 它就是设计里那张"签名表"的活体版本。
-  it("createDataApi 恰好产出 28 个方法", () => {
+  // T38-a 再 28 -> 29（一个 uploadAssetThumb：缩略图不落库，但对象要进桶）。
+  it("createDataApi 恰好产出 29 个方法", () => {
     const { api } = setup();
-    expect(Object.keys(api)).toHaveLength(28);
+    expect(Object.keys(api)).toHaveLength(29);
   });
 });
 
@@ -191,6 +193,41 @@ describe("CAN-01a 长期素材地址", () => {
     const pub = await api.getPublicAssetUrl(begun.data.assetId);
     expect(pub.ok).toBe(false);
     if (!pub.ok) expect(pub.error.code).toBe("NOT_FOUND");
+  });
+});
+
+describe("T38-a 缩略图（不落库，路径可推导）", () => {
+  it("assetThumbPath：<projectId>/<assetId>/thumb.webp，与原图同目录", () => {
+    expect(assetThumbPath("p1", "a1")).toBe("p1/a1/thumb.webp");
+  });
+
+  it("assetThumbUrlFromPublic：换掉最后一段文件名，前面目录原样保留", () => {
+    expect(assetThumbUrlFromPublic("https://x.storage/object/public/assets/p1/a1/bgm.wav")).toBe(
+      "https://x.storage/object/public/assets/p1/a1/thumb.webp",
+    );
+  });
+
+  it("assetThumbUrlFromPublic：URL 里没有斜杠时原样返回（宁可给原图也不给空串）", () => {
+    expect(assetThumbUrlFromPublic("thumbless")).toBe("thumbless");
+  });
+
+  it("uploadAssetThumb：落在推导路径上，webp + upsert（重传是覆盖不是 409）", async () => {
+    const { fake, api } = setup();
+    const res = await api.uploadAssetThumb({ projectId: "p1", assetId: "a1", blob: new Blob(["t"]) });
+    expect(res.ok).toBe(true);
+    expect(fake.uploadedObjects).toEqual([{ path: "p1/a1/thumb.webp", contentType: "image/webp", upsert: true }]);
+  });
+
+  it("uploadAssetThumb：桶拒绝时返回失败结果，不抛", async () => {
+    const { fake, api } = setup();
+    fake.uploadError = "new row violates row-level security policy";
+    const res = await api.uploadAssetThumb({ projectId: "p1", assetId: "a1", blob: new Blob(["t"]) });
+    expect(res.ok).toBe(false);
+    // 人类可读 message 是通用文案（不把服务器原文拼进去），原始错误进 cause
+    if (!res.ok) {
+      expect(res.error.code).toBe("UNKNOWN");
+      expect((res.error.cause as { message: string }).message).toContain("row-level security");
+    }
   });
 });
 

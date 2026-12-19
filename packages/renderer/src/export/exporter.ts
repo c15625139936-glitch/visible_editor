@@ -33,6 +33,14 @@ import type {
   OffscreenVideoOptions,
   ResolveFrame,
 } from "../renderToCanvas";
+import { AudioTrackUnavailableError, renderAudioTrack } from "./audio-track";
+import type {
+  AudioDataFactory,
+  AudioEncoderFactory,
+  ExportAudioClip,
+  OfflineAudioContextLike,
+  RenderedAudioTrack,
+} from "./audio-track";
 import { createExportScheduler } from "./scheduler";
 import type { ExportProgress, SchedulerDeps } from "./scheduler";
 
@@ -94,10 +102,26 @@ export interface ExportMuxerInit {
    * webm-muxer 自己算不出来，见 `writeWebmDuration`。
    */
   readonly durationMs: number;
+  /**
+   * 有音轨时才传。`undefined` = 纯视频路径（T32 的行为逐字节不变）。
+   * 传了就必须真的加 `audio` 轨，否则容器里没有声音而时长又按音频算，会自相矛盾。
+   */
+  readonly audio?:
+    | {
+        readonly codec: "A_OPUS";
+        readonly sampleRate: number;
+        readonly numberOfChannels: number;
+      }
+    | undefined;
 }
 
 export interface ExportMuxer {
   addVideoChunk(chunk: EncodedVideoChunk, meta?: EncodedVideoChunkMetadata): void;
+  /**
+   * 音轨块。可选：纯视频宿主不必实现；`exportVideo` 发现缺这个方法时会把
+   * `audio.included` 置 false 并写明原因，**不会静默出哑片**。
+   */
+  addAudioChunk?(chunk: EncodedAudioChunk, meta?: EncodedAudioChunkMetadata): void;
   finalize(): void;
   toArrayBuffer(): ArrayBuffer;
 }
@@ -131,6 +155,35 @@ export interface ExportVideoOptions {
   readonly createEncoder?: ExportEncoderFactory | undefined;
   readonly createMuxer?: ExportMuxerFactory | undefined;
   readonly createVideoFrame?: ExportVideoFrameFactory | undefined;
+  /**
+   * 音轨输入（`T46`）。省略 = 纯视频导出（历史行为）。
+   * `clips` 由宿主从 `doc.scenes[].audio` 累加场景起点得出（与播放页 `buildAudioClips` 同源）。
+   */
+  readonly audio?: ExportAudioOptions | undefined;
+}
+
+/** 音轨输入：cue 表 + 取字节/解码/编码/混音的注入点 */
+export interface ExportAudioOptions {
+  readonly clips: readonly ExportAudioClip[];
+  readonly fetchBytes?: ((src: string) => Promise<ArrayBuffer>) | undefined;
+  readonly resolveSrc?: ((src: string) => string) | undefined;
+  readonly sampleRate?: number | undefined;
+  readonly numberOfChannels?: number | undefined;
+  readonly chunkMs?: number | undefined;
+  /** node 单测注入：`OfflineAudioContext` 替身 */
+  readonly createContext?:
+    | ((sampleRate: number, numberOfChannels: number, length: number) => OfflineAudioContextLike)
+    | undefined;
+  readonly createEncoder?: AudioEncoderFactory | undefined;
+  readonly createAudioData?: AudioDataFactory | undefined;
+}
+
+/** 音轨结论。`included=false` 时必须把 `reason` 显示给用户，绝不允许悄悄出哑片 */
+export interface ExportAudioStatus {
+  readonly included: boolean;
+  readonly reason: string | null;
+  /** 编出来的音频块数（included=true 时 > 0） */
+  readonly chunks: number;
 }
 
 export interface ExportCounters {
@@ -160,6 +213,8 @@ export interface ExportResult {
   /** 本轮只实现 A 案，如实写死，不把别的实现伪装成 WebCodecs */
   readonly encoder: "webcodecs";
   readonly counters: ExportCounters;
+  /** 音轨结论（`T46`）。纯视频导出时 `included=false`、`reason` 说明"这次导出没有音轨" */
+  readonly audio: ExportAudioStatus;
   readonly progress: ExportProgress;
 }
 
@@ -266,20 +321,87 @@ export function writeWebmDuration(buffer: ArrayBuffer, libraryMs: number, actual
  * 导出只为用例能直接驱动它：node 里没有 WebCodecs，`exportVideo` 那条路进不去真封装器，
  * 而"回写确实发生在把 buffer 交出去之前"只能在这里测。不从包入口再导出。
  */
-export const createWebmMuxer: ExportMuxerFactory = ({ codec, width, height, frameRate, durationMs }) => {
+
+/**
+ * Opus 的 `CodecPrivate`（WebM 里的 `OpusHead`，19 字节）。
+ *
+ * `webm-muxer` 在收到带 `decoderConfig` 的音频块时，会拿 `description` 去写 CodecPrivate；
+ * **`description` 缺失时它不是跳过，而是直接读 `.byteLength` 抛 TypeError**。
+ * Chrome 的 `AudioEncoder` 一般会给，但规范上 opus 并不要求 extradata——换浏览器/换版本就可能没有。
+ * 所以缺了我们自己拼一份：宁可给一份标准 OpusHead，也不要让导出因为一个空字段整单失败。
+ *
+ * pre-skip 取 312 个采样点（48k 下约 6.5ms，libopus 的典型 lookahead）。
+ */
+const OPUS_HEAD_LENGTH = 19;
+const OPUS_PRE_SKIP_SAMPLES = 312;
+function opusHead(numberOfChannels: number, sampleRate: number): Uint8Array {
+  const head = new Uint8Array(OPUS_HEAD_LENGTH);
+  // "OpusHead"
+  head.set([0x4f, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64], 0);
+  const view = new DataView(head.buffer);
+  head[8] = 1; // version
+  head[9] = numberOfChannels;
+  view.setUint16(10, OPUS_PRE_SKIP_SAMPLES, true);
+  view.setUint32(12, sampleRate, true);
+  view.setInt16(16, 0, true); // output gain
+  head[18] = 0; // mapping family
+  return head;
+}
+
+export const createWebmMuxer: ExportMuxerFactory = ({
+  codec,
+  width,
+  height,
+  frameRate,
+  durationMs,
+  audio,
+}) => {
   const target = new ArrayBufferTarget();
   const muxer = new Muxer({
     target,
     type: "webm",
     video: { codec, width, height, frameRate },
+    // 只在有音轨时加：`audio` 写成恒等配置会让容器永远带一条空轨
+    ...(audio === undefined
+      ? {}
+      : {
+          audio: {
+            codec: audio.codec,
+            sampleRate: audio.sampleRate,
+            numberOfChannels: audio.numberOfChannels,
+          },
+        }),
   });
-  // 复刻库自己的算法（`Math.floor(chunk.timestamp / 1e3)` 取最大值）：回写时要用它
-  // 确认"现值确实是库算出来的那个"，而不是靠猜。单位毫秒。
+  // 复刻库自己的算法（`Math.floor(chunk.timestamp / 1e3)` 取**所有轨**的最大值）：
+  // 回写时要用它确认"现值确实是库算出来的那个"，而不是靠猜。单位毫秒。
+  //
+  // 注意"所有轨"：`T46` 之前只有视频轨，取视频末帧就够；加了音轨之后，库算的是
+  // `max(视频末帧, 音频末帧)`。只盯视频会让锁校验失败——这正是加音轨后第一次真机
+  // 导出的报错（`命中 0 处`），因为库写的是 5000 而我们拿 4967 去比。
   let lastChunkMs = 0;
   return {
     addVideoChunk(chunk, meta) {
       lastChunkMs = Math.max(lastChunkMs, Math.floor(chunk.timestamp / 1e3));
       muxer.addVideoChunk(chunk, meta);
+    },
+    addAudioChunk(chunk, meta) {
+      lastChunkMs = Math.max(lastChunkMs, Math.floor(chunk.timestamp / 1e3));
+      const config = meta?.decoderConfig;
+      const hasDescription = config?.description !== undefined;
+      if (audio !== undefined && (config === undefined || !hasDescription)) {
+        // 缺 CodecPrivate 时库会崩（读 undefined.byteLength），这里补齐再交
+        muxer.addAudioChunk(chunk, {
+          ...meta,
+          decoderConfig: {
+            codec: "A_OPUS",
+            sampleRate: audio.sampleRate,
+            numberOfChannels: audio.numberOfChannels,
+            description: opusHead(audio.numberOfChannels, audio.sampleRate),
+          },
+        });
+        return;
+      }
+      muxer.addAudioChunk(chunk, meta);
     },
     finalize() {
       muxer.finalize();
@@ -315,13 +437,74 @@ export async function exportVideo(doc: Doc, options: ExportVideoOptions): Promis
   // 入参已经中断时事件不会再触发：得手动把状态同步过来，否则会白跑一整轮
   if (options.signal?.aborted === true) forwardAbort();
 
+  // 音轨先做：混音 + 编码是纯计算，失败要能在建 muxer 之前定下来（muxer 一旦带 audio 配置就收不回去）
+  let audioTrack: RenderedAudioTrack | null = null;
+  let audioReason: string | null = null;
+  if (options.audio !== undefined) {
+    try {
+      audioTrack = await renderAudioTrack(options.audio.clips, duration, {
+        ...(options.audio.fetchBytes === undefined ? {} : { fetchBytes: options.audio.fetchBytes }),
+        ...(options.audio.resolveSrc === undefined ? {} : { resolveSrc: options.audio.resolveSrc }),
+        ...(options.audio.sampleRate === undefined ? {} : { sampleRate: options.audio.sampleRate }),
+        ...(options.audio.numberOfChannels === undefined
+          ? {}
+          : { numberOfChannels: options.audio.numberOfChannels }),
+        ...(options.audio.chunkMs === undefined ? {} : { chunkMs: options.audio.chunkMs }),
+        ...(options.audio.createContext === undefined ? {} : { createContext: options.audio.createContext }),
+        ...(options.audio.createEncoder === undefined ? {} : { createEncoder: options.audio.createEncoder }),
+        ...(options.audio.createAudioData === undefined
+          ? {}
+          : { createAudioData: options.audio.createAudioData }),
+      });
+    } catch (reason) {
+      // 整条放弃并记原因：跳过一个 cue 继续会产出音画错位却看不出来的片子
+      audioReason =
+        reason instanceof AudioTrackUnavailableError
+          ? reason.message
+          : `音轨准备失败：${reason instanceof Error ? reason.message : String(reason)}`;
+      audioTrack = null;
+    }
+  }
+
   const muxer = (options.createMuxer ?? createWebmMuxer)({
     codec: "V_VP8",
     width,
     height,
     frameRate: fps,
     durationMs: duration,
+    ...(audioTrack === null
+      ? {}
+      : {
+          audio: {
+            codec: "A_OPUS" as const,
+            sampleRate: audioTrack.sampleRate,
+            numberOfChannels: audioTrack.numberOfChannels,
+          },
+        }),
   });
+
+  // 封装器不收音轨时不能假装有：把结论改成"没有"，原因写明
+  if (audioTrack !== null && muxer.addAudioChunk === undefined) {
+    audioReason = "封装器不支持音轨（addAudioChunk 未实现）";
+    audioTrack = null;
+  }
+
+  // 音频块按时间戳与视频交错写入：先攒着，每编完一帧就把"到这一帧时刻为止"的音频块灌进去，
+  // 保证封装器看到的时间戳整体单调（webm-muxer 按到达顺序切 cluster）
+  const audioChunks = audioTrack?.chunks ?? [];
+  const addAudio = muxer.addAudioChunk;
+  let audioCursor = 0;
+  const flushAudioUntil = (limitUs: number): void => {
+    if (addAudio === undefined) return;
+    while (audioCursor < audioChunks.length) {
+      const item = audioChunks[audioCursor];
+      if (item === undefined || item.chunk.timestamp > limitUs) break;
+      const chunk = item.chunk as unknown as EncodedAudioChunk;
+      if (item.meta === undefined) addAudio.call(muxer, chunk);
+      else addAudio.call(muxer, chunk, item.meta as unknown as EncodedAudioChunkMetadata);
+      audioCursor += 1;
+    }
+  };
   // 用数组收异步回调写进来的值：不用 let + null，避免类型被控制流收窄成 null
   const encoderErrors: Error[] = [];
   const reportedCounters: OffscreenVideoCounters[] = [];
@@ -378,6 +561,7 @@ export async function exportVideo(doc: Doc, options: ExportVideoOptions): Promis
           throw new Error(`导出失败：编码器拒收第 ${index} 帧（t=${t}ms）`);
         }
         scheduler.frameEncoded();
+        flushAudioUntil(t * 1000);
       } finally {
         frame.close();
       }
@@ -426,6 +610,7 @@ export async function exportVideo(doc: Doc, options: ExportVideoOptions): Promis
       throw failure;
     }
 
+    flushAudioUntil(Number.POSITIVE_INFINITY);
     scheduler.beginFlush();
     await encoder.flush();
     const afterFlush = encoderErrors[0];
@@ -456,6 +641,11 @@ export async function exportVideo(doc: Doc, options: ExportVideoOptions): Promis
         backpressureWaits,
         encodeFailures,
         bitmapsClosed,
+      },
+      audio: {
+        included: audioTrack !== null,
+        reason: audioTrack !== null ? null : (audioReason ?? "未提供音轨输入"),
+        chunks: audioChunks.length,
       },
       progress,
     };

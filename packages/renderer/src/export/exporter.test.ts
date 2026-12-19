@@ -584,4 +584,62 @@ describe("writeWebmDuration 容器时长回写（§15.3）", () => {
       scope.EncodedVideoChunk = previous;
     }
   });
+
+  it("带音轨时按两条轨的最大时间戳算（T46 真机报错回归）", () => {
+    // `T46` 第一次真机导出就红在这里：库算的是 max(视频, 音频)=4800，
+    // 适配器只盯视频（0），于是 `writeWebmDuration` 拿着 0 去找 Duration，命中 0 处直接抛错。
+    const scope = globalThis as { EncodedVideoChunk?: unknown; EncodedAudioChunk?: unknown };
+    const previousVideo = scope.EncodedVideoChunk;
+    const previousAudio = scope.EncodedAudioChunk;
+    class ChunkStub {
+      readonly byteLength = 4;
+      private readonly data = new Uint8Array([0x9e, 0x01, 0x2a, 0x04]);
+      constructor(
+        readonly type: "key" | "delta",
+        readonly timestamp: number,
+      ) {}
+      copyTo(destination: Uint8Array): void {
+        destination.set(this.data);
+      }
+    }
+    scope.EncodedVideoChunk = ChunkStub;
+    scope.EncodedAudioChunk = ChunkStub;
+    try {
+      const adapter = createWebmMuxer({
+        codec: "V_VP8",
+        width: 64,
+        height: 64,
+        frameRate: 30,
+        durationMs: 5000,
+        audio: { codec: "A_OPUS", sampleRate: 48_000, numberOfChannels: 2 },
+      });
+      adapter.addVideoChunk(new ChunkStub("key", 0) as unknown as EncodedVideoChunk, undefined);
+      // 库要求每条轨的第一块时间戳是 0；这里第二块拉到 4800ms，才是"音频比视频晚收尾"的现场
+      adapter.addAudioChunk?.(new ChunkStub("key", 0) as unknown as EncodedAudioChunk, {
+        decoderConfig: {
+          codec: "A_OPUS",
+          numberOfChannels: 2,
+          sampleRate: 48_000,
+        },
+      });
+      adapter.addAudioChunk?.(new ChunkStub("key", 4800 * 1000) as unknown as EncodedAudioChunk, {
+        decoderConfig: {
+          codec: "A_OPUS",
+          numberOfChannels: 2,
+          sampleRate: 48_000,
+        },
+      });
+      adapter.finalize();
+
+      const buffer = adapter.toArrayBuffer();
+      const offset = findDurationElement(buffer);
+      expect(offset).not.toBeNull();
+      if (offset === null) return;
+      // 库写 4800，回写后是作品总长 5000：能走到这里就说明 tracker 认了音频那条轨
+      expect(new DataView(buffer).getFloat64(offset + 3, false)).toBe(5000);
+    } finally {
+      scope.EncodedVideoChunk = previousVideo;
+      scope.EncodedAudioChunk = previousAudio;
+    }
+  });
 });

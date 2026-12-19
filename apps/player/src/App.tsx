@@ -269,6 +269,8 @@ function Player({
 
   const runExport = async (): Promise<void> => {
     if (exporting) return;
+    // 导出的音轨来源与播放同源：scene.audio + 场景起点累加
+    const audioClips = buildAudioClips(doc);
     const controller = new AbortController();
     abortRef.current = controller;
     setExporting(true);
@@ -293,8 +295,13 @@ function Player({
           shouldCancel: () => controller.signal.aborted,
         },
         signal: controller.signal,
+        // 音轨：与播放页共用同一份 cue 换算（buildAudioClips），不在这里再写一遍
+        ...(audioClips.length === 0 ? {} : { audio: { clips: audioClips } }),
       });
-      setExportLine(`P6 dur=${String(result.durationMs)} frames=${String(result.framesTotal)}/${String(planned)} closed=${String(result.counters.bitmapsClosed)} warns=${String(result.counters.encodeFailures + result.counters.missed)} dropped=${String(result.progress.framesDropped)} reason=${result.progress.reason ?? "none"} urlLen=${String(location.search.length)}`);
+      const audioNote = result.audio.included
+        ? `audio=on:${String(result.audio.chunks)}`
+        : `audio=off:${result.audio.reason ?? "unknown"}`;
+      setExportLine(`${audioNote} P6 dur=${String(result.durationMs)} frames=${String(result.framesTotal)}/${String(planned)} closed=${String(result.counters.bitmapsClosed)} warns=${String(result.counters.encodeFailures + result.counters.missed)} dropped=${String(result.progress.framesDropped)} reason=${result.progress.reason ?? "none"} urlLen=${String(location.search.length)}`);
       const objectUrl = URL.createObjectURL(result.blob);
       const link = document.createElement("a");
       link.href = objectUrl;

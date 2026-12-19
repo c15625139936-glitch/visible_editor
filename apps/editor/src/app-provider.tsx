@@ -65,13 +65,18 @@ export interface AssetsSource {
   readonly list: () => Promise<DataResult<AssetSummary[]>>;
   /** 长期地址（`/object/public/…`）；签名 URL 不能进文档，见 docs 122 */
   readonly url: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
+  /**
+   * 缩略图地址（T38-a）：由原图的 public URL 推出（同目录 `thumb.webp`），不额外查库。
+   * 取不到时返回失败——面板会降级成类型图标，不把破图挂在列表里。
+   */
+  readonly thumbUrl: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
   /** 删素材。已经在 doc 里被引用的素材由调用方（面板）先拦，这一层不管引用 */
   readonly remove: (assetId: string) => Promise<DataResult<void>>;
   /**
    * 上传（`AST-02`）：三段（begin → 直传 → commit）在 data 层与 `asset-upload.ts`，
    * 这里只把「一个 File 进、一个结果出」暴露给面板——面板不该知道签名地址长什么样。
    */
-  readonly upload: (file: File) => Promise<DataResult<{ readonly assetId: string }>>;
+  readonly upload: (file: File) => Promise<DataResult<{ readonly assetId: string; readonly thumbFailed?: true }>>;
 }
 
 export interface EditorContextValue {
@@ -402,6 +407,7 @@ export function EditorProvider({
     return {
       list: () => ops.list(target.projectId),
       url: (assetId: string) => ops.publicUrl(assetId),
+      thumbUrl: (assetId: string) => ops.thumbUrl(assetId),
       remove: (assetId: string) => ops.remove(assetId),
       // AST-02：上传。projectId 同样由闭包固定——界面不该有机会往别的项目里塞文件
       upload: (file: File) => ops.upload(file),
