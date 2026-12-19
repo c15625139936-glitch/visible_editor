@@ -265,7 +265,13 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
   return (
     <div data-role="ui-element-layer" className="ui-element-layer" style={layerStyle}>
       {/* 唯一的绘制处：不传 scale，缩放由外层视口的 transform 承担 */}
-      <SceneRenderer scene={scene} snapshot={snapshot} canvas={canvas} resolveAsset={resolveAsset} />
+      <SceneRenderer
+        scene={scene}
+        snapshot={snapshot}
+        canvas={canvas}
+        resolveAsset={resolveAsset}
+        animate={false}
+      />
       {placed.map((item) => (
         <div
           key={item.id}

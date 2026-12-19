@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "@repo/element-spec";
 import type { Canvas, Element, Scene } from "@repo/schema";
 import { SceneRenderer, type RenderSnapshot } from "./SceneRenderer";
+import { toPixelRect } from "./geometry";
 import "./renderers";
 
 const canvas: Canvas = { width: 1920, height: 1080, background: "#FFFFFF", fps: 30 };
@@ -161,5 +162,39 @@ describe("SceneRenderer 分发", () => {
     // 元素容器仍走文档像素值（默认 transform.x = 0.2 · 1920 = 384）
     expect(scaled).toContain("left:384px");
     expect(plain).toContain("left:384px");
+  });
+});
+
+describe("T53 动画几何覆盖", () => {
+  const element = makeTextElement("anim", 1);
+
+  function renderWithOverride(animate: boolean | undefined): string {
+    const snapshot: RenderSnapshot = {
+      localT: 0,
+      elements: [{ element, visible: true, props: { x: 0.1, opacity: 0.25 } }],
+    };
+    return renderToStaticMarkup(
+      <SceneRenderer
+        scene={scene}
+        snapshot={snapshot}
+        canvas={canvas}
+        {...(animate === undefined ? {} : { animate })}
+      />,
+    );
+  }
+
+  it("缺省套用：x 覆盖改写 left，opacity 覆盖生效", () => {
+    const markup = renderWithOverride(undefined);
+    // x=0.1 → 192px；opacity 0.25
+    expect(markup).toContain("left:192px");
+    expect(markup).toContain("opacity:0.25");
+  });
+
+  it("animate={false}：几何回到元素静态值，但 opacity 仍照常覆盖", () => {
+    const markup = renderWithOverride(false);
+    // 静态值的 left 直接问几何函数要，别在用例里手算一份（它随 spec 的默认尺寸变）
+    const base = toPixelRect(element.transform, canvas);
+    expect(markup).toContain(`left:${String(base.left)}px`);
+    expect(markup).toContain("opacity:0.25");
   });
 });

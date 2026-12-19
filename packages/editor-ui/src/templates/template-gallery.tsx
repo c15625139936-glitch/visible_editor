@@ -160,7 +160,13 @@ function TemplateCard(props: TemplateCardProps): ReactNode {
         }}
       >
         {liveOnly || previewFailed ? (
-          <SceneRenderer scene={scene} snapshot={snapshot} canvas={canvas} scale={scale} />
+          <SceneRenderer
+            scene={scene}
+            snapshot={snapshot}
+            canvas={canvas}
+            scale={scale}
+            animate={false}
+          />
         ) : (
           <img
             data-role="template-preview-image"

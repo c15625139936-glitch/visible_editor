@@ -42,6 +42,7 @@ import {
   planTextElementAdd,
 } from "./element-manage.ts";
 import { ArrangeBar } from "./ArrangeBar.tsx";
+import { ENTRANCE_PRESETS, planClearEntranceCommands, planEntranceCommands } from "./entrance-animation.ts";
 
 const EMPTY_STYLE: CSSProperties = {
   color: "var(--color-text-muted)",
@@ -473,6 +474,46 @@ export function InspectorPanel(): ReactNode {
       {keyframeEditor}
       {audioEditor}
       {hiddenSection}
+      <section
+        data-role="entrance-animation"
+        style={{ ...SECTION_STYLE, borderBottom: "var(--border-width) solid var(--color-border)" }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <span style={{ fontSize: "12px", color: "var(--color-text-muted)" }}>入场动画</span>
+          <button
+            type="button"
+            data-role="entrance-clear"
+            title="删掉这个元素的全部动画轨（含手加的关键帧），入场不再有任何动作"
+            onClick={() => {
+              const commands = planClearEntranceCommands(selectedElement, scene);
+              if (commands.length === 0) return;
+              applyDocCommands(commands, "清除入场动画");
+            }}
+            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "0 6px", background: "transparent", font: "inherit", fontSize: "12px", cursor: "pointer" }}
+          >
+            清除
+          </button>
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1, 4px)" }}>
+          {ENTRANCE_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              data-role="entrance-preset"
+              data-preset={preset.id}
+              title={preset.hint + "（会覆盖同属性的既有动画轨）"}
+              onClick={() => {
+                // 一次 applyDocCommands 提交"删旧轨 + 写新轨"，撤销一步回到换之前
+                applyDocCommands(planEntranceCommands(preset.id, selectedElement, scene), preset.label);
+              }}
+              style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
       <section style={{ ...SECTION_STYLE, borderBottom: "var(--border-width) solid var(--color-border)" }}>
         <ArrangeBar />
       </section>

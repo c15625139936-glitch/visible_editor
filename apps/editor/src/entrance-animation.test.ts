@@ -1,0 +1,212 @@
+/**
+ * T53（PRD A-01 数值类 8 预设）的计划器用例。
+ *
+ * 只测纯函数：预设展开成什么关键帧、时长怎么夹、换预设时删哪些轨。
+ * 「点了按钮真的落库」在 element-entrance.test.tsx 里走 jsdom。
+ */
+import { describe, expect, it } from "vitest";
+import { createElement } from "@repo/element-spec";
+import type { AnimationTrack, Element } from "@repo/schema";
+import {
+  ENTRANCE_DEFAULT_MS,
+  ENTRANCE_MIN_MS,
+  ENTRANCE_OWNED_PROPERTIES,
+  ENTRANCE_PRESETS,
+  entranceDuration,
+  planClearEntranceCommands,
+  planEntrance,
+  planEntranceCommands,
+  type EntranceScene,
+} from "./entrance-animation.ts";
+
+function makeElement(overrides: { duration?: number } = {}): Element {
+  return createElement(
+    "text",
+    {
+      text: "入场",
+      style: { fontSize: 32, align: "left" },
+      transform: { x: 0.2, y: 0.3, width: 0.4, height: 0.12, rotation: 0 },
+      timing: { start: 0, duration: overrides.duration ?? 3000 },
+    },
+    { id: "el1" },
+  );
+}
+
+function scene(animations: readonly AnimationTrack[] = []): EntranceScene {
+  return { id: "s1", animations };
+}
+
+function trackOf(property: string, animations: readonly AnimationTrack[]): AnimationTrack | undefined {
+  return animations.find((track) => track.property === property);
+}
+
+describe("T53 入场预设：展开成关键帧", () => {
+  it("8 个预设齐、id 不重、每个都有中文名与说明", () => {
+    expect(ENTRANCE_PRESETS).toHaveLength(8);
+    expect(new Set(ENTRANCE_PRESETS.map((preset) => preset.id)).size).toBe(8);
+    for (const preset of ENTRANCE_PRESETS) {
+      expect(preset.label.length).toBeGreaterThan(0);
+      expect(preset.hint.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("淡入：opacity 0 → 元素自身透明度，600ms，easeOut", () => {
+    const [fade] = planEntrance("fade", makeElement());
+    expect(fade?.property).toBe("opacity");
+    expect(fade?.keyframes).toEqual([
+      { t: 0, value: 0, easing: "easeOut" },
+      { t: ENTRANCE_DEFAULT_MS, value: 1, easing: "easeOut" },
+    ]);
+  });
+
+  it("上滑：y 从自身高度 1.2 倍以下回到原位，t=600", () => {
+    const element = makeElement();
+    const [slide] = planEntrance("slide-up", element);
+    const [first, second] = slide!.keyframes;
+    // 0.3 + 0.12×1.2 = 0.444（浮点别用 toEqual 卡字面量：0.3+0.144 = 0.44400000000000006）
+    expect(first?.t).toBe(0);
+    expect(first?.easing).toBe("easeOut");
+    expect(first?.value).toBeCloseTo(0.444, 12);
+    expect(second).toEqual({ t: 600, value: 0.3, easing: "easeOut" });
+  });
+
+  it("下滑 / 左滑 / 右滑 的起点方向各自相反", () => {
+    const element = makeElement();
+    expect(planEntrance("slide-down", element)[0]!.keyframes[0]!.value).toBeCloseTo(0.3 - 0.144, 10);
+    expect(planEntrance("slide-left", element)[0]!.keyframes[0]!.value).toBeCloseTo(0.2 + 0.48, 10);
+    expect(planEntrance("slide-right", element)[0]!.keyframes[0]!.value).toBeCloseTo(0.2 - 0.48, 10);
+  });
+
+  it("放大 0.6 → 1、缩小 1.4 → 1、旋转 -90 → 0（都落在 scale / rotation 上）", () => {
+    const element = makeElement();
+    expect(planEntrance("zoom-in", element)[0]).toMatchObject({
+      property: "scale",
+      keyframes: [
+        { t: 0, value: 0.6 },
+        { t: 600, value: 1 },
+      ],
+    });
+    expect(planEntrance("zoom-out", element)[0]!.keyframes[0]!.value).toBe(1.4);
+    expect(planEntrance("spin", element)[0]).toMatchObject({
+      property: "rotation",
+      keyframes: [
+        { t: 0, value: -90 },
+        { t: 600, value: 0 },
+      ],
+    });
+  });
+
+  it("元素自己在场时长比 600 短时，动画被夹到元素时长（否则永远演不完）", () => {
+    const short = makeElement({ duration: 300 });
+    expect(entranceDuration(short)).toBe(300);
+    expect(planEntrance("fade", short)[0]!.keyframes[1]!.t).toBe(300);
+  });
+
+  it("元素时长比 120 还短时用元素时长，不加地板（加了就会超出元素在场区间）", () => {
+    const tiny = makeElement({ duration: 80 });
+    expect(entranceDuration(tiny)).toBe(80);
+    expect(entranceDuration(tiny, 600)).toBe(80);
+    expect(ENTRANCE_MIN_MS).toBe(120);
+  });
+});
+
+describe("T53 入场预设：落库命令", () => {
+  it("空文档：只 add，不 remove（删不存在的轨会 NOT_FOUND，整批失败）", () => {
+    const commands = planEntranceCommands("fade", makeElement(), scene());
+    expect(commands.map((command) => command.kind)).toEqual(["animation.add"]);
+  });
+
+  it("换预设：先删上一刀写的轨，再 add 新轨，一次提交", () => {
+    const element = makeElement();
+    const existing: AnimationTrack = {
+      targetId: "el1",
+      property: "opacity",
+      keyframes: [
+        { t: 0, value: 0, easing: "easeOut" },
+        { t: 600, value: 1, easing: "easeOut" },
+      ],
+    };
+    const commands = planEntranceCommands("zoom-in", element, scene([existing]));
+    // 淡入的 opacity 轨被清掉（缩放不会同时淡入），再写 scale
+    expect(commands.map((command) => `${command.kind}:${command.property}`)).toEqual([
+      "animation.remove:opacity",
+      "animation.add:scale",
+    ]);
+  });
+
+  it("换回同一个预设：同属性先删后加，不会撞 VALIDATION", () => {
+    const element = makeElement();
+    const existing: AnimationTrack = {
+      targetId: "el1",
+      property: "scale",
+      keyframes: [
+        { t: 0, value: 0.6, easing: "easeOut" },
+        { t: 600, value: 1, easing: "easeOut" },
+      ],
+    };
+    expect(
+      planEntranceCommands("zoom-out", element, scene([existing])).map((command) => command.kind),
+    ).toEqual(["animation.remove", "animation.add"]);
+  });
+
+  it("不碰别的元素的轨，也不碰 width / height", () => {
+    const element = makeElement();
+    const others: AnimationTrack[] = [
+      {
+        targetId: "other",
+        property: "opacity",
+        keyframes: [
+          { t: 0, value: 0, easing: "easeOut" },
+          { t: 600, value: 1, easing: "easeOut" },
+        ],
+      },
+      {
+        targetId: "el1",
+        property: "width",
+        keyframes: [
+          { t: 0, value: 0.1, easing: "linear" },
+          { t: 600, value: 0.4, easing: "linear" },
+        ],
+      },
+    ];
+    const commands = planEntranceCommands("fade", element, scene(others));
+    expect(commands.map((command) => command.property)).toEqual(["opacity"]);
+    expect(ENTRANCE_OWNED_PROPERTIES).not.toContain("width");
+  });
+
+  it("清除：只删这个元素现存的轨，空手时不发命令", () => {
+    const element = makeElement();
+    const existing: AnimationTrack[] = [
+      {
+        targetId: "el1",
+        property: "y",
+        keyframes: [
+          { t: 0, value: 0.4, easing: "easeOut" },
+          { t: 600, value: 0.3, easing: "easeOut" },
+        ],
+      },
+      {
+        targetId: "other",
+        property: "y",
+        keyframes: [
+          { t: 0, value: 0.4, easing: "easeOut" },
+          { t: 600, value: 0.3, easing: "easeOut" },
+        ],
+      },
+    ];
+    expect(planClearEntranceCommands(element, scene(existing))).toEqual([
+      { kind: "animation.remove", sceneId: "s1", elementId: "el1", property: "y" },
+    ]);
+    expect(planClearEntranceCommands(element, scene())).toEqual([]);
+  });
+
+  it("每条命令都指向同一个元素与场景", () => {
+    const element = makeElement();
+    const commands = planEntranceCommands("slide-up", element, scene());
+    for (const command of commands) {
+      expect(command.sceneId).toBe("s1");
+      expect(command.elementId).toBe("el1");
+    }
+    expect(trackOf("y", [])).toBeUndefined();
+  });
+});

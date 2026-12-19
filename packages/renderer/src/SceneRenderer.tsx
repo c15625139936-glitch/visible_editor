@@ -15,7 +15,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { AnimatableProperty, Canvas, Element, Scene } from "@repo/schema";
 import { getElementRenderer } from "./renderers";
-import { toPixelRect, type PixelRect } from "./geometry";
+import { toAnimatedRect, type PixelRect } from "./geometry";
 
 /** 单个元素的求值结果。与 @repo/engine 的 ResolvedElement 结构一致，刻意不 import */
 export interface RenderedElement {
@@ -75,6 +75,14 @@ export interface SceneRendererProps {
   onVideoElement?: ((elementId: string, el: HTMLVideoElement | null) => void) | undefined;
   /** video 的 preload，透传给 video renderer；缺省 "auto"（池要立刻 seek 到位） */
   videoPreload?: "none" | "metadata" | "auto" | undefined;
+  /**
+   * 是否把快照里的动画覆盖表套到几何上（T53）。
+   *
+   * 缺省 `true`：播放页与导出必须看到动画。编辑画布与模板缩略图传 `false`——
+   * 编辑时元素要停在"作者放它的位置"，入场动画一开始常常在画面外或半透明，
+   * 套上去反而点不到、看不清；缩略图同理要一张静态代表图。
+   */
+  animate?: boolean | undefined;
 }
 
 /** 兜底占位的配色：不参与文档数据，纯展示常量 */
@@ -105,6 +113,7 @@ function UnknownElementFallback({ type }: { type: string }): ReactNode {
 /** 只读渲染一棵场景树。编辑器画布、播放页、导出宿主共用这一个组件 */
 export function SceneRenderer(props: SceneRendererProps): ReactNode {
   const { scene, snapshot, canvas, scale, resolveAsset, onVideoElement, videoPreload } = props;
+  const animate = props.animate !== false;
   const displayScale = scale ?? 1;
   const resolve = resolveAsset ?? identityAsset;
 
@@ -133,7 +142,10 @@ export function SceneRenderer(props: SceneRendererProps): ReactNode {
         if (!resolved.visible || resolved.element.hidden === true) return null;
 
         const { element, props: overrides } = resolved;
-        const rect = toPixelRect(element.transform, canvas);
+        // 几何覆盖在这里合并（唯一一处）：动画的 x/y/width/height/rotation/scale 生效
+        const rect = animate
+          ? toAnimatedRect(element.transform, canvas, overrides)
+          : toAnimatedRect(element.transform, canvas, {});
         const frameStyle: CSSProperties = {
           position: "absolute",
           left: rect.left,
