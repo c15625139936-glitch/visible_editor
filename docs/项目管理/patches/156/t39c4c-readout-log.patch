@@ -1,0 +1,27 @@
+--- a/e2e/exp-export.spec.ts
++++ b/e2e/exp-export.spec.ts
+@@ -364,14 +364,14 @@
+     );
+   }
+ 
+-  // 读数写进报告：以后有人怀疑"是不是放宽了判据"，先看这行
+-  await testInfo.attach("exp01-readout.txt", {
+-    body: [
+-      `容器: ${format.duration}s / 视频 ${String(video.width)}×${String(video.height)} @${fps.toFixed(2)}fps / 音频 ${audio.codec_name} start=${audio.start_time}`,
+-      `音频块: ${String(audioChunks)}（20ms/块）`,
+-      `时间轴: ${timelineReadings.join(" | ")}`,
+-      `内容: ${contentReadings.join(" | ")}`,
+-    ].join("\n"),
+-    contentType: "text/plain",
+-  });
++  // 读数既 attach 也打到 stdout：attach 只在失败时留在 test-results 里，通过时目录会被清掉，
++  // 于是"绿了但不知道具体多少"——判据里的数字得能被人看见，否则下一刀无从对比
++  const readout = [
++    `容器: ${format.duration}s / 视频 ${String(video.width)}×${String(video.height)} @${fps.toFixed(2)}fps / 音频 ${audio.codec_name} start=${audio.start_time}`,
++    `音频块: ${String(audioChunks)}（20ms/块）`,
++    `时间轴: ${timelineReadings.join(" | ")}`,
++    `内容: ${contentReadings.join(" | ")}`,
++  ].join("\n");
++  console.log(`\n[EXP-01 读数]\n${readout}`);
++  await testInfo.attach("exp01-readout.txt", { body: readout, contentType: "text/plain" });
+ });
