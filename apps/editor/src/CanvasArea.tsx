@@ -32,6 +32,7 @@ import {
   ElementLayer,
   snapMove,
   type SnapLine,
+  type SnapSpacing,
   Viewport,
   clamp01,
   fitScale,
@@ -54,6 +55,10 @@ const EDIT_LOCAL_T = 0;
 const SNAP_THRESHOLD_REL = 0.008;
 /** T48a：参考线改成扁平列表（每条自带 axis/kind），一次吸附可能同时命中多条 */
 const EMPTY_GUIDES: readonly SnapLine[] = [];
+/** T48b：等距参考线是"缺口段"（from→to），与参考线分开存 */
+const EMPTY_SPACINGS: readonly SnapSpacing[] = [];
+/** 间距提示线的颜色：与参考线区分开，橙色在深浅两套主题下都可读 */
+const SPACING_STROKE = "#e8590c";
 
 /** 小于这个尺寸的框选视为误触（画布 px），不做选择也不改集合 */
 const MARQUEE_MIN_PX = 2;
@@ -93,6 +98,7 @@ export function CanvasArea(): ReactNode {
 
   const snapshot = useMemo(() => resolveScene(scene, EDIT_LOCAL_T), [scene]);
   const [guides, setGuides] = useState<readonly SnapLine[]>(EMPTY_GUIDES);
+  const [spacings, setSpacings] = useState<readonly SnapSpacing[]>(EMPTY_SPACINGS);
   const dragRef = useRef<DragAccum | null>(null);
 
   // 框选：ref 是几何真值（pointerup 读到的是最新一帧），state 只负责画
@@ -180,6 +186,7 @@ export function CanvasArea(): ReactNode {
     } else {
       dragRef.current = { id, dx: delta.dx, dy: delta.dy };
       setGuides(EMPTY_GUIDES);
+      setSpacings(EMPTY_SPACINGS);
     }
   };
 
@@ -190,6 +197,7 @@ export function CanvasArea(): ReactNode {
     const target = scene.elements.find((element) => element.id === acc.id);
     if (target === undefined) {
       setGuides(EMPTY_GUIDES);
+      setSpacings(EMPTY_SPACINGS);
       return;
     }
     const width = target.transform.width;
@@ -205,6 +213,7 @@ export function CanvasArea(): ReactNode {
     const x = clamp01(rawX + snapped.dx);
     const y = clamp01(rawY + snapped.dy);
     setGuides(snapped.guides);
+    setSpacings(snapped.spacings);
     patchFields(acc.id, [
       ["transform.x", x],
       ["transform.y", y],
@@ -530,6 +539,39 @@ export function CanvasArea(): ReactNode {
             />
           )}
 
+          {/*
+            T48b：等距参考线。一段缺口画成一条虚线，长度按相对单位换算成画布 px；
+            x 轴缺口是横线（画在元素中线高度），y 轴缺口是竖线。
+          */}
+          {spacings.map((spacing) => (
+            <div
+              key={`sp:${spacing.axis}:${String(spacing.from)}:${String(spacing.to)}`}
+              data-role="editor-snap-spacing"
+              data-axis={spacing.axis}
+              data-gap={spacing.gap.toFixed(6)}
+              style={
+                spacing.axis === "x"
+                  ? {
+                      position: "absolute",
+                      left: `${String(spacing.from * canvas.width)}px`,
+                      top: `${String(spacing.at * canvas.height)}px`,
+                      width: `${String((spacing.to - spacing.from) * canvas.width)}px`,
+                      height: 0,
+                      borderTop: `1px dashed ${SPACING_STROKE}`,
+                      pointerEvents: "none",
+                    }
+                  : {
+                      position: "absolute",
+                      top: `${String(spacing.from * canvas.height)}px`,
+                      left: `${String(spacing.at * canvas.width)}px`,
+                      height: `${String((spacing.to - spacing.from) * canvas.height)}px`,
+                      width: 0,
+                      borderLeft: `1px dashed ${SPACING_STROKE}`,
+                      pointerEvents: "none",
+                    }
+              }
+            />
+          ))}
           {/*
             T48a：参考线一次可能多条，且分两类——
             实线是边对齐，虚线是中位对齐（画布中线或两元素中心线）。

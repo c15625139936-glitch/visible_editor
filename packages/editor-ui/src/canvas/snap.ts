@@ -13,6 +13,12 @@
  *    （贴住左邻的同时，右边界可能正好对齐另一个元素），只报 `bestHit` 那一条会漏画。
  *    位移仍只取每轴**一条**（bestHit）——dx 是单一数值，不能同时满足两个不同 delta。
  *    分工：位移取最优，参考线取"吸附后所有确实对齐的线"。
+ *
+ * T48b 追加：等距参考线（PRD E-07「等距参考线」）。
+ * 间距不是"一条线"而是一段区间，硬塞进 `SnapLine{position}` 会让每个消费点都要分支，
+ * 所以另开 `SnapSpacing{axis, at, from, to, gap}`。
+ * 优先级：**边/中线吸附优先，边吸不上才试间距吸附**——贴边是用户明确意图，
+ * 间距均衡更像"顺手帮你摆正"，两者同时命中时按前者走（用例钉住了这条）。
  */
 
 export interface SnapRect {
@@ -33,11 +39,27 @@ export interface SnapLine {
   readonly kind: SnapKind;
 }
 
+/**
+ * 等距参考线（T48b）：一段"缺口"。
+ * `axis` 是缺口展开的方向；`at` 是画在另一轴上的位置（元素中线），`from`/`to` 是缺口两端。
+ * 两侧缺口相等时一次给两条，渲染成两端虚线夹住的间距提示。
+ */
+export interface SnapSpacing {
+  readonly axis: SnapAxis;
+  readonly at: number;
+  readonly from: number;
+  readonly to: number;
+  /** `to - from`，判"两侧相等"与 e2e 读数都用它 */
+  readonly gap: number;
+}
+
 export interface SnapMoveResult {
   readonly dx: number;
   readonly dy: number;
   /** 吸附落定之后**所有**确实对齐的参考线（可能多条，可能为空） */
   readonly guides: readonly SnapLine[];
+  /** 间距吸附命中时的两侧缺口（没命中就是空数组） */
+  readonly spacings: readonly SnapSpacing[];
 }
 
 /** 旧结构（`{x: [], y: []}`）已废弃：保留类型名只为让外部 import 不炸，新代码用 `SnapLine` */
@@ -64,7 +86,7 @@ export const CANVAS_CENTER_REL = 0.5;
  */
 const ALIGNED_EPS = 1e-6;
 
-const NO_SNAP: SnapMoveResult = { dx: 0, dy: 0, guides: [] };
+const NO_SNAP: SnapMoveResult = { dx: 0, dy: 0, guides: [], spacings: [] };
 
 interface SnapTarget {
   readonly position: number;
@@ -144,6 +166,68 @@ function alignedLines(
   return lines;
 }
 
+/** 两个区间是否有重叠（间距只在"同一行/同一列"的元素之间有意义） */
+function overlaps(start: number, size: number, otherStart: number, otherSize: number): boolean {
+  return start < otherStart + otherSize && otherStart < start + size;
+}
+
+interface SpacingHit {
+  readonly delta: number;
+  readonly spacings: readonly SnapSpacing[];
+}
+
+/**
+ * 等距吸附（T48b）：同一行里，左右最近邻到自身的两个缺口调成相等。
+ *
+ * 只认"紧邻"：左取所有完全在左侧的元素里**最靠右**的右边，右取最靠左的左边；
+ * 中间夹着的其它元素不参与（它们不构成这段缺口）。
+ * 没有双侧邻居、或元素与邻居重叠（缺口为负）时一律不吸附——宁可不吸，也别把元素强行拽走。
+ */
+function spacingSnap(
+  moving: SnapRect,
+  others: readonly SnapRect[],
+  axis: SnapAxis,
+  threshold: number,
+): SpacingHit | null {
+  const pos = axis === "x" ? moving.x : moving.y;
+  const size = axis === "x" ? moving.width : moving.height;
+  const cross = axis === "x" ? moving.y : moving.x;
+  const crossSize = axis === "x" ? moving.height : moving.width;
+
+  let before = Number.NEGATIVE_INFINITY;
+  let after = Number.POSITIVE_INFINITY;
+  for (const other of others) {
+    const otherPos = axis === "x" ? other.x : other.y;
+    const otherSize = axis === "x" ? other.width : other.height;
+    const otherCross = axis === "x" ? other.y : other.x;
+    const otherCrossSize = axis === "x" ? other.height : other.width;
+    if (!overlaps(cross, crossSize, otherCross, otherCrossSize)) continue;
+    const end = otherPos + otherSize;
+    if (end <= pos + ALIGNED_EPS && end > before) before = end;
+    if (otherPos >= pos + size - ALIGNED_EPS && otherPos < after) after = otherPos;
+  }
+  if (!Number.isFinite(before) || !Number.isFinite(after)) return null;
+
+  const gapBefore = pos - before;
+  const gapAfter = after - (pos + size);
+  if (gapBefore < 0 || gapAfter < 0) return null;
+
+  // 令两侧相等：s − before = after − (s + size)
+  const target = (before + after - size) / 2;
+  const delta = target - pos;
+  if (Math.abs(delta) > threshold) return null;
+
+  const start = pos + delta;
+  const at = cross + crossSize / 2;
+  return {
+    delta,
+    spacings: [
+      { axis, at, from: before, to: start, gap: start - before },
+      { axis, at, from: start + size, to: after, gap: after - (start + size) },
+    ],
+  };
+}
+
 export function snapMove(
   moving: SnapRect,
   others: readonly SnapRect[],
@@ -166,15 +250,21 @@ export function snapMove(
     threshold,
   );
 
+  // 边/中线吸得上就不再看间距（贴边是明确意图，间距均衡只是顺手摆正）
   const dx = hitX === null ? 0 : hitX.delta;
-  const dy = hitY === null ? 0 : hitY.delta;
+  const spacingX = hitX === null ? spacingSnap(moving, others, "x", threshold) : null;
+  const adjusted = spacingX === null ? moving : { ...moving, x: moving.x + spacingX.delta };
+  const spacingY = hitY === null ? spacingSnap(adjusted, others, "y", threshold) : null;
+  const dxFinal = spacingX === null ? dx : spacingX.delta;
+  const dy = hitY === null ? (spacingY === null ? 0 : spacingY.delta) : hitY.delta;
 
   return {
-    dx,
+    dx: dxFinal,
     dy,
     guides: [
-      ...alignedLines(moving.x + dx, moving.width, targetsX, "x"),
+      ...alignedLines(moving.x + dxFinal, moving.width, targetsX, "x"),
       ...alignedLines(moving.y + dy, moving.height, targetsY, "y"),
     ],
+    spacings: [...(spacingX === null ? [] : spacingX.spacings), ...(spacingY === null ? [] : spacingY.spacings)],
   };
 }
