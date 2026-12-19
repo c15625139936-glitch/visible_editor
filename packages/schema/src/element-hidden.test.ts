@@ -17,6 +17,59 @@ const base = {
   style: { fontSize: 32 },
 };
 
+describe("ImageElement 静态视觉（T50）", () => {
+  const image = {
+    id: "i1",
+    type: "image" as const,
+    src: "https://example.com/a.png",
+    transform: { x: 0.1, y: 0.1, width: 0.3, height: 0.2 },
+    timing: { start: 0, duration: 3000 },
+  };
+
+  it("六个键全缺席也合法（老文档零迁移）", () => {
+    const parsed = Element.safeParse(image);
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    for (const key of ["radius", "borderWidth", "borderColor", "brightness", "contrast", "saturation"]) {
+      expect(key in parsed.data).toBe(false);
+    }
+  });
+
+  it("给了就原样保留", () => {
+    const parsed = Element.safeParse({
+      ...image,
+      radius: 0.25,
+      borderWidth: 6,
+      borderColor: "#FF0000",
+      brightness: 0.8,
+      contrast: 1.4,
+      saturation: 2,
+    });
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    expect(parsed.data).toMatchObject({
+      radius: 0.25,
+      borderWidth: 6,
+      borderColor: "#FF0000",
+      brightness: 0.8,
+      contrast: 1.4,
+      saturation: 2,
+    });
+  });
+
+  it("越界一律拒绝（圆角 0.5 上限、边框 50、滤镜 2）", () => {
+    expect(Element.safeParse({ ...image, radius: 0.51 }).success).toBe(false);
+    expect(Element.safeParse({ ...image, radius: -0.1 }).success).toBe(false);
+    expect(Element.safeParse({ ...image, borderWidth: 51 }).success).toBe(false);
+    expect(Element.safeParse({ ...image, brightness: 2.1 }).success).toBe(false);
+    expect(Element.safeParse({ ...image, borderColor: "red" }).success).toBe(false);
+  });
+
+  it("只有图片有这几个键：文字元素塞 radius 会被 strictObject 拒", () => {
+    expect(Element.safeParse({ ...base, radius: 0.2 }).success).toBe(false);
+  });
+});
+
 describe("Element.hidden（T49）", () => {
   it("不写 hidden 也合法，解析后该键不存在（没有默认值）", () => {
     const parsed = Element.safeParse(base);

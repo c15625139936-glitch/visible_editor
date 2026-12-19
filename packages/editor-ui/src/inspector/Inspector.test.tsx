@@ -455,7 +455,7 @@ describe("控件映射", () => {
   it("七种原语 + asset 降级各按 control 出现，asset 是只读 Input", () => {
     const expectedCounts: Record<(typeof TYPES)[number], Record<FieldControl, number>> = {
       video: { number: 3, slider: 4, text: 0, textarea: 0, color: 0, select: 1, switch: 4, asset: 2 },
-      image: { number: 3, slider: 3, text: 0, textarea: 1, color: 0, select: 1, switch: 2, asset: 1 },
+      image: { number: 8, slider: 3, text: 0, textarea: 1, color: 1, select: 1, switch: 2, asset: 1 },
       text: { number: 6, slider: 3, text: 1, textarea: 1, color: 1, select: 2, switch: 2, asset: 0 },
       shape: { number: 4, slider: 4, text: 0, textarea: 0, color: 2, select: 1, switch: 2, asset: 0 },
     };

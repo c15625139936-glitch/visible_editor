@@ -27,6 +27,12 @@ const fields = [
     constraints: { options: [{ label: "覆盖", value: "cover" }, { label: "包含", value: "contain" }, { label: "拉伸", value: "fill" }] },
   },
   { key: "alt", label: "替代文本", control: "textarea", group: "media", hint: "图片无法显示时的占位文字", constraints: { maxLength: 300 } },
+  { key: "radius", label: "圆角", control: "number", group: "appearance", hint: "相对短边的比例，0.5 即胶囊/正圆", constraints: { min: 0, max: 0.5, step: 0.01 } },
+  { key: "borderWidth", label: "边框宽度", control: "number", group: "appearance", unit: "px", constraints: { min: 0, max: 50, step: 1 } },
+  { key: "borderColor", label: "边框颜色", control: "color", group: "appearance" },
+  { key: "brightness", label: "亮度", control: "number", group: "appearance", hint: "1 为原样", constraints: { min: 0, max: 2, step: 0.05 } },
+  { key: "contrast", label: "对比度", control: "number", group: "appearance", hint: "1 为原样", constraints: { min: 0, max: 2, step: 0.05 } },
+  { key: "saturation", label: "饱和度", control: "number", group: "appearance", hint: "1 为原样", constraints: { min: 0, max: 2, step: 0.05 } },
   { key: "locked", label: "锁定", control: "switch", group: "behavior" },
   { key: "hidden", label: "隐藏", control: "switch", group: "behavior" },
 ] satisfies readonly (FieldSpec & { key: ImageFieldKey })[];

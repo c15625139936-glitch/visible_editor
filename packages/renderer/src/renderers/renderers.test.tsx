@@ -90,6 +90,60 @@ describe("元素渲染器输出", () => {
     expect(markup).not.toContain("position:absolute");
   });
 
+  it("T50：缺省时不写 borderRadius / border / filter（老文档渲染不变）", () => {
+    const element = createElement("image", { src: "https://cdn.test/a.png" }, { id: "i2" });
+    const markup = renderContent(element);
+    expect(markup).not.toContain("border-radius");
+    expect(markup).not.toContain("border:");
+    expect(markup).not.toContain("filter:");
+  });
+
+  it("T50：圆角按短边换算成 px（0.25 × min(576, 192) = 48px）", () => {
+    // 1920 宽画布；transform.height 也乘画布**宽**（toPixelRect 的口径），
+    // 所以 0.3 × 0.1 得到 576 × 192 像素，短边 192
+    const element = createElement(
+      "image",
+      {
+        src: "https://cdn.test/a.png",
+        radius: 0.25,
+        transform: { x: 0.1, y: 0.1, width: 0.3, height: 0.1, rotation: 0 },
+      },
+      { id: "i3" },
+    );
+    const markup = renderContent(element);
+    expect(markup).toContain("border-radius:48px");
+  });
+
+  it("T50：边框用 box-sizing:border-box，元素尺寸不被撑大", () => {
+    const element = createElement(
+      "image",
+      { src: "https://cdn.test/a.png", borderWidth: 4, borderColor: "#FF0000" },
+      { id: "i4" },
+    );
+    const markup = renderContent(element);
+    expect(markup).toContain("border:4px solid #FF0000");
+    expect(markup).toContain("box-sizing:border-box");
+  });
+
+  it("T50：滤镜三项合成一条 filter，只有偏离 1 才写", () => {
+    const element = createElement(
+      "image",
+      { src: "https://cdn.test/a.png", brightness: 0.8, contrast: 1.2, saturation: 0 },
+      { id: "i5" },
+    );
+    const markup = renderContent(element);
+    expect(markup).toContain("filter:brightness(0.8) contrast(1.2) saturate(0)");
+    // 全 1 等于没滤镜
+    const plain = renderContent(
+      createElement(
+        "image",
+        { src: "https://cdn.test/a.png", brightness: 1, contrast: 1, saturation: 1 },
+        { id: "i6" },
+      ),
+    );
+    expect(plain).not.toContain("filter:");
+  });
+
   it("video 输出 muted 与 poster，preload 默认 auto、playsinline，且不出现循环属性", () => {
     const element = createElement(
       "video",

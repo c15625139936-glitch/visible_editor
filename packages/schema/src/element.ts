@@ -47,12 +47,34 @@ const TextElement = z.strictObject({
   style: TextStyle,
 });
 
+/**
+ * 图片的静态视觉（T50，PRD E-02「圆角、边框、亮度/对比/饱和度」）。
+ *
+ * 四个字段全部 **optional 且平铺**，不用 `border: {...}` 这种嵌套对象，理由是嵌套一旦
+ * optional，Inspector 改其中一个子项就要"先把父对象造出来"，而 `setFieldValue` 只认
+ * 已存在的路径——用户会得到一个点不动的控件。平铺之后每个键都是独立路径，
+ * 写哪个都不牵动别的键，缺省值由渲染侧兜（`?? 0` / `?? 1`）。
+ *
+ * 缺省语义：没写 = 没有圆角、没有边框、滤镜为恒等（1），所以老文档渲染不变。
+ */
+const IMAGE_RADIUS = z.number().min(0).max(0.5);
+const IMAGE_BORDER_WIDTH = z.number().min(0).max(50);
+/** 滤镜系数：1 = 原样，0 = 全黑/全灰，2 = 加倍 */
+const IMAGE_FILTER_FACTOR = z.number().min(0).max(2);
+
 const ImageElement = z.strictObject({
   ...baseFields,
   type: z.literal("image"),
   src: z.url(),
   fit: z.enum(["cover", "contain", "fill"]).default("cover"),
   alt: z.string().max(300).optional(),
+  /** 圆角：相对**短边**的比例（0.5 即胶囊/正圆），与 shape.radius 同一口径 */
+  radius: IMAGE_RADIUS.optional(),
+  borderWidth: IMAGE_BORDER_WIDTH.optional(),
+  borderColor: HexColor.optional(),
+  brightness: IMAGE_FILTER_FACTOR.optional(),
+  contrast: IMAGE_FILTER_FACTOR.optional(),
+  saturation: IMAGE_FILTER_FACTOR.optional(),
 });
 
 const VideoElement = z.strictObject({
