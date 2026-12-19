@@ -23,6 +23,8 @@ import {
   shareUrl,
 } from "./share-flow.ts";
 import { CANVAS_LOCK_REASON, canvasAspectLabel, canvasSizeLabel } from "./canvas-info.ts";
+import type { ProjectState } from "./project-state.ts";
+import { ProjectStateChip } from "./project-state-chip.tsx";
 
 const BAR_STYLE: CSSProperties = {
   position: "relative",
@@ -64,6 +66,11 @@ export interface TopBarProps {
   readonly onMoveToTrash?: (() => void) | undefined;
   /** 第一次点击后按钮改成这句，制造「再点一次才生效」的确认语义 */
   readonly moveToTrashLabel?: string | undefined;
+  /**
+   * T47 项目连接态。缺省（只连了部分 source 的旧调用方）按"已连接"渲染，
+   * 不会平白多出一个「未连接项目」。
+   */
+  readonly projectState?: ProjectState | undefined;
 }
 
 export function TopBar(props: TopBarProps): ReactNode {
@@ -404,9 +411,17 @@ export function TopBar(props: TopBarProps): ReactNode {
           {exportNote}
         </span>
       )}
+      {/*
+        T47：原来这里恒定写「保存状态：未接入」，连上云端项目时也这么写——
+        是同一类"界面说了假话"。改成按连接态说话，真实保存进度仍由右下角的
+        SaveStatusBadge 负责，顶栏只回答"接没接上"。
+      */}
       <span data-role="editor-topbar-save" style={{ ...MUTED_STYLE, ...SPACER_STYLE }}>
-        保存状态：未接入
+        {props.projectState === undefined || props.projectState.connected
+          ? "保存状态：已接入"
+          : "保存状态：未接入"}
       </span>
+      {props.projectState === undefined ? null : <ProjectStateChip state={props.projectState} />}
     </header>
   );
 }

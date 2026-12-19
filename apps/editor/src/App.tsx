@@ -16,6 +16,7 @@ import type { TrashListingItem } from "./app-provider.tsx";
 import { INITIAL_DOC } from "./fixture.ts";
 import type { DocSource, DocSourceReason } from "./doc-source.ts";
 import { describeDocSource } from "./doc-source-notice.ts";
+import { projectStateOf } from "./project-state.ts";
 import type { NoticeTone } from "./doc-source-notice.ts";
 import {
   TemplateGallery,
@@ -421,6 +422,15 @@ export function App(props: AppProps): ReactNode {
   const [assetsOpen, setAssetsOpen] = useState(false);
   /** 第一次点只改文案，再点一次才真的删：apps/editor 没有 confirm 组件，确认态就地做 */
   const [trashConfirm, setTrashConfirm] = useState(false);
+  /**
+   * T47：地址里有没有一个非空的 project 参数。
+   * `?project=`（空串）与"没有这个参数"等价——`readProjectId` 两种情况都退回 "demo"，
+   * 所以这里也按"没有"算，否则状态会与 `no-project-param` 的判定对不上。
+   */
+  const [hasProjectParam] = useState<boolean>(() => {
+    const value = new URLSearchParams(window.location.search).get("project");
+    return value !== null && value !== "";
+  });
 
   const pickTemplate = useCallback((id: TemplateId): void => {
     setActiveDoc(newDocFromTemplate(id));
@@ -462,6 +472,7 @@ export function App(props: AppProps): ReactNode {
         <CommandErrorNotice />
         <div style={TOP_STYLE}>
           <TopBar
+            projectState={projectStateOf({ source, reason, hasProjectParam })}
             onNew={() => {
               setGalleryOpen(true);
             }}
