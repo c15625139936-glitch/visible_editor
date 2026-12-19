@@ -16,6 +16,7 @@ import type { CSSProperties, ReactNode } from "react";
 import type { AnimatableProperty, Canvas, Element, Scene } from "@repo/schema";
 import { getElementRenderer } from "./renderers";
 import { toAnimatedRect, type PixelRect } from "./geometry";
+import { clamp01, round4 } from "./progress";
 
 /** 单个元素的求值结果。与 @repo/engine 的 ResolvedElement 结构一致，刻意不 import */
 export interface RenderedElement {
@@ -146,6 +147,9 @@ export function SceneRenderer(props: SceneRendererProps): ReactNode {
         const rect = animate
           ? toAnimatedRect(element.transform, canvas, overrides)
           : toAnimatedRect(element.transform, canvas, {});
+        // 擦除（T54）：0–1 的进度翻译成从左往右的 clip-path。挂在元素框上而不是内容里，
+        // 这样圆角、边框、滤镜一起被揭开；缺省不写，老文档的 style 一字不变。
+        const wipe = animate && overrides.wipe !== undefined ? clamp01(overrides.wipe) : undefined;
         const frameStyle: CSSProperties = {
           position: "absolute",
           left: rect.left,
@@ -156,6 +160,9 @@ export function SceneRenderer(props: SceneRendererProps): ReactNode {
           transformOrigin: "center",
           // X06 只做 opacity 覆盖；几何覆盖归 geometry，不在这里叠加第二次
           opacity: overrides.opacity ?? element.opacity,
+          ...(wipe === undefined || wipe >= 1
+            ? {}
+            : { clipPath: `inset(0 ${String(round4((1 - wipe) * 100))}% 0 0)` }),
         };
 
         // 已注册的类型走渲染器，未注册的一律灰块兜底（包含 type:"group" 这类未来成员）

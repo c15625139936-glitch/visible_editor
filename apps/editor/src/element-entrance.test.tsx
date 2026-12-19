@@ -60,6 +60,15 @@ function makeDoc(): Doc {
             timing: { start: 0, duration: 2000 },
             style: { fontSize: 32, align: "left" },
           },
+          {
+            id: "img1",
+            type: "image",
+            name: "图",
+            src: "https://example.com/a.png",
+            fit: "cover",
+            transform: { x: 0.1, y: 0.7, width: 0.3, height: 0.2, rotation: 0 },
+            timing: { start: 0, duration: 2000 },
+          },
         ],
         audio: [],
         animations: [],
@@ -76,13 +85,13 @@ function DocProbe(): null {
   return null;
 }
 
-function mount(doc: Doc): void {
+function mount(doc: Doc, selectedId = "txt1"): void {
   docRef = null;
   act(() => {
     root?.render(
       createElement(EditorProvider, {
         initialDoc: doc,
-        initialSelectedId: "txt1",
+        initialSelectedId: selectedId,
         children: createElement("div", null, createElement(DocProbe), createElement(InspectorPanel)),
       }),
     );
@@ -112,10 +121,32 @@ function undo(): void {
 }
 
 describe("T53 入场动画（右栏）", () => {
-  it("选中元素后右栏出现 8 个预设按钮与「清除」", () => {
+  it("选中文字元素后右栏出现全部预设按钮与「清除」", () => {
     mount(makeDoc());
     expect(presetButtons()).toHaveLength(ENTRANCE_PRESETS.length);
     expect(container.querySelector('[data-role="entrance-clear"]')).not.toBeNull();
+  });
+
+  it("图片元素没有「打字机」（没有字可打），但保留其余预设", () => {
+    mount(makeDoc(), "img1");
+    expect(presetButtons()).toHaveLength(ENTRANCE_PRESETS.length - 1);
+    expect(container.querySelector('[data-preset="typewriter"]')).toBeNull();
+    expect(container.querySelector('[data-preset="wipe"]')).not.toBeNull();
+  });
+
+  it("点「擦除」：wipe 轨落库（0 → 1）", () => {
+    mount(makeDoc());
+    clickPreset("wipe");
+    expect(tracks().map((track) => track.property)).toEqual(["wipe"]);
+    expect(tracks()[0]?.keyframes.map((frame) => frame.value)).toEqual([0, 1]);
+  });
+
+  it("点「打字机」：文字元素落 reveal 轨，一次 Ctrl+Z 清空", () => {
+    mount(makeDoc());
+    clickPreset("typewriter");
+    expect(tracks().map((track) => track.property)).toEqual(["reveal"]);
+    undo();
+    expect(tracks()).toHaveLength(0);
   });
 
   it("点「淡入」：opacity 轨落库（0 → 元素透明度），一次 Ctrl+Z 清空", () => {

@@ -99,6 +99,43 @@ describe("DocSchema", () => {
     }
   });
 
+  it("T54：wipe / reveal 可以当轨的 property（它们没有对应元素字段，但动画覆盖表要用）", () => {
+    const input = validDoc();
+    input.scenes[0]!.animations = [
+      {
+        targetId: "title_1",
+        property: "wipe",
+        keyframes: [
+          { t: 0, value: 0, easing: "easeOut" },
+          { t: 600, value: 1, easing: "easeOut" },
+        ],
+      },
+      {
+        targetId: "title_1",
+        property: "reveal",
+        keyframes: [
+          { t: 0, value: 0, easing: "easeOut" },
+          { t: 600, value: 1, easing: "easeOut" },
+        ],
+      },
+    ];
+    const result = safeParseDoc(input);
+    expect(result.success).toBe(true);
+
+    // 反例：不在枚举里的属性名照样拒
+    input.scenes[0]!.animations = [
+      {
+        targetId: "title_1",
+        property: "blur" as never,
+        keyframes: [
+          { t: 0, value: 0, easing: "linear" },
+          { t: 600, value: 1, easing: "linear" },
+        ],
+      },
+    ];
+    expect(safeParseDoc(input).success).toBe(false);
+  });
+
   it("未知字段被 strict 拒绝", () => {
     const input = { ...validDoc(), unexpected: true } as unknown;
     const result = safeParseDoc(input);

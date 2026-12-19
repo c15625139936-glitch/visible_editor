@@ -33,7 +33,9 @@ export type EntrancePresetId =
   | "slide-right"
   | "zoom-in"
   | "zoom-out"
-  | "spin";
+  | "spin"
+  | "wipe"
+  | "typewriter";
 
 export interface EntrancePreset {
   readonly id: EntrancePresetId;
@@ -53,6 +55,8 @@ export const ENTRANCE_PRESETS: readonly EntrancePreset[] = [
   { id: "zoom-in", label: "放大", hint: "从 0.6 倍绕中心放大到原尺寸" },
   { id: "zoom-out", label: "缩小", hint: "从 1.4 倍绕中心收回到原尺寸" },
   { id: "spin", label: "旋转", hint: "逆时针 90° 转回正向" },
+  { id: "wipe", label: "擦除", hint: "从左往右揭开，像有人拿着板擦往后擦" },
+  { id: "typewriter", label: "打字机", hint: "一个字一个字打出来（只对文字元素）" },
 ];
 
 export const ENTRANCE_DEFAULT_MS = 600;
@@ -122,6 +126,12 @@ export function planEntrance(
       return [track("scale", 1.4, 1, d)];
     case "spin":
       return [track("rotation", rotation - 90, rotation, d)];
+    case "wipe":
+      // 0 → 1 的进度，具体翻成什么样式归渲染器（clip-path inset）
+      return [track("wipe", 0, 1, d)];
+    case "typewriter":
+      // 非文字元素没有"字"可打：返回空轨，UI 也不给它这个按钮（双保险，防外部调用）
+      return element.type === "text" ? [track("reveal", 0, 1, d)] : [];
   }
 }
 
@@ -143,6 +153,8 @@ export const ENTRANCE_OWNED_PROPERTIES: readonly AnimatableProperty[] = [
   "y",
   "scale",
   "rotation",
+  "wipe",
+  "reveal",
 ];
 
 export type EntranceCommand = AnimationAddCommand | AnimationRemoveCommand;

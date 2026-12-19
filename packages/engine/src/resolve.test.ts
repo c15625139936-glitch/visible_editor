@@ -207,3 +207,45 @@ describe("T49 hidden：作者隐藏折进 visible", () => {
     expect(snapshot.elements.map((r) => r.element.id)).toEqual(["h1", "v1"]);
   });
 });
+
+/**
+ * T54：`wipe` / `reveal` 不是 Transform 字段，也没有 Element 静态值，
+ * 完全靠 resolve 的覆盖表送进渲染器。这里钉住"引擎不认识这两个名字也不需要认识"——
+ * sampleTracks 按 property 通用采样，加进枚举就有值，任何白名单过滤都会在渲染侧变成"永远 1"。
+ */
+describe("T54 wipe / reveal 采样", () => {
+  it("wipe / reveal 与 x 一样按关键帧插值", () => {
+    const element = makeTextElement("t54", 1, { start: 0, duration: 2000 });
+    const scene: Scene = {
+      id: "s-t54",
+      name: "T54",
+      duration: 2000,
+      background: "#FFFFFF",
+      elements: [element],
+      audio: [],
+      animations: [
+        {
+          targetId: "t54",
+          property: "wipe",
+          keyframes: [
+            { t: 0, value: 0, easing: "linear" },
+            { t: 1000, value: 1, easing: "linear" },
+          ],
+        },
+        {
+          targetId: "t54",
+          property: "reveal",
+          keyframes: [
+            { t: 0, value: 0, easing: "linear" },
+            { t: 2000, value: 1, easing: "linear" },
+          ],
+        },
+      ],
+    };
+
+    expect(resolveScene(scene, 500).elements[0]?.props.wipe).toBeCloseTo(0.5, 12);
+    expect(resolveScene(scene, 500).elements[0]?.props.reveal).toBeCloseTo(0.25, 12);
+    // 末帧后夹平，不外插
+    expect(resolveScene(scene, 1500).elements[0]?.props.wipe).toBe(1);
+  });
+});

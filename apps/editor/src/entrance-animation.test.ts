@@ -41,9 +41,9 @@ function trackOf(property: string, animations: readonly AnimationTrack[]): Anima
 }
 
 describe("T53 入场预设：展开成关键帧", () => {
-  it("8 个预设齐、id 不重、每个都有中文名与说明", () => {
-    expect(ENTRANCE_PRESETS).toHaveLength(8);
-    expect(new Set(ENTRANCE_PRESETS.map((preset) => preset.id)).size).toBe(8);
+  it("10 个预设齐、id 不重、每个都有中文名与说明", () => {
+    expect(ENTRANCE_PRESETS).toHaveLength(10);
+    expect(new Set(ENTRANCE_PRESETS.map((preset) => preset.id)).size).toBe(10);
     for (const preset of ENTRANCE_PRESETS) {
       expect(preset.label.length).toBeGreaterThan(0);
       expect(preset.hint.length).toBeGreaterThan(0);
@@ -94,6 +94,29 @@ describe("T53 入场预设：展开成关键帧", () => {
         { t: 600, value: 0 },
       ],
     });
+  });
+
+  it("擦除：wipe 0 → 1，时长同样受夹取", () => {
+    expect(planEntrance("wipe", makeElement())[0]).toEqual({
+      property: "wipe",
+      keyframes: [
+        { t: 0, value: 0, easing: "easeOut" },
+        { t: 600, value: 1, easing: "easeOut" },
+      ],
+    });
+  });
+
+  it("打字机：文字元素写 reveal 0 → 1；非文字元素返回空（没有字可打）", () => {
+    expect(planEntrance("typewriter", makeElement())[0]?.property).toBe("reveal");
+    const image = createElement(
+      "image",
+      {
+        src: "https://example.com/a.png",
+        transform: { x: 0.1, y: 0.1, width: 0.5, height: 0.5, rotation: 0 },
+      },
+      { id: "img1" },
+    );
+    expect(planEntrance("typewriter", image)).toEqual([]);
   });
 
   it("元素自己在场时长比 600 短时，动画被夹到元素时长（否则永远演不完）", () => {
@@ -172,6 +195,8 @@ describe("T53 入场预设：落库命令", () => {
     const commands = planEntranceCommands("fade", element, scene(others));
     expect(commands.map((command) => command.property)).toEqual(["opacity"]);
     expect(ENTRANCE_OWNED_PROPERTIES).not.toContain("width");
+    expect(ENTRANCE_OWNED_PROPERTIES).toContain("wipe");
+    expect(ENTRANCE_OWNED_PROPERTIES).toContain("reveal");
   });
 
   it("清除：只删这个元素现存的轨，空手时不发命令", () => {
@@ -198,6 +223,35 @@ describe("T53 入场预设：落库命令", () => {
       { kind: "animation.remove", sceneId: "s1", elementId: "el1", property: "y" },
     ]);
     expect(planClearEntranceCommands(element, scene())).toEqual([]);
+  });
+
+  it("换回数值预设时擦除轨被清掉（wipe 也在接管清单里）", () => {
+    const element = makeElement();
+    const existing: AnimationTrack = {
+      targetId: "el1",
+      property: "wipe",
+      keyframes: [
+        { t: 0, value: 0, easing: "easeOut" },
+        { t: 600, value: 1, easing: "easeOut" },
+      ],
+    };
+    expect(
+      planEntranceCommands("fade", element, scene([existing])).map(
+        (command) => `${command.kind}:${command.property}`,
+      ),
+    ).toEqual(["animation.remove:wipe", "animation.add:opacity"]);
+  });
+
+  it("打字机打到图片元素上：不发任何命令（空轨即空计划）", () => {
+    const image = createElement(
+      "image",
+      {
+        src: "https://example.com/a.png",
+        transform: { x: 0.1, y: 0.1, width: 0.5, height: 0.5, rotation: 0 },
+      },
+      { id: "img1" },
+    );
+    expect(planEntranceCommands("typewriter", image, scene())).toEqual([]);
   });
 
   it("每条命令都指向同一个元素与场景", () => {

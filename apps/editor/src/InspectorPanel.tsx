@@ -495,7 +495,10 @@ export function InspectorPanel(): ReactNode {
           </button>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1, 4px)" }}>
-          {ENTRANCE_PRESETS.map((preset) => (
+          {ENTRANCE_PRESETS.filter(
+            // 打字机只对文字元素有意义；其余元素连按钮都不出现，免得点了没反应
+            (preset) => preset.id !== "typewriter" || selectedElement.type === "text",
+          ).map((preset) => (
             <button
               key={preset.id}
               type="button"

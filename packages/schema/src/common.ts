@@ -52,7 +52,8 @@ export type Timing = z.infer<typeof Timing>;
 /**
  * 可动画属性枚举。`AnimationTrack.property` 与 `element-spec` 的 `FieldSpec.animatable`
  * 都从这里取，避免字面量在两处各写一份而漂移（见 CHG-007）。
- * 其中 `scale` 不对应 `Transform` 字段，由 engine 求值时按等比缩放派生。
+ * 其中 `scale` 不对应 `Transform` 字段，由 engine 求值时按等比缩放派生；
+ * `wipe` / `reveal` 同样没有对应字段，只有动画覆盖表能提供（T54）。
  */
 export const AnimatableProperty = z.enum([
   "x",
@@ -62,6 +63,20 @@ export const AnimatableProperty = z.enum([
   "rotation",
   "opacity",
   "scale",
+  /**
+   * 擦除进度 0–1（T54）。0 = 完全没露出来，1 = 完整。渲染侧翻译成
+   * `clip-path: inset(0 (1-p)·100% 0 0)`——从左往右揭开。
+   *
+   * 为什么进这个枚举：它就是一个随时间变化的数，与 opacity 一样是"给渲染器的
+   * 覆盖量"，进枚举之后关键帧、缓动、预设、撤销全都不用另造一套。代价是它不对应
+   * `Element` 上的任何字段（同 `scale`），只能由动画覆盖表提供，元素静态值里没有它。
+   */
+  "wipe",
+  /**
+   * 逐字显示进度 0–1（T54）。只对文字元素有意义：0 = 一个字都不显示，1 = 全部。
+   * 渲染侧按 `round(text.length · p)` 取前 n 个字。
+   */
+  "reveal",
 ]);
 
 export type AnimatableProperty = z.infer<typeof AnimatableProperty>;
