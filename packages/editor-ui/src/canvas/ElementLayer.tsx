@@ -22,10 +22,18 @@
  */
 import { useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, CSSProperties, ReactNode } from "react";
+import { getElementSpec } from "@repo/element-spec";
 import type { Canvas, Scene } from "@repo/schema";
 import { SceneRenderer, toPixelRect, type PixelRect, type RenderSnapshot } from "@repo/renderer";
 import { SelectionBox, type ResizeDragPayload, type RotateDragPayload } from "./SelectionBox";
-import { resizeRotatedRect, resizeRect, snapResizeEdges, type HandleAnchor, type ResizeRect } from "./resize";
+import {
+  lockAspect,
+  resizeRotatedRect,
+  resizeRect,
+  snapResizeEdges,
+  type HandleAnchor,
+  type ResizeRect,
+} from "./resize";
 import { SNAP_THRESHOLD_REL } from "./snap";
 import { snapAngle, snapOrthogonal } from "./rotate";
 import type { CanvasMetrics, RelativeDelta } from "./hit-test";
@@ -148,11 +156,19 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
     const dy = payload.dyPx / scale;
     const minSize = canvas.width * 0.02;
     const rotation = element.transform.rotation;
+    // T51：图片角手柄默认保持比例，Shift 解锁。边手柄不锁——拖边本来就是要拉伸。
+    // 比例只在起拖那一刻取一次（start.rect），拖到一半改宽高不会让比例漂移。
+    const aspectLocked =
+      getElementSpec(element.type)?.capabilities.aspectLock === true &&
+      payload.shiftKey !== true &&
+      start.anchor.fx !== 0.5 &&
+      start.anchor.fy !== 0.5;
+    const aspect = aspectLocked ? start.rect.width / start.rect.height : undefined;
     // 旋转元素走绕中心、保对角的换算；轴对齐吸附对旋转框不成立，这一刀先关掉
     const candidate =
       rotation === 0
-        ? resizeRect(start.rect, start.anchor, dx, dy, { minSize })
-        : resizeRotatedRect(start.rect, start.anchor, dx, dy, rotation, { minSize });
+        ? resizeRect(start.rect, start.anchor, dx, dy, { minSize, aspect })
+        : resizeRotatedRect(start.rect, start.anchor, dx, dy, rotation, { minSize, aspect });
     const others = scene.elements
       .filter((item) => item.id !== selectedId)
       .map((item) => toCanvasPx(item.transform));
@@ -163,13 +179,23 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
             bounds: { x: [0, canvas.width], y: [0, canvas.height] },
           })
         : { rect: candidate, guides: { x: [], y: [] } };
+    // 吸附改的是单边，改完必然破比例。吸上的那条边说了算，另一边按比例跟过去——
+    // 否则会出"参考线亮了但形状变了"的假象。两轴同时吸上时以宽度为准。
+    const finalRect =
+      aspect === undefined
+        ? snapped.rect
+        : snapped.guides.x.length > 0
+          ? lockAspect(snapped.rect, start.anchor, aspect, "width", { minSize })
+          : snapped.guides.y.length > 0
+            ? lockAspect(snapped.rect, start.anchor, aspect, "height", { minSize })
+            : snapped.rect;
     setPreview({
       id: selectedId,
       rect: {
-        left: snapped.rect.x,
-        top: snapped.rect.y,
-        width: snapped.rect.width,
-        height: snapped.rect.height,
+        left: finalRect.x,
+        top: finalRect.y,
+        width: finalRect.width,
+        height: finalRect.height,
         rotation: element.transform.rotation,
       },
     });
@@ -178,10 +204,10 @@ export function ElementLayer(props: ElementLayerProps): ReactNode {
       resizeStartRef.current = null;
       setPreview(null);
       onResizeEnd?.(selectedId, {
-        x: snapped.rect.x / canvas.width,
-        y: snapped.rect.y / canvas.height,
-        width: snapped.rect.width / canvas.width,
-        height: snapped.rect.height / canvas.width,
+        x: finalRect.x / canvas.width,
+        y: finalRect.y / canvas.height,
+        width: finalRect.width / canvas.width,
+        height: finalRect.height / canvas.width,
       });
     }
   }

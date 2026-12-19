@@ -45,7 +45,10 @@ export interface ResizeDragPayload {
   /** 屏幕 px 位移；除以 scale 与画布尺寸的换算归宿主 */
   readonly dxPx: number;
   readonly dyPx: number;
+  /** Alt = 关掉边缘吸附（宿主用） */
   readonly altKey: boolean;
+  /** Shift = 解锁等比（T51：图片默认按住比例缩，Shift 才允许自由拉伸） */
+  readonly shiftKey: boolean;
   readonly phase: "move" | "end";
 }
 
@@ -102,6 +105,7 @@ export function SelectionBox(props: SelectionBoxProps): ReactNode {
       dxPx: event.clientX - drag.x,
       dyPx: event.clientY - drag.y,
       altKey: event.altKey,
+      shiftKey: event.shiftKey,
       phase: "move",
     });
   }
@@ -119,6 +123,7 @@ export function SelectionBox(props: SelectionBoxProps): ReactNode {
       dxPx: event.clientX - drag.x,
       dyPx: event.clientY - drag.y,
       altKey: event.altKey,
+      shiftKey: event.shiftKey,
       phase: "end",
     });
   }

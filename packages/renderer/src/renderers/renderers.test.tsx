@@ -90,6 +90,56 @@ describe("元素渲染器输出", () => {
     expect(markup).not.toContain("position:absolute");
   });
 
+  it("T52：有 crop 时套一层裁切窗，图被放大平移进去", () => {
+    const element = createElement(
+      "image",
+      { src: "https://cdn.test/a.png", crop: { x: 0.5, y: 0.5, width: 0.5, height: 0.5 } },
+      { id: "i7" },
+    );
+    const markup = renderContent(element);
+    // 窗口：overflow:hidden 才裁得掉
+    expect(markup).toContain('data-role="element-image-crop"');
+    expect(markup).toContain("overflow:hidden");
+    // 图仍是唯一的 element-image，且放大到 200% 并左上各退 100%
+    expect(markup).toContain('data-role="element-image"');
+    expect(markup).toContain("width:200%");
+    expect(markup).toContain("height:200%");
+    expect(markup).toContain("left:-100%");
+    expect(markup).toContain("top:-100%");
+    expect(markup).toContain("max-width:none");
+  });
+
+  it("T52：没有 crop 时不出现裁切窗（结构与 T50 一致）", () => {
+    const markup = renderContent(
+      createElement("image", { src: "https://cdn.test/a.png" }, { id: "i8" }),
+    );
+    expect(markup).not.toContain("element-image-crop");
+    expect(markup).not.toContain("overflow:hidden");
+  });
+
+  it("T52：圆角与边框挂在裁切窗上，不挂在被放大的图上", () => {
+    const element = createElement(
+      "image",
+      {
+        src: "https://cdn.test/a.png",
+        radius: 0.1,
+        borderWidth: 2,
+        borderColor: "#00FF00",
+        crop: { x: 0, y: 0, width: 0.5, height: 0.5 },
+        transform: { x: 0.1, y: 0.1, width: 0.3, height: 0.1, rotation: 0 },
+      },
+      { id: "i9" },
+    );
+    const markup = renderContent(element);
+    // 0.1 × min(576, 192) = 19.2px，落在窗口的 style 上
+    const wrapperEnd = markup.indexOf('<img data-role="element-image"');
+    const wrapper = markup.slice(0, wrapperEnd);
+    expect(wrapper).toContain("border-radius:19.2px");
+    expect(wrapper).toContain("border:2px solid #00FF00");
+    // 图上不该再带圆角（会跟着放大倍数跑偏）
+    expect(markup.slice(wrapperEnd)).not.toContain("border-radius");
+  });
+
   it("T50：缺省时不写 borderRadius / border / filter（老文档渲染不变）", () => {
     const element = createElement("image", { src: "https://cdn.test/a.png" }, { id: "i2" });
     const markup = renderContent(element);

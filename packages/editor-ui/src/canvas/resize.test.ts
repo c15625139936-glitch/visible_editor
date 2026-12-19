@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resizeRotatedRect,
-  resizeRect, snapResizeEdges } from "./resize";
+import { lockAspect, resizeRotatedRect, resizeRect, snapResizeEdges, type ResizeRect } from "./resize";
 
 const R = { x: 0.1, y: 0.1, width: 0.1, height: 0.1 };
 const MIN = { minSize: 0.02 };
@@ -121,5 +120,90 @@ describe("snapResizeEdges（被拖边吸附）", () => {
     const out = resizeRotatedRect({ x: 0, y: 0, width: 100, height: 50 }, { fx: 1, fy: 1 }, -400, -400, 45);
     expect(out.width).toBeGreaterThan(0);
     expect(out.height).toBeGreaterThan(0);
+  });
+});
+
+describe("等比缩放（T51，E-02「默认等比缩放可解锁拉伸」）", () => {
+  // 800×200 的横条：宽高比 4
+  const bar: ResizeRect = { x: 100, y: 100, width: 800, height: 200 };
+  const aspect = bar.width / bar.height;
+
+  it("四个角都保持比例，且对角钉住不动", () => {
+    const cases = [
+      { anchor: { fx: 1, fy: 1 }, dx: 40, dy: 5 },
+      { anchor: { fx: 0, fy: 0 }, dx: -40, dy: -5 },
+      { anchor: { fx: 1, fy: 0 }, dx: 40, dy: -5 },
+      { anchor: { fx: 0, fy: 1 }, dx: -40, dy: 5 },
+    ] as const;
+    for (const { anchor, dx, dy } of cases) {
+      const next = resizeRect(bar, anchor, dx, dy, { aspect });
+      expect(next.width / next.height).toBeCloseTo(aspect, 6);
+    }
+    // 右下角拖：左上角不动
+    const br = resizeRect(bar, { fx: 1, fy: 1 }, 40, 5, { aspect });
+    expect(br.x).toBe(100);
+    expect(br.y).toBe(100);
+    // 左上角拖：右下角不动
+    const tl = resizeRect(bar, { fx: 0, fy: 0 }, -40, -5, { aspect });
+    expect(tl.x + tl.width).toBeCloseTo(900, 6);
+    expect(tl.y + tl.height).toBeCloseTo(300, 6);
+  });
+
+  it("主导轴按变化幅度判：横条往右下拖 50px 各一轴，高度变化更大 → 宽度跟着高度走", () => {
+    // 宽 +50 = +6.25%，高 +50 = +25%：高度是主导轴，宽度应变成 250×4 = 1000
+    const next = resizeRect(bar, { fx: 1, fy: 1 }, 50, 50, { aspect });
+    expect(next.height).toBeCloseTo(250, 6);
+    expect(next.width).toBeCloseTo(1000, 6);
+  });
+
+  it("边手柄不锁比例（那正是解锁拉伸的姿势）", () => {
+    const right = resizeRect(bar, { fx: 1, fy: 0.5 }, 80, 0, { aspect });
+    expect(right.width).toBe(880);
+    expect(right.height).toBe(200);
+    const bottom = resizeRect(bar, { fx: 0.5, fy: 1 }, 0, 80, { aspect });
+    expect(bottom.width).toBe(800);
+    expect(bottom.height).toBe(280);
+  });
+
+  it("缩到最小仍保持比例：两边一起被最小边长兜住，不会压成畸形", () => {
+    const next = resizeRect(bar, { fx: 1, fy: 1 }, -2000, -2000, { aspect, minSize: 20 });
+    expect(next.width / next.height).toBeCloseTo(aspect, 6);
+    expect(next.width).toBeGreaterThanOrEqual(20 - 1e-9);
+    expect(next.height).toBeGreaterThanOrEqual(20 - 1e-9);
+  });
+
+  it("aspect 非法（0 / NaN / 负数）视为没开等比，行为与不传一致", () => {
+    for (const bad of [0, -3, Number.NaN]) {
+      const next = resizeRect(bar, { fx: 1, fy: 1 }, 40, 5, { aspect: bad });
+      expect(next).toEqual({ x: 100, y: 100, width: 840, height: 205 });
+    }
+  });
+
+  it("旋转元素同样保持比例（局部轴换算后仍然锁）", () => {
+    const next = resizeRotatedRect(bar, { fx: 1, fy: 1 }, 40, 30, 30, { aspect });
+    expect(next.width / next.height).toBeCloseTo(aspect, 6);
+  });
+
+  it("lockAspect：吸附后按被吸住的那一轴反推另一轴，另一轴不留偏差", () => {
+    // 宽度被吸到 900 → 高度必须是 225（260 那点杂值应被丢掉）
+    const fixedW = lockAspect({ x: 100, y: 100, width: 900, height: 260 }, { fx: 1, fy: 1 }, aspect, "width");
+    expect(fixedW.width).toBe(900);
+    expect(fixedW.height).toBeCloseTo(225, 6);
+    expect(fixedW.x).toBe(100);
+    expect(fixedW.y).toBe(100);
+    // 高度被吸到 180 → 宽度必须是 720（900 那点杂值应被丢掉）
+    const fixedH = lockAspect({ x: 100, y: 100, width: 900, height: 180 }, { fx: 1, fy: 1 }, aspect, "height");
+    expect(fixedH.height).toBe(180);
+    expect(fixedH.width).toBeCloseTo(720, 6);
+  });
+
+  it("lockAspect：左/上角时反推后仍让对角钉住", () => {
+    const snapped = { x: 260, y: 180, width: 640, height: 220 };
+    const next = lockAspect(snapped, { fx: 0, fy: 0 }, aspect, "width");
+    expect(next.width).toBe(640);
+    expect(next.height).toBeCloseTo(160, 6);
+    // 右下角（260+640, 180+220）不动
+    expect(next.x + next.width).toBeCloseTo(900, 6);
+    expect(next.y + next.height).toBeCloseTo(400, 6);
   });
 });

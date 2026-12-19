@@ -42,10 +42,19 @@ import {
 } from "@repo/editor-ui";
 import type { DocCommand } from "@repo/editor-core";
 import { uniqueElementId } from "@repo/editor-core";
+import { getElementSpec } from "@repo/element-spec";
 import { useEditor } from "./app-provider.tsx";
 import { gridSnapSteps } from "./view-pref.ts";
 import { planMediaInsertion } from "./asset-insert.ts";
 import { ASSET_DRAG_TYPE, decodeAssetDragPayload, toAssetMediaLike } from "./asset-drop.ts";
+import {
+  composeCrop,
+  FULL_CROP,
+  isFullCrop,
+  type CropPick,
+} from "@repo/editor-ui";
+import type { CropRect } from "@repo/schema";
+import { CropOverlay } from "./crop-overlay.tsx";
 import { idsWithinMarquee, marqueeRect, type MarqueeRect } from "./marquee.ts";
 import { sameTransform } from "./value-guards.ts";
 
@@ -103,6 +112,8 @@ export function CanvasArea(props: CanvasAreaProps = {}): ReactNode {
     applyDocCommands,
     assets,
     reportCommandError,
+    cropElementId,
+    endCrop,
   } = useEditor();
 
   const snapshot = useMemo(() => resolveScene(scene, EDIT_LOCAL_T), [scene]);
@@ -123,6 +134,11 @@ export function CanvasArea(props: CanvasAreaProps = {}): ReactNode {
    * 改动（另一标签页保存、撤销）在打字途中抽走光标。
    */
   const [editing, setEditing] = useState<{ readonly id: string; readonly value: string } | null>(null);
+  /**
+   * T52 裁剪态里"这一刀"选中的可见区区段；`null` = 还没拖。
+   * 与 `cropElementId` 不同：那个是"在裁剪模式里"，这个是"本次拖出了哪一块"。
+   */
+  const [cropPick, setCropPick] = useState<CropPick | null>(null);
 
   // T30-fix-1：scale 只有一个来源——本区容器的实测宽高。
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -235,6 +251,38 @@ export function CanvasArea(props: CanvasAreaProps = {}): ReactNode {
       ["transform.y", y],
     ]);
   };
+
+  /**
+   * T52 裁剪目标：只有"在裁剪态"且选中的就是它、且元素还活着时才画浮层。
+   * 能力位从 spec 读（`croppable`），不在这里判类型。
+   */
+  const cropTarget =
+    cropElementId === null
+      ? null
+      : (() => {
+          if (selectedElementId !== cropElementId) return null;
+          const element = scene.elements.find((item) => item.id === cropElementId);
+          if (element === undefined || element.type !== "image") return null;
+          if (getElementSpec(element.type)?.capabilities.croppable !== true) return null;
+          return element;
+        })();
+  const cropBox = cropTarget === null ? null : elementBox(cropTarget);
+
+  /**
+   * 应用裁剪：把"这一刀"复合进已有 crop（在已裁过的图上再裁一刀 = 再乘一次），
+   * 结果等于整图就把字段删掉（不存 `{0,0,1,1}` 这种"没裁的裁剪"）。
+   */
+  function applyCrop(): void {
+    if (cropTarget === null || cropPick === null) return;
+    const next: CropRect = composeCrop(cropTarget.crop ?? FULL_CROP, cropPick);
+    const value: CropRect | undefined = isFullCrop(next) ? undefined : next;
+    applyDocCommands(
+      [{ kind: "element.patch", sceneId: scene.id, elementId: cropTarget.id, path: "crop", value }],
+      "element.patch",
+    );
+    setCropPick(null);
+    endCrop();
+  }
 
   /** 旋转手柄松手：一次写入 transform.rotation（吸附已在 ElementLayer 里做） */
   const handleRotateEnd = (id: string, rotation: number): void => {
@@ -468,6 +516,35 @@ export function CanvasArea(props: CanvasAreaProps = {}): ReactNode {
             onResizeEnd={handleResizeEnd}
             onRotateEnd={handleRotateEnd}
           />
+
+          {cropTarget === null || cropBox === null ? null : (
+            <CropOverlay
+              rect={{
+                left: cropBox.x,
+                top: cropBox.y,
+                width: cropBox.width,
+                height: cropBox.height,
+                rotation: cropTarget.transform.rotation,
+              }}
+              crop={cropTarget.crop}
+              pick={cropPick}
+              onPick={setCropPick}
+              onApply={applyCrop}
+              onCancel={() => {
+                setCropPick(null);
+                endCrop();
+              }}
+              onReset={() => {
+                // 重置只删字段、留在裁剪态：用户可能想"从头再裁一刀"
+                setCropPick(null);
+                applyDocCommands(
+                  [{ kind: "element.patch", sceneId: scene.id, elementId: cropTarget.id, path: "crop", value: undefined }],
+                  "element.patch",
+                );
+              }}
+              scale={view.scale}
+            />
+          )}
 
           {selectedElementIds.map((id) => {
             if (id === selectedElementId) return null;

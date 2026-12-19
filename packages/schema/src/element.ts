@@ -62,6 +62,27 @@ const IMAGE_BORDER_WIDTH = z.number().min(0).max(50);
 /** 滤镜系数：1 = 原样，0 = 全黑/全灰，2 = 加倍 */
 const IMAGE_FILTER_FACTOR = z.number().min(0).max(2);
 
+/**
+ * 框内裁剪窗口（E-02 第四项）：**原图归一化坐标**里的可见矩形，`x/y/width/height` 都是 0–1。
+ *
+ * 存"看原图哪一块"而不是存"放大了多少"：放大倍数与位移会随元素尺寸变化而失效，
+ * 而源矩形与元素尺寸无关——同一份裁剪贴到任何尺寸的框里都对。
+ * `x + width` / `y + height` 必须 ≤ 1（不能裁到图外），留 1e-6 容差吃掉浮点抖动。
+ */
+export const CROP_MIN_SIZE = 0.02;
+const CROP_EPS = 1e-6;
+export const CropRect = z
+  .strictObject({
+    x: z.number().min(0).max(1),
+    y: z.number().min(0).max(1),
+    width: z.number().min(CROP_MIN_SIZE).max(1),
+    height: z.number().min(CROP_MIN_SIZE).max(1),
+  })
+  .refine((crop) => crop.x + crop.width <= 1 + CROP_EPS && crop.y + crop.height <= 1 + CROP_EPS, {
+    message: "裁剪窗口超出原图范围：x + width 与 y + height 都必须 ≤ 1",
+  });
+export type CropRect = z.infer<typeof CropRect>;
+
 const ImageElement = z.strictObject({
   ...baseFields,
   type: z.literal("image"),
@@ -75,6 +96,8 @@ const ImageElement = z.strictObject({
   brightness: IMAGE_FILTER_FACTOR.optional(),
   contrast: IMAGE_FILTER_FACTOR.optional(),
   saturation: IMAGE_FILTER_FACTOR.optional(),
+  /** 框内裁剪：只看原图的这一块；缺省 = 整图 */
+  crop: CropRect.optional(),
 });
 
 const VideoElement = z.strictObject({

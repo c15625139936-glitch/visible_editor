@@ -9,7 +9,12 @@ import type { FieldSpec } from "../types";
 export type ImageFieldKey =
   | keyof ImageElement
   | `transform.${keyof ImageElement["transform"]}`
-  | `timing.${keyof ImageElement["timing"]}`;
+  | `timing.${keyof ImageElement["timing"]}`
+  | `crop.${keyof NonNullable<ImageElement["crop"]>}`;
+
+/** 裁剪窗口的四个数字只在"真的裁过"之后才出现——没有 crop 就点不动控件 */
+const cropWhen = (el: { type: string; crop?: unknown }): boolean =>
+  el.type === "image" && el.crop !== undefined;
 
 const fields = [
   { key: "transform.x", label: "水平位置", control: "slider", group: "layout", unit: "%", animatable: "x", constraints: { min: 0, max: 1, step: 0.001 } },
@@ -33,6 +38,23 @@ const fields = [
   { key: "brightness", label: "亮度", control: "number", group: "appearance", hint: "1 为原样", constraints: { min: 0, max: 2, step: 0.05 } },
   { key: "contrast", label: "对比度", control: "number", group: "appearance", hint: "1 为原样", constraints: { min: 0, max: 2, step: 0.05 } },
   { key: "saturation", label: "饱和度", control: "number", group: "appearance", hint: "1 为原样", constraints: { min: 0, max: 2, step: 0.05 } },
+  {
+    key: "crop.x", label: "裁剪 左", control: "number", group: "appearance",
+    hint: "原图归一化坐标（0–1），一般不用手改", constraints: { min: 0, max: 1, step: 0.01 },
+    when: cropWhen,
+  },
+  {
+    key: "crop.y", label: "裁剪 上", control: "number", group: "appearance",
+    constraints: { min: 0, max: 1, step: 0.01 }, when: cropWhen,
+  },
+  {
+    key: "crop.width", label: "裁剪 宽", control: "number", group: "appearance",
+    constraints: { min: 0.02, max: 1, step: 0.01 }, when: cropWhen,
+  },
+  {
+    key: "crop.height", label: "裁剪 高", control: "number", group: "appearance",
+    constraints: { min: 0.02, max: 1, step: 0.01 }, when: cropWhen,
+  },
   { key: "locked", label: "锁定", control: "switch", group: "behavior" },
   { key: "hidden", label: "隐藏", control: "switch", group: "behavior" },
 ] satisfies readonly (FieldSpec & { key: ImageFieldKey })[];
@@ -47,6 +69,8 @@ export const imageSpec = defineElementSpec<ImageElement>({
     textEditable: false,
     timingEditable: true,
     nestable: false,
+    aspectLock: true,
+    croppable: true,
   },
   fields,
   createDefault: () => ({

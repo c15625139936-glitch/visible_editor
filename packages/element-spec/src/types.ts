@@ -99,6 +99,16 @@ export interface ElementCapability {
   timingEditable: boolean;
   /** 能否作为其它元素的子节点（一期仅 group 用，元素本身不支持嵌套） */
   nestable: boolean;
+  /**
+   * 缩放时是否默认保持长宽比（T51，PRD E-02「默认等比缩放可解锁拉伸」）。
+   *
+   * 放在 capabilities 而不是在画布层写 `element.type === "image"`：视图层不许按
+   * 元素种类分支（canvas 目录有 grep 门禁盯着）。图片/视频这类"内容有固有构图"的
+   * 元素该锁，形状与文字不该锁。
+   */
+  aspectLock?: boolean;
+  /** 能否框内裁剪（T52，PRD E-02）。有 `crop` 字段的元素才可以。 */
+  croppable?: boolean;
 }
 
 /**

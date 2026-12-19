@@ -33,6 +33,14 @@ export interface ResizeResult {
 export interface ResizeOptions {
   /** 最小边长，单位与传入坐标一致；相对值空间默认 0.02 */
   readonly minSize?: number | undefined;
+  /**
+   * 等比缩放（T51，PRD E-02「默认等比缩放可解锁拉伸」）：要保持的 `width / height`。
+   *
+   * 只对**角手柄**生效：边手柄在定义上就是"单轴拉伸"，想保住比例只能顺手改另一轴，
+   * 那会让"拖右边"变成"还在长高"，手感与本意都错。所以解锁拉伸有两个姿势——
+   * 拖边手柄，或按住 Shift 拖角手柄。
+   */
+  readonly aspect?: number | undefined;
 }
 
 export interface SnapBounds {
@@ -53,6 +61,41 @@ const DEFAULT_BOUNDS: SnapBounds = { x: [0, 1], y: [0, 1] };
 function minSizeOf(options?: ResizeOptions): number {
   const value = options?.minSize ?? DEFAULT_MIN_SIZE;
   return value > 0 ? value : DEFAULT_MIN_SIZE;
+}
+
+/** 角手柄：两个轴都被拖动 */
+function isCorner(anchor: HandleAnchor): boolean {
+  return anchor.fx !== 0.5 && anchor.fy !== 0.5;
+}
+
+/**
+ * 等比收敛（T51）：保留"变化幅度更大"的那一轴，另一轴按比例推出来。
+ *
+ * 按变化幅度（相对比例）而不是绝对增量选主导轴：元素原本 800×100 时，拖角往右下
+ * 各 50px，高度变化 50% 才是主意图，宽度只变了 6%——按增量选会把主导轴判反。
+ */
+function fitAspect(
+  size: { width: number; height: number },
+  base: { width: number; height: number },
+  aspect: number,
+  min: number,
+): { width: number; height: number } {
+  let { width, height } = size;
+  const baseW = base.width > 0 ? base.width : 1;
+  const baseH = base.height > 0 ? base.height : 1;
+  const dw = Math.abs(width / baseW - 1);
+  const dh = Math.abs(height / baseH - 1);
+  if (dw >= dh) {
+    height = width / aspect;
+  } else {
+    width = height * aspect;
+  }
+  if (width < min || height < min) {
+    const k = Math.max(min / width, min / height);
+    width *= k;
+    height *= k;
+  }
+  return { width, height };
 }
 
 /**
@@ -98,6 +141,16 @@ export function resizeRect(
   } else if (anchor.fy === 1) {
     height = rect.height + dy;
     if (height < min) height = min;
+  }
+
+  const aspect = options?.aspect;
+  if (aspect !== undefined && Number.isFinite(aspect) && aspect > 0 && isCorner(anchor)) {
+    const fitted = fitAspect({ width, height }, rect, aspect, min);
+    width = fitted.width;
+    height = fitted.height;
+    // 对角保持不动：左/上被拖时从右边/下边反推，否则左边/上边本身不动
+    if (anchor.fx === 0) x = rect.x + rect.width - width;
+    if (anchor.fy === 0) y = rect.y + rect.height - height;
   }
 
   return { x, y, width, height };
@@ -179,6 +232,39 @@ export function snapResizeEdges(
 }
 
 /**
+ * 吸附之后把比例补回来（T51）。
+ *
+ * 边缘吸附改的是**单边**，改完必然破比例，而"吸上了但形状变了"是假象——
+ * 所以这里让被吸附的那条边说了算，另一条边按比例跟过去。
+ * 调用方据 `guides` 判断哪一轴刚被吸上（两轴都吸上时以宽度为准）。
+ */
+export function lockAspect(
+  rect: ResizeRect,
+  anchor: HandleAnchor,
+  aspect: number,
+  fixed: "width" | "height",
+  options?: ResizeOptions,
+): ResizeRect {
+  if (!Number.isFinite(aspect) || aspect <= 0) return rect;
+  const min = minSizeOf(options);
+  // 这里**不走** fitAspect：那一版会按"变化幅度更大"重挑主导轴，而吸附已经指定了
+  // 哪一轴说了算，再挑一次会让被吸住的那条边自己跑掉，吸附白做。
+  let width = fixed === "width" ? rect.width : rect.height * aspect;
+  let height = fixed === "width" ? rect.width / aspect : rect.height;
+  if (width < min || height < min) {
+    const k = Math.max(min / width, min / height);
+    width *= k;
+    height *= k;
+  }
+  return {
+    x: anchor.fx === 0 ? rect.x + rect.width - width : rect.x,
+    y: anchor.fy === 0 ? rect.y + rect.height - height : rect.y,
+    width,
+    height,
+  };
+}
+
+/**
  * 旋转元素的缩放（T16-d）：把指针位移换到元素局部轴，再把「对角 / 对边中点」钉在世界上。
  *
  * `rect` 是元素**未旋转时**的画布 px 矩形（left/top 为盒子左上角），`rotationDeg` 为
@@ -212,6 +298,13 @@ export function resizeRotatedRect(
   let height = rect.height + sy * localY;
   if (width < min) width = min;
   if (height < min) height = min;
+
+  const aspect = options?.aspect;
+  if (aspect !== undefined && Number.isFinite(aspect) && aspect > 0 && sx !== 0 && sy !== 0) {
+    const fitted = fitAspect({ width, height }, rect, aspect, min);
+    width = fitted.width;
+    height = fitted.height;
+  }
 
   const cx = rect.x + rect.width / 2;
   const cy = rect.y + rect.height / 2;

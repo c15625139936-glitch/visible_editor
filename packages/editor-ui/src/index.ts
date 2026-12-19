@@ -134,7 +134,22 @@ export type {
   SnapRect,
   SnapSpacing,
 } from "./canvas/snap.ts";
-export { resizeRotatedRect, resizeRect, snapResizeEdges } from "./canvas/resize.ts";
+export {
+  lockAspect,
+  resizeRotatedRect,
+  resizeRect,
+  snapResizeEdges,
+} from "./canvas/resize.ts";
+export {
+  composeCrop,
+  cropFromCorners,
+  FULL_CROP,
+  FULL_PICK,
+  isFullCrop,
+  MIN_CROP,
+  pickToPercent,
+} from "./canvas/crop.ts";
+export type { CropPick } from "./canvas/crop.ts";
 export type { HandleAnchor, ResizeGuides, ResizeOptions, ResizeRect, ResizeResult, ResizeSnapOptions } from "./canvas/resize.ts";
 export { angleFromCenter, normalizeDeg, rotationFromDrag, snapAngle, snapOrthogonal } from "./canvas/rotate.ts";
 

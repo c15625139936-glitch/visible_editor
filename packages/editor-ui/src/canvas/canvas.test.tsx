@@ -440,7 +440,8 @@ describe("目录边界", () => {
   it("canvas 目录不出现元素样式：绘制属于 renderer", () => {
     const sources = sourcesIn(canvasDir);
     // 先确认扫到了东西，空目录会让这条门禁永远绿
-    expect(sources.length).toBe(7);
+    // T52 起 canvas 目录多了 crop.ts（纯几何，不含样式字面量），故 8
+    expect(sources.length).toBe(8);
     const banned: readonly { label: string; pattern: RegExp }[] = [
       { label: "色值字面量", pattern: /#[0-9a-fA-F]{3,8}/ },
       { label: "color 声明", pattern: /\bcolor\s*:/ },

@@ -22,6 +22,7 @@ import {
   readKeyframeValue,
 } from "@repo/editor-ui";
 import { uniqueElementId } from "@repo/editor-core";
+import { getElementSpec } from "@repo/element-spec";
 import { useEditor } from "./app-provider.tsx";
 
 const PANEL_STYLE: CSSProperties = {
@@ -150,6 +151,9 @@ export function InspectorPanel(): ReactNode {
     selectedElementId,
     select,
     selectMany,
+    cropElementId,
+    startCrop,
+    endCrop,
   } = useEditor();
 
   const keyframe =
@@ -515,6 +519,22 @@ export function InspectorPanel(): ReactNode {
         >
           {selectedElement.locked ? "解锁" : "锁定"}
         </button>
+        {getElementSpec(selectedElement.type)?.capabilities.croppable === true ? (
+          <button
+            type="button"
+            data-role="element-crop"
+            data-cropping={cropElementId === elementId ? "true" : "false"}
+            title="进入裁剪：在元素框里拖一块区域，只有那一块留下；再拖一刀会继续往里裁"
+            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+            onClick={() => {
+              // 再点一次退出（同一个按钮开/关），避免"进了裁剪不知道怎么出去"
+              if (cropElementId === elementId) endCrop();
+              else startCrop(elementId);
+            }}
+          >
+            {cropElementId === elementId ? "退出裁剪" : "裁剪"}
+          </button>
+        ) : null}
         <button
           type="button"
           data-role="element-hide"

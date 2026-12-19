@@ -115,6 +115,12 @@ export interface EditorContextValue {
   selectedAudioId: string | null;
   /** 选中 / 取消选中一条音频条（单击时间轴音频块触发） */
   selectAudio: (target: { readonly sceneId: string; readonly audioId: string } | null) => void;
+  /** T52 裁剪态：正在裁剪的元素 id；null = 不在裁剪 */
+  cropElementId: string | null;
+  /** 进入裁剪态（右栏「裁剪」按钮）；同一时刻只裁一个元素 */
+  startCrop: (elementId: string) => void;
+  /** 退出裁剪态：应用、取消、点别处都走它 */
+  endCrop: () => void;
   /** T33-c 2a 保存状态；未注入 saveTarget 时为 null（界面不展示保存徽标） */
   saveStatus: AutosaveStatus | null;
   /** T33-c 2b 冲突时服务器版本号；无冲突为 null */
@@ -235,6 +241,8 @@ export function EditorProvider({
   );
   const [selectedKeyframe, setSelectedKeyframe] = useState<KeyframeSelection | null>(null);
   /** TML-10b2：选中的音频条（只存 id，本体每次从 doc 查，避免持有副本） */
+  /** T52：裁剪态只活在 UI 里，不进文档、不进历史（应用时才落一条 element.patch） */
+  const [cropElementId, setCropElementId] = useState<string | null>(null);
   const [selectedAudio, setSelectedAudio] = useState<{
     readonly sceneId: string;
     readonly audioId: string;
@@ -268,6 +276,12 @@ export function EditorProvider({
   }, [doc, selectedSceneId]);
 
   // 集合里残留的失效 id（元素被删 / 换文档 / 换场景）要清掉，否则多选命令会找到不存在的目标
+  // 裁剪态跟着选中走：换了元素 / 取消选中 / 元素被删，都要退出，
+  // 否则浮层会挂在一个已不属于当前选中的框上
+  useEffect(() => {
+    if (cropElementId !== null && cropElementId !== selectedElementId) setCropElementId(null);
+  }, [cropElementId, selectedElementId]);
+
   useEffect(() => {
     if (selectedElementIds.length === 0) return;
     const alive = selectedElementIds.filter((id) => findElement(scene, id) !== undefined);
@@ -748,6 +762,14 @@ export function EditorProvider({
     selectedElements,
   ]);
 
+  const startCrop = useCallback((elementId: string): void => {
+    setCropElementId(elementId);
+  }, []);
+
+  const endCrop = useCallback((): void => {
+    setCropElementId(null);
+  }, []);
+
   const selectKeyframe = useCallback((target: KeyframeSelection | null): void => {
     setSelectedKeyframe(target);
   }, []);
@@ -775,6 +797,9 @@ export function EditorProvider({
       select,
       selectToggle,
       selectMany,
+      cropElementId,
+      startCrop,
+      endCrop,
       selectedKeyframe,
       selectKeyframe,
       selectedAudioId: selectedAudio === null ? null : selectedAudio.audioId,
@@ -812,6 +837,9 @@ export function EditorProvider({
       select,
       selectToggle,
       selectMany,
+      cropElementId,
+      startCrop,
+      endCrop,
       selectedKeyframe,
       selectKeyframe,
       selectedAudio,
