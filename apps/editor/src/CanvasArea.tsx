@@ -31,6 +31,7 @@ import { resolveScene } from "@repo/engine";
 import {
   ElementLayer,
   snapMove,
+  type SnapLine,
   Viewport,
   clamp01,
   fitScale,
@@ -51,7 +52,8 @@ const EDIT_LOCAL_T = 0;
 
 /** 吸附阈值（相对单位）：画布短边的 0.8% */
 const SNAP_THRESHOLD_REL = 0.008;
-const EMPTY_GUIDES: { readonly x: readonly number[]; readonly y: readonly number[] } = { x: [], y: [] };
+/** T48a：参考线改成扁平列表（每条自带 axis/kind），一次吸附可能同时命中多条 */
+const EMPTY_GUIDES: readonly SnapLine[] = [];
 
 /** 小于这个尺寸的框选视为误触（画布 px），不做选择也不改集合 */
 const MARQUEE_MIN_PX = 2;
@@ -90,7 +92,7 @@ export function CanvasArea(): ReactNode {
   } = useEditor();
 
   const snapshot = useMemo(() => resolveScene(scene, EDIT_LOCAL_T), [scene]);
-  const [guides, setGuides] = useState<{ readonly x: readonly number[]; readonly y: readonly number[] }>(EMPTY_GUIDES);
+  const [guides, setGuides] = useState<readonly SnapLine[]>(EMPTY_GUIDES);
   const dragRef = useRef<DragAccum | null>(null);
 
   // 框选：ref 是几何真值（pointerup 读到的是最新一帧），state 只负责画
@@ -202,7 +204,7 @@ export function CanvasArea(): ReactNode {
     });
     const x = clamp01(rawX + snapped.dx);
     const y = clamp01(rawY + snapped.dy);
-    setGuides({ x: snapped.guides.x, y: snapped.guides.y });
+    setGuides(snapped.guides);
     patchFields(acc.id, [
       ["transform.x", x],
       ["transform.y", y],
@@ -528,36 +530,40 @@ export function CanvasArea(): ReactNode {
             />
           )}
 
-          {guides.x.map((line) => (
+          {/*
+            T48a：参考线一次可能多条，且分两类——
+            实线是边对齐，虚线是中位对齐（画布中线或两元素中心线）。
+            用同一条 data-role 保留既有选择器；data-kind 给 e2e/样式用。
+          */}
+          {guides.map((line) => (
             <div
-              key={`gx:${String(line)}`}
+              key={`${line.axis}:${line.kind}:${String(line.position)}`}
               data-role="editor-snap-guide"
-              data-axis="x"
-              style={{
-                position: "absolute",
-                left: `${String(line * canvas.width)}px`,
-                top: 0,
-                width: 1,
-                height: "100%",
-                background: MARQUEE_STROKE,
-                pointerEvents: "none",
-              }}
-            />
-          ))}
-          {guides.y.map((line) => (
-            <div
-              key={`gy:${String(line)}`}
-              data-role="editor-snap-guide"
-              data-axis="y"
-              style={{
-                position: "absolute",
-                top: `${String(line * canvas.height)}px`,
-                left: 0,
-                width: "100%",
-                height: 1,
-                background: MARQUEE_STROKE,
-                pointerEvents: "none",
-              }}
+              data-axis={line.axis}
+              data-kind={line.kind}
+              style={
+                line.axis === "x"
+                  ? {
+                      position: "absolute",
+                      left: `${String(line.position * canvas.width)}px`,
+                      top: 0,
+                      width: 0,
+                      height: "100%",
+                      borderLeft:
+                        line.kind === "center" ? `1px dashed ${MARQUEE_STROKE}` : `1px solid ${MARQUEE_STROKE}`,
+                      pointerEvents: "none",
+                    }
+                  : {
+                      position: "absolute",
+                      top: `${String(line.position * canvas.height)}px`,
+                      left: 0,
+                      width: "100%",
+                      height: 0,
+                      borderTop:
+                        line.kind === "center" ? `1px dashed ${MARQUEE_STROKE}` : `1px solid ${MARQUEE_STROKE}`,
+                      pointerEvents: "none",
+                    }
+              }
             />
           ))}
         </div>
