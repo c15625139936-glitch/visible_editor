@@ -1,0 +1,1134 @@
+diff --git a/apps/editor/src/AssetsPanel.tsx b/apps/editor/src/AssetsPanel.tsx
+index f574100..4954e18 100644
+--- a/apps/editor/src/AssetsPanel.tsx
++++ b/apps/editor/src/AssetsPanel.tsx
+@@ -14,6 +14,10 @@
+  *
+  * 为什么插入必须走一条命令：这样 `Ctrl+z` 一次撤掉整条音频。也不要拿签名 URL 当 `src`——
+  * 它五分钟就过期，写进 doc 会让作品之后静默（见 docs 122）。
++ *
++ * 拖进画布（`CAN-01`）：图片/视频的卡片可拖。面板现在是**全屏遮罩浮层**，画布在它下面，
++ * 所以要拖到画布上必须临时让浮层"穿透"——`dragstart` 时给遮罩挂 `pointerEvents: none`
++ * 并把底色收掉，`dragend`/`drop` 复原。不这么做的话，`drop` 永远落在遮罩上，画布收不到。
+  */
+ import { useCallback, useEffect, useState } from "react";
+ import type { ReactNode } from "react";
+@@ -28,6 +32,7 @@ import {
+   planMediaInsertion,
+ } from "./asset-insert.ts";
+ import { isThumbnailable } from "./asset-thumb.ts";
++import { ASSET_DRAG_TYPE, encodeAssetDragPayload, type AssetDragPayload } from "./asset-drop.ts";
+ import { planAssetUpload } from "./asset-upload.ts";
+ 
+ /**
+@@ -92,6 +97,14 @@ const THUMB_BOX_STYLE = {
+ 
+ const MUTED = { color: "var(--color-text-muted)" } as const;
+ 
++/** 机器读法（`data-asset-kind`）：给测试与 e2e 用，别把中文当标识 */
++function kindToken(mimeType: string): "image" | "audio" | "video" | "other" {
++  if (mimeType.startsWith("image/")) return "image";
++  if (mimeType.startsWith("audio/")) return "audio";
++  if (mimeType.startsWith("video/")) return "video";
++  return "other";
++}
++
+ /** 类型读法：列表里要一眼分出音频/图片/视频，MIME 二级类型太细 */
+ function kindLabel(mimeType: string): string {
+   if (mimeType.startsWith("video/")) return "视频";
+@@ -149,10 +162,36 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+   const { items, thumbs, loading, error, busy, onInsert, onRemove, onUpload, onClose } = props;
+   /** 待确认删除的素材 id；null 表示没有确认态 */
+   const [confirming, setConfirming] = useState<string | null>(null);
++  /** 正在拖素材：此时遮罩必须"穿透"，否则 drop 全被浮层吃掉，画布一次也收不到 */
++  const [dragging, setDragging] = useState(false);
++
++  /**
++   * 手势结束的兜底：`dragend` 一定会在拖拽源上触发（无论成功与否），`drop` 只是提前一点。
++   * 两个都听，任何一个先到就把穿透收回来——不然拖到一半按 Esc 取消，浮层会一直穿透下去。
++   */
++  useEffect(() => {
++    if (!dragging) return;
++    const stop = (): void => {
++      setDragging(false);
++    };
++    window.addEventListener("dragend", stop);
++    window.addEventListener("drop", stop);
++    return () => {
++      window.removeEventListener("dragend", stop);
++      window.removeEventListener("drop", stop);
++    };
++  }, [dragging]);
++
+   return (
+     <div
+       data-role="assets-overlay"
+-      style={OVERLAY_STYLE}
++      data-dragging={dragging ? "true" : "false"}
++      style={
++        dragging
++          ? // 穿透态：底色收掉（让用户看见画布），指针事件放给下面的画布
++            { ...OVERLAY_STYLE, background: "transparent", pointerEvents: "none" }
++          : OVERLAY_STYLE
++      }
+       onMouseDown={(event) => {
+         // 点遮罩关闭：面板是浮层，点外面就该退出，不需要专门去够右上角的「关闭」
+         if (event.target === event.currentTarget) onClose();
+@@ -224,8 +263,37 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+ 
+       {items.length === 0 ? null : (
+         <div style={GRID_STYLE}>
+-          {items.map((asset) => (
+-            <div key={asset.id} data-role="asset-row" data-asset-id={asset.id} style={CARD_STYLE}>
++          {items.map((asset) => {
++            // 只有图片/视频能拖上画布：音频的落点在时间轴（按钮），拖它没有意义
++            const draggable = !busy && (asset.mimeType.startsWith("image/") || asset.mimeType.startsWith("video/"));
++            const payload: AssetDragPayload = {
++              id: asset.id,
++              fileName: asset.fileName,
++              mimeType: asset.mimeType,
++              width: asset.width,
++              height: asset.height,
++            };
++            return (
++            <div
++              key={asset.id}
++              data-role="asset-row"
++              data-asset-id={asset.id}
++              data-asset-kind={kindToken(asset.mimeType)}
++              draggable={draggable}
++              onDragStart={(event) => {
++                if (!draggable) {
++                  event.preventDefault();
++                  return;
++                }
++                event.dataTransfer.setData(ASSET_DRAG_TYPE, encodeAssetDragPayload(payload));
++                event.dataTransfer.effectAllowed = "copy";
++                setDragging(true);
++              }}
++              onDragEnd={() => {
++                setDragging(false);
++              }}
++              style={{ ...CARD_STYLE, cursor: draggable ? "grab" : "default" }}
++            >
+               <div style={THUMB_BOX_STYLE}>
+                 <Thumb url={isThumbnailable(asset.mimeType) ? thumbs[asset.id] : undefined} kind={kindLabel(asset.mimeType)} />
+               </div>
+@@ -287,7 +355,8 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
+                 </button>
+               </div>
+             </div>
+-          ))}
++            );
++          })}
+         </div>
+       )}
+       </div>
+diff --git a/apps/editor/src/CanvasArea.tsx b/apps/editor/src/CanvasArea.tsx
+index a80ac58..54678cb 100644
+--- a/apps/editor/src/CanvasArea.tsx
++++ b/apps/editor/src/CanvasArea.tsx
+@@ -22,7 +22,11 @@
+  */
+ import { useLayoutEffect, useMemo, useRef, useState } from "react";
+ import type { CSSProperties, ReactNode } from "react";
+-import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
++import type {
++  DragEvent as ReactDragEvent,
++  MouseEvent as ReactMouseEvent,
++  PointerEvent as ReactPointerEvent,
++} from "react";
+ import { resolveScene } from "@repo/engine";
+ import {
+   ElementLayer,
+@@ -35,7 +39,10 @@ import {
+   type ViewportTransform,
+ } from "@repo/editor-ui";
+ import type { DocCommand } from "@repo/editor-core";
++import { uniqueElementId } from "@repo/editor-core";
+ import { useEditor } from "./app-provider.tsx";
++import { planMediaInsertion } from "./asset-insert.ts";
++import { ASSET_DRAG_TYPE, decodeAssetDragPayload, toAssetMediaLike } from "./asset-drop.ts";
+ import { idsWithinMarquee, marqueeRect, type MarqueeRect } from "./marquee.ts";
+ import { sameTransform } from "./value-guards.ts";
+ 
+@@ -78,6 +85,8 @@ export function CanvasArea(): ReactNode {
+     selectMany,
+     patchFields,
+     applyDocCommands,
++    assets,
++    reportCommandError,
+   } = useEditor();
+ 
+   const snapshot = useMemo(() => resolveScene(scene, EDIT_LOCAL_T), [scene]);
+@@ -321,6 +330,67 @@ export function CanvasArea(): ReactNode {
+     flushDrag(event);
+   };
+ 
++  /**
++   * 素材拖入（`CAN-01`）：唯一入口是"素材 id"，几何全部交给 `planMediaInsertion`——
++   * 与素材库的「插入画布」按钮同一份口径（80% 装框、居中、contain）。两条入口各算一遍
++   * 尺寸的话，同一个素材点进去和拖进去会不一样大，而用户无从解释谁对。
++   *
++   * 只认我们自己的 MIME：从桌面拖一个 png 进来拿不到素材 id，`src` 只能是 `blob:` 临时地址。
++   */
++  const [dropActive, setDropActive] = useState(false);
++
++  const handleDragOver = (event: ReactDragEvent<HTMLDivElement>): void => {
++    if (!event.dataTransfer.types.includes(ASSET_DRAG_TYPE)) return;
++    // 不 preventDefault 浏览器就认为这里不是放置区，drop 事件永远不会来
++    event.preventDefault();
++    event.dataTransfer.dropEffect = "copy";
++    setDropActive(true);
++  };
++
++  const handleDragLeave = (event: ReactDragEvent<HTMLDivElement>): void => {
++    // 从容器挪到子元素也会触发 dragleave；relatedTarget 还在容器里就不算离开
++    const next = event.relatedTarget;
++    if (next instanceof Node && event.currentTarget.contains(next)) return;
++    setDropActive(false);
++  };
++
++  const handleDrop = (event: ReactDragEvent<HTMLDivElement>): void => {
++    const raw = event.dataTransfer.getData(ASSET_DRAG_TYPE);
++    if (raw === "") return;
++    event.preventDefault();
++    setDropActive(false);
++    const payload = decodeAssetDragPayload(raw);
++    if (payload === null) {
++      reportCommandError("拖入素材", "拖拽数据不完整（可能来自旧页面或别的标签页），重开素材库再拖一次");
++      return;
++    }
++    if (assets === null) {
++      reportCommandError("拖入素材", "素材服务没连上，拿不到素材地址；先确认已登录并选中项目");
++      return;
++    }
++    void assets.url(payload.id).then((res) => {
++      if (!res.ok) {
++        reportCommandError("取素材地址", res.error.message);
++        return;
++      }
++      const plan = planMediaInsertion({
++        scene,
++        canvas,
++        asset: toAssetMediaLike(payload),
++        src: res.data.url,
++        id: uniqueElementId(scene, payload.mimeType.startsWith("video/") ? "video" : "image"),
++      });
++      if (!plan.ok) {
++        reportCommandError("拖入素材", plan.reason);
++        return;
++      }
++      // 一条命令 = 一次历史：Ctrl+Z 一次就把这张图撤掉
++      if (applyDocCommands([{ kind: "element.add", sceneId: scene.id, element: plan.element }], "element.add")) {
++        select(plan.element.id);
++      }
++    });
++  };
++
+   const editingCandidate = editing === null ? undefined : scene.elements.find((item) => item.id === editing.id);
+   const editingElement = editingCandidate !== undefined && editingCandidate.type === "text" ? editingCandidate : null;
+   const editingRect = editingElement === null ? null : elementBox(editingElement);
+@@ -335,7 +405,23 @@ export function CanvasArea(): ReactNode {
+       onPointerMove={handlePointerMove}
+       onPointerUp={handlePointerUp}
+       onDoubleClick={handleDoubleClick}
++      onDragOver={handleDragOver}
++      onDragLeave={handleDragLeave}
++      onDrop={handleDrop}
+     >
++      {dropActive ? (
++        <div
++          data-role="canvas-drop-hint"
++          style={{
++            position: "absolute",
++            inset: 0,
++            border: "2px dashed var(--color-accent, #2563eb)",
++            borderRadius: "4px",
++            pointerEvents: "none",
++            zIndex: 5,
++          }}
++        />
++      ) : null}
+       <Viewport
+         canvasW={canvas.width}
+         canvasH={canvas.height}
+diff --git a/apps/editor/src/asset-drop.test.ts b/apps/editor/src/asset-drop.test.ts
+new file mode 100644
+index 0000000..3008832
+--- /dev/null
++++ b/apps/editor/src/asset-drop.test.ts
+@@ -0,0 +1,63 @@
++/**
++ * `CAN-01` 拖拽载荷的编解码（纯函数）。
++ *
++ * 这一层的价值全在**拒绝**上：拖拽数据是跨进程/跨页面字符串，可能来自旧版本页面、
++ * 别的标签页、或手写测试。坏数据必须变成 `null` 由调用方说人话，而不是猜一个默认值
++ * 让下游报"这条素材没有像素尺寸"——那个错误会嫁给用户。
++ */
++import { describe, expect, it } from "vitest";
++import {
++  ASSET_DRAG_TYPE,
++  decodeAssetDragPayload,
++  encodeAssetDragPayload,
++  toAssetMediaLike,
++  type AssetDragPayload,
++} from "./asset-drop.ts";
++
++const payload: AssetDragPayload = {
++  id: "a1",
++  fileName: "big.png",
++  mimeType: "image/png",
++  width: 3000,
++  height: 2000,
++};
++
++describe("CAN-01 拖拽载荷", () => {
++  it("MIME 是自定义类型，不是 text/plain（否则桌面拖文件会被当成本库素材）", () => {
++    expect(ASSET_DRAG_TYPE).toBe("application/x-visual-editor-asset");
++  });
++
++  it("编码再解码是恒等", () => {
++    expect(decodeAssetDragPayload(encodeAssetDragPayload(payload))).toEqual(payload);
++  });
++
++  it("空串 → null（没写载荷的拖拽，不理）", () => {
++    expect(decodeAssetDragPayload("")).toBeNull();
++  });
++
++  it("坏 JSON → null，不抛", () => {
++    expect(decodeAssetDragPayload("{不是 JSON")).toBeNull();
++    expect(decodeAssetDragPayload("[]")).toBeNull();
++    expect(decodeAssetDragPayload("null")).toBeNull();
++    expect(decodeAssetDragPayload("\"a1\"")).toBeNull();
++  });
++
++  it("缺字段 / 类型不对 → null（含宽度写成字符串这种常见错）", () => {
++    expect(decodeAssetDragPayload(JSON.stringify({ ...payload, id: "" }))).toBeNull();
++    expect(decodeAssetDragPayload(JSON.stringify({ ...payload, fileName: undefined }))).toBeNull();
++    expect(decodeAssetDragPayload(JSON.stringify({ ...payload, mimeType: 3 }))).toBeNull();
++    expect(decodeAssetDragPayload(JSON.stringify({ ...payload, width: "3000" }))).toBeNull();
++    expect(decodeAssetDragPayload(JSON.stringify({ ...payload, height: Number.NaN }))).toBeNull();
++    expect(decodeAssetDragPayload(JSON.stringify({ ...payload, width: -1 }))).toBeNull();
++  });
++
++  it("宽高为 0 仍然是合法载荷：拒绝的理由由装框那层给（它知道画布多大）", () => {
++    const zero = decodeAssetDragPayload(JSON.stringify({ ...payload, width: 0, height: 0 }));
++    expect(zero).not.toBeNull();
++    expect(zero?.width).toBe(0);
++  });
++
++  it("转成装框输入时不带 id/文件名（几何只认类型和宽高）", () => {
++    expect(toAssetMediaLike(payload)).toEqual({ mimeType: "image/png", width: 3000, height: 2000 });
++  });
++});
+diff --git a/apps/editor/src/asset-drop.ts b/apps/editor/src/asset-drop.ts
+new file mode 100644
+index 0000000..2ee4866
+--- /dev/null
++++ b/apps/editor/src/asset-drop.ts
+@@ -0,0 +1,68 @@
++/**
++ * 素材库 → 画布拖拽的载荷编解码（`CAN-01`）。
++ *
++ * 只做一件事：把"拖的是哪条素材"编码成字符串、再解回来。**几何一律不在这里算**——
++ * 落点/缩放全部复用 `asset-insert.ts` 的 `planMediaInsertion`（与「插入画布」按钮同一套
++ * 口径：80% 装框、居中、contain）。两条入口共用一份几何，才不会出现"拖进去的和点进去的
++ * 大小不一样"这种没人能解释的差异。
++ *
++ * 为什么用自定义 MIME 而不是 `text/plain`：从桌面直接拖一个 png 进画布时，浏览器给的是
++ * 裸文件（`Files`），没有素材 id。那种情况下写进 doc 的 `src` 会是一个 `blob:` 临时地址，
++ * 刷新即失效。只认自家 MIME，等于**只有库里已有的素材能拖进来**，`src` 永远是长期公开地址。
++ */
++import type { AssetMediaLike } from "./asset-insert.ts";
++
++/** 拖拽载荷的 MIME：`application/x-` 前缀是自定义类型的惯例，浏览器不会当成文件 */
++export const ASSET_DRAG_TYPE = "application/x-visual-editor-asset";
++
++/**
++ * 拖动中携带的素材信息。
++ *
++ * `width/height` 必须带上：画布侧要立刻知道素材比例（`planMediaInsertion` 的输入），
++ * 而拖拽期间不能异步去查库——`drop` 之后才发请求会错过手势，用户看到的是"掉了没反应"。
++ */
++export type AssetDragPayload = {
++  readonly id: string;
++  readonly fileName: string;
++  readonly mimeType: string;
++  readonly width: number;
++  readonly height: number;
++};
++
++export function encodeAssetDragPayload(payload: AssetDragPayload): string {
++  return JSON.stringify(payload);
++}
++
++/**
++ * 解回载荷。**坏数据一律 `null`，不抛异常、不猜默认值**：
++ * 拖拽数据可能来自旧版本页面、别的标签页、或者被测试工具手写。猜一个 `width=0` 会让
++ * `planMediaInsertion` 报"没有像素尺寸"，那个错误会嫁给用户（"这条素材坏了"），
++ * 而真正的原因是载荷不对——所以这里给的是"拖拽数据不完整"，由调用方原样展示。
++ */
++export function decodeAssetDragPayload(raw: string): AssetDragPayload | null {
++  if (raw === "") return null;
++  let parsed: unknown;
++  try {
++    parsed = JSON.parse(raw);
++  } catch {
++    return null;
++  }
++  if (typeof parsed !== "object" || parsed === null) return null;
++  const record = parsed as Record<string, unknown>;
++  const id = record["id"];
++  const fileName = record["fileName"];
++  const mimeType = record["mimeType"];
++  const width = record["width"];
++  const height = record["height"];
++  if (typeof id !== "string" || id === "") return null;
++  if (typeof fileName !== "string" || fileName === "") return null;
++  if (typeof mimeType !== "string" || mimeType === "") return null;
++  if (typeof width !== "number" || !Number.isFinite(width) || width < 0) return null;
++  if (typeof height !== "number" || !Number.isFinite(height) || height < 0) return null;
++  return { id, fileName, mimeType, width, height };
++}
++
++/** 载荷 → `planMediaInsertion` 要的最小素材形状（`durationMs` 不参与装框，不传） */
++export function toAssetMediaLike(payload: AssetDragPayload): AssetMediaLike {
++  return { mimeType: payload.mimeType, width: payload.width, height: payload.height };
++}
+diff --git a/apps/editor/src/asset-insert.test.ts b/apps/editor/src/asset-insert.test.ts
+index e6f302b..25bde49 100644
+--- a/apps/editor/src/asset-insert.test.ts
++++ b/apps/editor/src/asset-insert.test.ts
+@@ -140,33 +140,93 @@ describe("读数", () => {
+ describe("T38-b 装框：fitRect", () => {
+   const canvas = { width: 1920, height: 1080 };
+ 
+-  it("同比例（16:9）铺满 80% 框", () => {
++  /**
++   * 这一组断言全部落到**像素**上，因为 `height` 在文档里是"× 画布宽"的相对值、不是
++   * "占画布高的比例"。第一版测试只比相对数字，于是把 "height=0.8 当成铺满 80% 高" 的
++   * 错读成了通过——像素上一验，1920×1080 画布里的 16:9 素材会渲染成 1536×1536 的正方形，
++   * 横着溢出画布，正是 CAN-01 要防的"拉伸"。
++   *
++   * 这里不导 `@repo/renderer` 的 `toPixelRect`（editor 不依赖那个包，为一条测试加
++   * workspace 依赖要连带改 lockfile）：下面三行与 `packages/renderer/src/geometry.ts`
++   * 的口径逐字一致——位置各按各轴、**尺寸只按画布宽**。geometry 自己的换算由它包的
++   * `geometry.test.ts` 盯着，这里只借它把相对值翻译成像素。
++   */
++  const px = (rect: { x: number; y: number; width: number; height: number }, c: { width: number; height: number }) => ({
++    left: rect.x * c.width,
++    top: rect.y * c.height,
++    width: rect.width * c.width,
++    height: rect.height * c.width,
++  });
++
++  it("同比例（16:9）：像素 1536×864，比例没变，不越界", () => {
+     const rect = fitRect(1920, 1080, canvas.width, canvas.height);
+-    expect(rect?.width).toBeCloseTo(0.8, 9);
+-    expect(rect?.height).toBeCloseTo(0.8, 9);
+-    expect(rect?.x).toBeCloseTo(0.1, 9);
+-    expect(rect?.y).toBeCloseTo(0.1, 9);
++    expect(rect).not.toBeNull();
++    if (rect === null) return;
++    const box = px(rect, canvas);
++    expect(box.width).toBeCloseTo(1536, 6);
++    expect(box.height).toBeCloseTo(864, 6);
++    expect(box.width / box.height).toBeCloseTo(16 / 9, 9);
++    expect(rect.x).toBeCloseTo(0.1, 9);
++    expect(rect.y).toBeCloseTo(0.1, 9);
+   });
+ 
+-  it("方图：高度先顶满，宽度按比例收回并居中", () => {
++  it("方图：像素 864×864，仍居中", () => {
+     const rect = fitRect(1000, 1000, canvas.width, canvas.height);
+-    expect(rect?.height).toBe(INSERT_BOX_RATIO);
+-    expect(rect?.width).toBeCloseTo(0.45, 6);
+-    expect(rect?.x).toBeCloseTo(0.275, 6);
+-    expect(rect?.y).toBeCloseTo(0.1, 6);
++    if (rect === null) throw new Error("方图不该被拒");
++    const box = px(rect, canvas);
++    expect(box.width).toBeCloseTo(864, 6);
++    expect(box.height).toBeCloseTo(864, 6);
++    expect(rect.x).toBeCloseTo(0.275, 6);
++    expect(rect.y).toBeCloseTo(0.1, 6);
+   });
+ 
+-  it("竖图（9:16）：高度顶满，不会横向铺开", () => {
++  it("竖图（9:16）：高度顶满框，横向不铺开", () => {
+     const rect = fitRect(1080, 1920, canvas.width, canvas.height);
+-    expect(rect?.height).toBe(INSERT_BOX_RATIO);
+-    expect(rect?.width).toBeCloseTo(0.253, 3);
++    if (rect === null) throw new Error("竖图不该被拒");
++    const box = px(rect, canvas);
++    expect(box.height).toBeCloseTo(864, 6);
++    expect(box.width).toBeCloseTo(486, 6);
++    expect(box.height).toBeCloseTo(0.8 * canvas.height, 6);
+   });
+ 
+-  it("超宽图：宽度顶满，高度收窄", () => {
++  it("超宽图：宽度顶满框，高度按比例收窄", () => {
+     const rect = fitRect(4000, 1000, canvas.width, canvas.height);
+-    expect(rect?.width).toBe(INSERT_BOX_RATIO);
+-    // 4:1 的图铺满宽度后高度只有 1536/4=384px，占 1080 的 0.3556
+-    expect(rect?.height).toBeCloseTo(0.3556, 3);
++    if (rect === null) throw new Error("超宽图不该被拒");
++    const box = px(rect, canvas);
++    expect(box.width).toBeCloseTo(1536, 6);
++    expect(box.height).toBeCloseTo(384, 6);
++    // 宽顶满框（0.8×1920=1536）后高度按 4:1 收回：1536/4 = 384px
++    expect(box.height).toBeCloseTo(1536 / (4000 / 1000), 6);
++  });
++
++  it("任意画布比例下都不拉伸：像素宽高比恒等于素材宽高比", () => {
++    const canvases = [
++      { width: 1920, height: 1080 },
++      { width: 640, height: 360 },
++      { width: 1080, height: 1920 },
++      { width: 1000, height: 1000 },
++    ];
++    const assets = [
++      { w: 3000, h: 2000 },
++      { w: 1080, h: 1920 },
++      { w: 800, h: 800 },
++    ];
++    for (const c of canvases) {
++      for (const a of assets) {
++        const rect = fitRect(a.w, a.h, c.width, c.height);
++        if (rect === null) throw new Error("不该被拒");
++        const box = px(rect, c);
++        expect(box.width / box.height).toBeCloseTo(a.w / a.h, 6);
++        // 不越界：左右上下都留得住
++        expect(box.width).toBeLessThanOrEqual(c.width + 1e-9);
++        expect(box.height).toBeLessThanOrEqual(c.height + 1e-9);
++        // schema 硬上限：height 是"×画布宽"的相对值，1 就是画布宽那么多像素
++        expect(rect.height).toBeLessThanOrEqual(1);
++        expect(rect.width).toBeLessThanOrEqual(1);
++        expect(box.left).toBeGreaterThanOrEqual(-1e-9);
++        expect(box.top).toBeGreaterThanOrEqual(-1e-9);
++      }
++    }
+   });
+ 
+   it("宽高有 0 / 非有限数 → null（不猜 16:9）", () => {
+diff --git a/apps/editor/src/asset-insert.ts b/apps/editor/src/asset-insert.ts
+index 2827e60..0d4b4d7 100644
+--- a/apps/editor/src/asset-insert.ts
++++ b/apps/editor/src/asset-insert.ts
+@@ -150,9 +150,18 @@ export interface InsertRect {
+ /**
+  * 把 `assetWidth × assetHeight` 的素材等比装进画布 `INSERT_BOX_RATIO` 的框里，居中。
+  *
+- * 为什么不能只按宽度算：`width/height` 是**相对画布**的比例。同样的 `width=0.8`，
+- * 在 1920×1080 上得到一个 1536px 宽的框，在 1080×1920 上只有 864px 宽。
+- * 所以纵向比例要先换回像素（`× canvasW / canvasH`）再除素材宽高比。
++ * **全程在像素里算，最后才换算成 0–1**。这是本函数第一版的 bug 所在：当时直接用
++ * "相对值"当宽高（`width=ratio`、`height=ratio*canvasAspect/assetAspect`），但
++ * `toPixelRect` 的 `height` 是 `height × canvas.width`（尺寸只按画布宽取等比），
++ * 于是同一组相对值在 1920×1080 上渲染成 1536×1536——正方形被拉成横条并溢出画布底边。
++ * 相对值的 `height` 根本不是"占画布高的比例"，拿它和 `ratio`（占画布宽的比例）直接比
++ * 大小，比较的两边不是同一个量。
++ *
++ * 正确口径：
++ *   frameW = ratio·canvasW, frameH = ratio·canvasH（像素）
++ *   s = min(frameW/aw, frameH/ah)
++ *   W = aw·s, H = ah·s（像素）→ width = W/canvasW，height = H/canvasW
++ *   x = (canvasW−W)/2/canvasW，y = (canvasH−H)/2/canvasH（位置各按各轴）
+  *
+  * 返回 `null` 的情形：素材宽高有 0 或非有限数（老素材、解码失败）。**不猜 16:9**——
+  * 猜出来的框会把竖图硬拉成横的，用户只会觉得"这编辑器坏了"。
+@@ -167,20 +176,25 @@ export function fitRect(
+   if (!(assetWidth > 0) || !(assetHeight > 0)) return null;
+   if (!(canvasWidth > 0) || !(canvasHeight > 0)) return null;
+   if (!(ratio > 0) || ratio > 1) return null;
+-  const assetAspect = assetWidth / assetHeight;
+-  // 画布宽高比：用来把"相对宽"换算成"相对高"
+-  const canvasAspect = canvasWidth / canvasHeight;
+-  let width = ratio;
+-  let height = (ratio * canvasAspect) / assetAspect;
+-  if (height > ratio) {
+-    // 竖图：高度顶到框，宽度按比例收回
+-    height = ratio;
+-    width = (ratio * assetAspect) / canvasAspect;
+-  }
+-  // schema 要求 width/height ≥ 0.001：极端细长的图不能因为四舍五入变成 0
+-  width = clampRatio(width);
+-  height = clampRatio(height);
+-  return { x: (1 - width) / 2, y: (1 - height) / 2, width, height };
++  const frameWidth = ratio * canvasWidth;
++  const frameHeight = ratio * canvasHeight;
++  /**
++   * 第三条约束来自 schema 而不是几何：`Transform.height` 上限是 1，而 `height` 是"×画布宽"
++   * 的相对值，所以**像素高度不能超过画布宽**。竖画布（h > w）上这条比 80% 框更紧：
++   * 1080×1920 画布放 9:16 素材，只按 80% 框算会得到 height = 1536/1080 = 1.42，
++   * 一提交就被 schema 拒。一起进 min 才不会算出一个存不下的框。
++   */
++  const heightCapPx = canvasWidth;
++  const scale = Math.min(frameWidth / assetWidth, frameHeight / assetHeight, heightCapPx / assetHeight);
++  const pixelWidth = assetWidth * scale;
++  const pixelHeight = assetHeight * scale;
++  return {
++    x: (canvasWidth - pixelWidth) / 2 / canvasWidth,
++    y: (canvasHeight - pixelHeight) / 2 / canvasHeight,
++    // schema 要求 width/height ∈ [0.001, 1]：极端细长的图不能因为四舍五入变成 0
++    width: clampRatio(pixelWidth / canvasWidth),
++    height: clampRatio(pixelHeight / canvasWidth),
++  };
+ }
+ 
+ function clampRatio(value: number): number {
+diff --git a/apps/editor/src/assets-panel.test.tsx b/apps/editor/src/assets-panel.test.tsx
+index 17ea60d..1c13c0d 100644
+--- a/apps/editor/src/assets-panel.test.tsx
++++ b/apps/editor/src/assets-panel.test.tsx
+@@ -11,6 +11,7 @@ import { createRoot } from "react-dom/client";
+ import type { Root } from "react-dom/client";
+ import type { AssetSummary } from "@repo/data";
+ import { AssetsPanel } from "./AssetsPanel.tsx";
++import { ASSET_DRAG_TYPE, decodeAssetDragPayload } from "./asset-drop.ts";
+ 
+ const asset = (id: string, fileName: string, durationMs?: number): AssetSummary => ({
+   id,
+@@ -229,3 +230,84 @@ describe("浮层定位（踩过的坑）", () => {
+     expect(onClose).toHaveBeenCalledTimes(1);
+   });
+ });
++
++/** 假 dataTransfer：jsdom 没有 DataTransfer，React 只读 event.dataTransfer 这个属性 */
++function fakeDataTransfer(): { readonly written: { type: string; value: string }[]; setData: (t: string, v: string) => void; effectAllowed: string } {
++  const written: { type: string; value: string }[] = [];
++  return {
++    written,
++    setData: (type: string, value: string) => {
++      written.push({ type, value });
++    },
++    effectAllowed: "unset",
++  };
++}
++
++function dispatchDrag(type: "dragstart" | "dragend", el: Element, dt?: Record<string, unknown>): Event {
++  const event = new Event(type, { bubbles: true, cancelable: true });
++  if (dt !== undefined) Object.defineProperty(event, "dataTransfer", { value: dt });
++  act(() => {
++    el.dispatchEvent(event);
++  });
++  return event;
++}
++
++describe("CAN-01 素材卡片可拖进画布", () => {
++  it("图片卡片可拖：dragstart 写出自定义 MIME 载荷，且能解码回原值", () => {
++    mount({ ...base, items: [imageAsset("a-img", "big.png")], onInsert: () => undefined });
++    const card = document.querySelector<HTMLElement>('[data-role="asset-row"]');
++    expect(card?.getAttribute("draggable")).toBe("true");
++    expect(card?.getAttribute("data-asset-kind")).toBe("image");
++
++    const dt = fakeDataTransfer();
++    dispatchDrag("dragstart", card!, dt as unknown as Record<string, unknown>);
++    expect(dt.written).toHaveLength(1);
++    expect(dt.written[0]?.type).toBe(ASSET_DRAG_TYPE);
++    expect(decodeAssetDragPayload(dt.written[0]?.value ?? "")).toEqual({
++      id: "a-img",
++      fileName: "big.png",
++      mimeType: "image/png",
++      width: 1920,
++      height: 1080,
++    });
++  });
++
++  it("拖动中遮罩穿透（pointer-events: none），dragend 后收回", () => {
++    mount({ ...base, items: [imageAsset("a-img", "big.png")], onInsert: () => undefined });
++    const card = document.querySelector<HTMLElement>('[data-role="asset-row"]')!;
++    const overlay = (): HTMLElement => document.querySelector<HTMLElement>('[data-role="assets-overlay"]')!;
++
++    expect(overlay().style.pointerEvents).toBe("");
++    dispatchDrag("dragstart", card, fakeDataTransfer() as unknown as Record<string, unknown>);
++    // 遮罩全屏盖着画布：不放行指针事件的话，drop 永远落在遮罩上，画布收不到
++    expect(overlay().style.pointerEvents).toBe("none");
++    expect(overlay().getAttribute("data-dragging")).toBe("true");
++
++    dispatchDrag("dragend", card);
++    expect(overlay().style.pointerEvents).toBe("");
++    expect(overlay().getAttribute("data-dragging")).toBe("false");
++  });
++
++  it("音频卡片不可拖，且 dragstart 被拦下（防止空中出现一个拖不动的影子）", () => {
++    mount({ ...base, items: [asset("a-audio", "bgm.wav", 1000)], onInsert: () => undefined });
++    const card = document.querySelector<HTMLElement>('[data-role="asset-row"]')!;
++    expect(card.getAttribute("draggable")).toBe("false");
++    const dt = fakeDataTransfer();
++    const event = dispatchDrag("dragstart", card, dt as unknown as Record<string, unknown>);
++    expect(dt.written).toHaveLength(0);
++    expect(event.defaultPrevented).toBe(true);
++  });
++
++  it("视频卡片可拖（与「插入画布」同一套几何）", () => {
++    const video: AssetSummary = { ...imageAsset("a-video", "clip.mp4"), mimeType: "video/mp4" };
++    mount({ ...base, items: [video], onInsert: () => undefined });
++    const card = document.querySelector<HTMLElement>('[data-role="asset-row"]')!;
++    expect(card.getAttribute("draggable")).toBe("true");
++    expect(card.getAttribute("data-asset-kind")).toBe("video");
++  });
++
++  it("忙碌时图片卡片也不许拖（上传中拖走的是半个素材）", () => {
++    mount({ ...base, busy: true, items: [imageAsset("a-img", "big.png")], onInsert: () => undefined });
++    expect(document.querySelector('[data-role="asset-row"]')?.getAttribute("draggable")).toBe("false");
++  });
++});
+diff --git a/apps/editor/src/canvas-drop.test.tsx b/apps/editor/src/canvas-drop.test.tsx
+new file mode 100644
+index 0000000..4e32975
+--- /dev/null
++++ b/apps/editor/src/canvas-drop.test.tsx
+@@ -0,0 +1,230 @@
++/**
++ * `CAN-01` 素材拖进画布（jsdom）。
++ *
++ * jsdom 没有 HTML5 拖拽实现（连 `DataTransfer` 都没有），所以这里自己造一个假的
++ * dataTransfer 挂到原生事件上再 dispatch——React 只读 `event.dataTransfer` 这个属性，
++ * 不关心它是不是真的。
++ *
++ * 能验：落点几何（命中层的 px 是纯算术结果，jsdom 里也是真数字）、比例是否等于素材
++ * 宽高比（不拉伸）、拒绝路径是否报错且不落库。
++ * 不能验：真浏览器的拖拽手势与拖影（Mac 上 e2e + 人工验收负责）。
++ */
++import { afterEach, beforeEach, describe, expect, it } from "vitest";
++import { act } from "react";
++import { createRoot } from "react-dom/client";
++import type { Root } from "react-dom/client";
++import type { AssetSummary, DataResult } from "@repo/data";
++import { App } from "./App.tsx";
++import { INITIAL_DOC } from "./fixture.ts";
++import { ASSET_DRAG_TYPE, encodeAssetDragPayload } from "./asset-drop.ts";
++import type { SaveTarget } from "./save-session.ts";
++
++let container: HTMLDivElement;
++let root: Root | null = null;
++
++const IMAGE_ID = "asset-img-3000x2000";
++const PUBLIC_URL = "https://example.supabase.co/storage/v1/object/public/assets/p1/a1/big.png";
++
++function asset(overrides: Partial<AssetSummary> = {}): AssetSummary {
++  return {
++    id: IMAGE_ID,
++    projectId: "p1",
++    fileName: "big.png",
++    mimeType: "image/png",
++    byteSize: 2_400_000,
++    width: 3000,
++    height: 2000,
++    createdAtMs: 1_000,
++    ...overrides,
++  };
++}
++
++function mountTarget(options: { assets?: boolean } = {}): SaveTarget {
++  const ops = {
++    list: () => Promise.resolve({ ok: true, data: [asset()] } as DataResult<AssetSummary[]>),
++    publicUrl: () => Promise.resolve({ ok: true, data: { url: PUBLIC_URL } } as DataResult<{ url: string }>),
++    thumbUrl: () => Promise.resolve({ ok: false, error: { code: "NOT_FOUND", message: "没有缩略图" } }),
++    remove: () => Promise.resolve({ ok: true, data: undefined } as DataResult<void>),
++    upload: () =>
++      Promise.resolve({ ok: false, error: { code: "VALIDATION", message: "不用" } } as DataResult<{
++        assetId: string;
++      }>),
++  };
++  return {
++    projectId: "p1",
++    api: {
++      getDoc: () => Promise.resolve({ ok: false, error: { code: "NOT_FOUND", message: "无" } }),
++      saveDoc: () => Promise.resolve({ ok: true, data: { version: 1 } }),
++    } as unknown as SaveTarget["api"],
++    ...(options.assets === false ? {} : { assets: ops }),
++  } as unknown as SaveTarget;
++}
++
++function mount(target: SaveTarget): void {
++  container = document.createElement("div");
++  document.body.append(container);
++  root = createRoot(container);
++  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
++  act(() => {
++    root?.render(<App initialDoc={INITIAL_DOC} saveTarget={target} />);
++  });
++}
++
++/** jsdom 没有 DataTransfer：给原生事件挂一个最小假货，够 React 与我们的代码读 */
++function fakeDataTransfer(data: Record<string, string>, types?: string[]): Record<string, unknown> {
++  const store = new Map(Object.entries(data));
++  return {
++    types: types ?? Object.keys(data),
++    dropEffect: "none",
++    effectAllowed: "unset",
++    getData: (type: string) => store.get(type) ?? "",
++    setData: (type: string, value: string) => {
++      store.set(type, value);
++    },
++    setDragImage: () => undefined,
++  };
++}
++
++function canvasArea(): HTMLElement {
++  const node = document.querySelector<HTMLElement>('[data-role="editor-canvasarea"]');
++  if (node === null) throw new Error("找不到画布区");
++  return node;
++}
++
++function fireDrag(
++  type: "dragover" | "dragleave" | "drop",
++  dataTransfer: Record<string, unknown>,
++  relatedTarget?: Node,
++): void {
++  const event = new Event(type, { bubbles: true, cancelable: true });
++  Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
++  if (relatedTarget !== undefined) {
++    Object.defineProperty(event, "relatedTarget", { value: relatedTarget });
++  }
++  act(() => {
++    canvasArea().dispatchEvent(event);
++  });
++}
++
++async function settle(): Promise<void> {
++  await act(async () => {
++    for (let i = 0; i < 8; i += 1) await Promise.resolve();
++  });
++}
++
++function hits(): HTMLElement[] {
++  return [...document.querySelectorAll<HTMLElement>('[data-role="ui-element-hit"]')];
++}
++
++function px(value: string): number {
++  return Number.parseFloat(value);
++}
++
++function errorText(): string {
++  return document.querySelector('[data-role="command-error-message"]')?.textContent ?? "";
++}
++
++function dropImage(payloadOverrides: Partial<Record<string, unknown>> = {}): void {
++  const raw = encodeAssetDragPayload({
++    id: IMAGE_ID,
++    fileName: "big.png",
++    mimeType: "image/png",
++    width: 3000,
++    height: 2000,
++    ...payloadOverrides,
++  } as Parameters<typeof encodeAssetDragPayload>[0]);
++  fireDrag("drop", fakeDataTransfer({ [ASSET_DRAG_TYPE]: raw }, [ASSET_DRAG_TYPE]));
++}
++
++afterEach(() => {
++  act(() => {
++    root?.unmount();
++  });
++  container.remove();
++  document.body.innerHTML = "";
++  root = null;
++});
++
++describe("CAN-01 拖素材进画布", () => {
++  beforeEach(() => {
++    mount(mountTarget());
++  });
++
++  it("dragover 带着我们的 MIME 时出现落点提示框", () => {
++    expect(document.querySelector('[data-role="canvas-drop-hint"]')).toBeNull();
++    fireDrag("dragover", fakeDataTransfer({ [ASSET_DRAG_TYPE]: "{}" }, [ASSET_DRAG_TYPE]));
++    expect(document.querySelector('[data-role="canvas-drop-hint"]')).not.toBeNull();
++  });
++
++  it("dragover 只有别的类型（比如从桌面拖文件）时不出提示框", () => {
++    fireDrag("dragover", fakeDataTransfer({}, ["Files"]));
++    expect(document.querySelector('[data-role="canvas-drop-hint"]')).toBeNull();
++  });
++
++  it("3000×2000 拖进 1280×720：装进 80% 框、保持 3:2、居中", async () => {
++    const before = hits().length;
++    dropImage();
++    await settle();
++
++    const after = hits();
++    expect(after.length).toBe(before + 1);
++    const added = after[after.length - 1];
++    if (added === undefined) throw new Error("没有新元素的命中层");
++
++    // 80% 框 = 1024×576 px；3000×2000 按高适配 → 864×576，左右各留 208、上留 72
++    const width = px(added.style.width);
++    const height = px(added.style.height);
++    expect(width).toBeCloseTo(864, 3);
++    expect(height).toBeCloseTo(576, 3);
++    expect(width / height).toBeCloseTo(3 / 2, 6);
++    expect(px(added.style.left)).toBeCloseTo(208, 3);
++    expect(px(added.style.top)).toBeCloseTo(72, 3);
++    // 不超出画布
++    expect(width).toBeLessThanOrEqual(1280);
++    expect(height).toBeLessThanOrEqual(720);
++  });
++
++  it("拖完提示框消失", async () => {
++    fireDrag("dragover", fakeDataTransfer({ [ASSET_DRAG_TYPE]: "{}" }, [ASSET_DRAG_TYPE]));
++    dropImage();
++    await settle();
++    expect(document.querySelector('[data-role="canvas-drop-hint"]')).toBeNull();
++  });
++
++  it("拖音频：拒绝并说明去「插入当前场景」，元素数量不变", async () => {
++    const before = hits().length;
++    dropImage({ mimeType: "audio/mpeg", fileName: "bgm.mp3" });
++    await settle();
++    expect(hits().length).toBe(before);
++    expect(errorText()).toContain("只有图片和视频能插进画布");
++  });
++
++  it("载荷是坏 JSON：报错且不落库", async () => {
++    const before = hits().length;
++    fireDrag("drop", fakeDataTransfer({ [ASSET_DRAG_TYPE]: "{不是 JSON" }, [ASSET_DRAG_TYPE]));
++    await settle();
++    expect(hits().length).toBe(before);
++    expect(errorText()).toContain("拖拽数据不完整");
++  });
++
++  it("素材宽高未知（0×0）：拒绝，不塞一个变形框", async () => {
++    const before = hits().length;
++    dropImage({ width: 0, height: 0 });
++    await settle();
++    expect(hits().length).toBe(before);
++    expect(errorText()).toContain("没有像素尺寸");
++  });
++
++  it("没有素材服务（只读态）：拒绝并提示未连接", async () => {
++    act(() => {
++      root?.unmount();
++    });
++    container.remove();
++    mount(mountTarget({ assets: false }));
++    const before = hits().length;
++    dropImage();
++    await settle();
++    expect(hits().length).toBe(before);
++    expect(errorText()).toContain("素材服务没连上");
++  });
++});
+diff --git a/e2e/can01-asset-drop.spec.ts b/e2e/can01-asset-drop.spec.ts
+new file mode 100644
+index 0000000..7a6459f
+--- /dev/null
++++ b/e2e/can01-asset-drop.spec.ts
+@@ -0,0 +1,216 @@
++/**
++ * CAN-01：从素材库拖一张 3000×2000 图片进画布 —— 等比缩进 80% 框、保持 3:2、不拉伸。
++ *
++ * 判据三层，全部读真数字：
++ *   ① 命中层几何：画布 640×360 + 3000×2000 图 → 432×288，居中留 104 / 36；
++ *   ② 不拉伸：`width / height` 恰是 3/2（差 1e-6 都不放过）；
++ *   ③ 落库：图片元素写进 doc（`fit=contain`、`timing` 覆盖整场），不是只画在屏幕上。
++ *
++ * 素材从哪来：库里直插一行 `assets`（`ready_at_ms` 非空、宽高 3000×2000），Storage 里
++ * **没有**对应对象——图片会 404，但几何判据不依赖像素，命中层是独立 DOM。走这条路是因为
++ * 上传入口虽然收了 `image/*`，但 e2e 不该依赖"先传一个文件"这条更长的链。
++ *
++ * `storage_path` 只能等于 `{project_id}/{id}/{file_name}`：`0001_init.sql` 的
++ * `assets_path_consistent` 是 check 约束，拼错一个字符就是 400。
++ *
++ * 前置：本地 supabase 栈起着 + `apps/editor/.env.local` 三行（URL / ANON_KEY / ACCESS_TOKEN）。
++ * 缺环境整条 skip，不红。
++ */
++import { randomUUID } from "node:crypto";
++import fs from "node:fs";
++import path from "node:path";
++import { fileURLToPath } from "node:url";
++import { expect, test } from "@playwright/test";
++import { probeStack } from "./stack-probe.ts";
++
++const PROJECT_ID = "aaaaaaaa-0000-0000-0000-000000000001";
++const IMAGE_W = 3000;
++const IMAGE_H = 2000;
++const CANVAS_W = 640;
++const CANVAS_H = 360;
++/**
++ * 80% 框 = 512×288 px；3000×2000 按高适配 scale = 288/2000 = 0.144 →
++ * 432×288，居中后 left = (640−432)/2 = 104，top = (360−288)/2 = 36。
++ */
++const EXPECT_W = 432;
++const EXPECT_H = 288;
++const EXPECT_LEFT = 104;
++const EXPECT_TOP = 36;
++const HIT = '[data-role="ui-element-hit"]';
++const ASSET_DRAG_TYPE = "application/x-visual-editor-asset";
++
++const HERE = path.dirname(fileURLToPath(import.meta.url));
++const ENV_PATH = path.resolve(HERE, "../apps/editor/.env.local");
++
++function readEnv(): Record<string, string> {
++  if (!fs.existsSync(ENV_PATH)) return {};
++  const out: Record<string, string> = {};
++  for (const line of fs.readFileSync(ENV_PATH, "utf8").split("\n")) {
++    const hit = line.match(/^\s*([A-Z_]+)\s*=\s*(.*)$/);
++    if (hit !== null) out[hit[1]!] = (hit[2] ?? "").trim();
++  }
++  return out;
++}
++
++const env = readEnv();
++const API = env["VITE_SUPABASE_URL"] ?? "";
++const ANON = env["VITE_SUPABASE_ANON_KEY"] ?? "";
++const TOKEN = env["VITE_SUPABASE_ACCESS_TOKEN"] ?? "";
++const READY = API !== "" && ANON !== "" && TOKEN !== "";
++
++test.skip(!READY, "需要本地 supabase 栈与 apps/editor/.env.local（URL / ANON_KEY / ACCESS_TOKEN）");
++test.setTimeout(120_000);
++
++/** 空场景文档：画布 640×360，0 个元素 —— 拖进来之后命中层恰好 1 个，数得准 */
++function emptyDoc(): unknown {
++  return {
++    version: 1,
++    id: "can01",
++    title: "CAN-01 画布尺寸对照",
++    canvas: { width: CANVAS_W, height: CANVAS_H, background: "#FFFFFF", fps: 30 },
++    scenes: [
++      { id: "s1", name: "S1", duration: 3000, background: "#FFFFFF", audio: [], animations: [], elements: [] },
++    ],
++  };
++}
++
++type Payload = {
++  scenes?: Array<{
++    elements?: Array<{
++      type?: string;
++      fit?: string;
++      src?: string;
++      transform?: { x: number; y: number; width: number; height: number };
++      timing?: { start: number; duration: number };
++    }>;
++  }>;
++};
++
++test("CAN-01 拖入 3000×2000 图片：等比缩放不超画布、3:2 不拉伸", async ({ page, request }) => {
++  const stack = await probeStack(API, ANON);
++  test.skip(stack.state !== "ready", stack.note);
++
++  const headers = { apikey: ANON, Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
++  const assetId = randomUUID();
++  const fileName = "can01-3000x2000.png";
++  const storagePath = `${PROJECT_ID}/${assetId}/${fileName}`;
++
++  try {
++    // ---- 布置现场：先种一份空文档，再插一行 3000×2000 的图片素材 ----
++    const before = await request.get(`${API}/rest/v1/docs?select=version&project_id=eq.${PROJECT_ID}`, { headers });
++    expect(before.status()).toBe(200);
++    const baseVersion = ((await before.json()) as Array<{ version: number }>)[0]?.version ?? 0;
++
++    const seeded = await request.patch(`${API}/rest/v1/docs?project_id=eq.${PROJECT_ID}`, {
++      headers: { ...headers, Prefer: "return=representation" },
++      data: { version: baseVersion + 1, payload: emptyDoc(), updated_at_ms: Date.now() },
++    });
++    expect(seeded.status(), await seeded.text()).toBe(200);
++    const seedVersion = ((await seeded.json()) as Array<{ version: number }>)[0]?.version ?? 0;
++
++    const inserted = await request.post(`${API}/rest/v1/assets`, {
++      headers: { ...headers, Prefer: "return=representation" },
++      data: {
++        id: assetId,
++        project_id: PROJECT_ID,
++        file_name: fileName,
++        mime: "image/png",
++        size_bytes: 2_400_000,
++        width: IMAGE_W,
++        height: IMAGE_H,
++        duration_ms: null,
++        storage_path: storagePath,
++        created_at_ms: Date.now(),
++        ready_at_ms: Date.now(),
++      },
++    });
++    const insertBody = await inserted.text();
++    expect(inserted.status(), `插入 assets 失败（${String(inserted.status())}）：${insertBody}`).toBe(201);
++
++    // ---- 打开编辑器，拉出素材库 ----
++    await page.goto(`/?project=${PROJECT_ID}`);
++    await expect(page.locator('[data-role="save-status"]')).toHaveAttribute("data-state", /idle|saved/, {
++      timeout: 20_000,
++    });
++    await page.locator('[data-role="assets-open"]').click();
++    const row = page.locator(`[data-role="asset-row"][data-asset-id="${assetId}"]`);
++    await expect(row).toBeVisible({ timeout: 15_000 });
++    expect(await row.getAttribute("data-asset-kind")).toBe("image");
++    expect(await row.getAttribute("draggable")).toBe("true");
++    // 副标题要给出像素尺寸：拖之前用户得能判断这张图有多大
++    await expect(row).toContainText("3000×2000");
++
++    // ---- 拖 ----
++    const canvas = page.locator('[data-role="editor-canvasarea"]');
++    await row.dragTo(canvas);
++    // 拖拽手势在某些无头/远程环境里不会产出原生 drop（没有真实鼠标），
++    // 于是补一条同 DOM 路径的合成拖放：dragstart 仍由卡片自己写载荷，drop 仍由画布处理。
++    if ((await page.locator(HIT).count()) === 0) {
++      console.log("[CAN-01] dragTo 没触发 drop，改用合成 DataTransfer 走同一条 DOM 路径");
++      await page.evaluate((mime) => {
++        const source = document.querySelector('[data-role="asset-row"][data-asset-kind="image"]');
++        const target = document.querySelector('[data-role="editor-canvasarea"]');
++        if (source === null || target === null) throw new Error("找不到素材卡片或画布区");
++        const dt = new DataTransfer();
++        source.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
++        target.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }));
++        target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
++        if (dt.getData(mime) === "") throw new Error("拖动载荷为空：卡片没有写自定义 MIME");
++      }, ASSET_DRAG_TYPE);
++    }
++
++    // ---- ① 几何：命中层 1 个、432×288、左上 104/36 ----
++    await expect(page.locator(HIT)).toHaveCount(1, { timeout: 10_000 });
++    const box = await page.locator(HIT).first().evaluate((node) => {
++      const el = node as HTMLElement;
++      return {
++        width: Number.parseFloat(el.style.width),
++        height: Number.parseFloat(el.style.height),
++        left: Number.parseFloat(el.style.left),
++        top: Number.parseFloat(el.style.top),
++      };
++    });
++    console.log(
++      `[CAN-01 读数] 命中层 ${String(box.width)}×${String(box.height)} @ (${String(box.left)}, ${String(box.top)})，画布 ${String(CANVAS_W)}×${String(CANVAS_H)}`,
++    );
++    expect(box.width).toBeCloseTo(EXPECT_W, 1);
++    expect(box.height).toBeCloseTo(EXPECT_H, 1);
++    expect(box.left).toBeCloseTo(EXPECT_LEFT, 1);
++    expect(box.top).toBeCloseTo(EXPECT_TOP, 1);
++    expect(box.width).toBeLessThanOrEqual(CANVAS_W);
++    expect(box.height).toBeLessThanOrEqual(CANVAS_H);
++
++    // ---- ② 不拉伸：3:2 是硬约束 ----
++    expect(box.width / box.height).toBeCloseTo(3 / 2, 6);
++
++    // ---- ③ 落库：doc 里多了一个 image 元素，宽高比仍是 3:2 ----
++    await expect(page.locator('[data-role="save-status"]')).toHaveAttribute("data-state", "saved", {
++      timeout: 20_000,
++    });
++    const after = await request.get(`${API}/rest/v1/docs?select=version,payload&project_id=eq.${PROJECT_ID}`, {
++      headers,
++    });
++    expect(after.status()).toBe(200);
++    const rows = (await after.json()) as Array<{ version: number; payload: Payload }>;
++    expect(rows[0]?.version).toBe(seedVersion + 1);
++    const elements = rows[0]?.payload.scenes?.[0]?.elements ?? [];
++    expect(elements).toHaveLength(1);
++    const image = elements[0]!;
++    expect(image.type).toBe("image");
++    expect(image.fit).toBe("contain");
++    const t = image.transform!;
++    // 归一化口径：宽高都按画布**宽**除（geometry.ts 的 toPixelRect），所以 px 比例 == transform 比例
++    expect(t.height / t.width).toBeCloseTo(IMAGE_H / IMAGE_W, 6);
++    expect(t.width).toBeLessThanOrEqual(1);
++    expect(t.height).toBeLessThanOrEqual(1);
++    expect(t.width).toBeCloseTo(EXPECT_W / CANVAS_W, 6);
++    expect(t.height).toBeCloseTo(EXPECT_H / CANVAS_W, 6);
++    expect(image.timing?.duration).toBe(3000);
++    console.log(
++      `[CAN-01 读数] doc.transform w=${t.width.toFixed(6)} h=${t.height.toFixed(6)} → h/w=${(t.height / t.width).toFixed(6)}（3:2 = ${(IMAGE_H / IMAGE_W).toFixed(6)}）`,
++    );
++  } finally {
++    // 素材行清掉：doc 里那条引用会变成死链，但下次跑会重新种文档，不会累积
++    await request.delete(`${API}/rest/v1/assets?id=eq.${assetId}`, { headers }).catch(() => undefined);
++  }
++});
