@@ -14,6 +14,10 @@
  *
  * 为什么插入必须走一条命令：这样 `Ctrl+z` 一次撤掉整条音频。也不要拿签名 URL 当 `src`——
  * 它五分钟就过期，写进 doc 会让作品之后静默（见 docs 122）。
+ *
+ * 拖进画布（`CAN-01`）：图片/视频的卡片可拖。面板现在是**全屏遮罩浮层**，画布在它下面，
+ * 所以要拖到画布上必须临时让浮层"穿透"——`dragstart` 时给遮罩挂 `pointerEvents: none`
+ * 并把底色收掉，`dragend`/`drop` 复原。不这么做的话，`drop` 永远落在遮罩上，画布收不到。
  */
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
@@ -28,6 +32,7 @@ import {
   planMediaInsertion,
 } from "./asset-insert.ts";
 import { isThumbnailable } from "./asset-thumb.ts";
+import { ASSET_DRAG_TYPE, encodeAssetDragPayload, type AssetDragPayload } from "./asset-drop.ts";
 import { planAssetUpload } from "./asset-upload.ts";
 
 /**
@@ -92,6 +97,14 @@ const THUMB_BOX_STYLE = {
 
 const MUTED = { color: "var(--color-text-muted)" } as const;
 
+/** 机器读法（`data-asset-kind`）：给测试与 e2e 用，别把中文当标识 */
+function kindToken(mimeType: string): "image" | "audio" | "video" | "other" {
+  if (mimeType.startsWith("image/")) return "image";
+  if (mimeType.startsWith("audio/")) return "audio";
+  if (mimeType.startsWith("video/")) return "video";
+  return "other";
+}
+
 /** 类型读法：列表里要一眼分出音频/图片/视频，MIME 二级类型太细 */
 function kindLabel(mimeType: string): string {
   if (mimeType.startsWith("video/")) return "视频";
@@ -149,10 +162,36 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
   const { items, thumbs, loading, error, busy, onInsert, onRemove, onUpload, onClose } = props;
   /** 待确认删除的素材 id；null 表示没有确认态 */
   const [confirming, setConfirming] = useState<string | null>(null);
+  /** 正在拖素材：此时遮罩必须"穿透"，否则 drop 全被浮层吃掉，画布一次也收不到 */
+  const [dragging, setDragging] = useState(false);
+
+  /**
+   * 手势结束的兜底：`dragend` 一定会在拖拽源上触发（无论成功与否），`drop` 只是提前一点。
+   * 两个都听，任何一个先到就把穿透收回来——不然拖到一半按 Esc 取消，浮层会一直穿透下去。
+   */
+  useEffect(() => {
+    if (!dragging) return;
+    const stop = (): void => {
+      setDragging(false);
+    };
+    window.addEventListener("dragend", stop);
+    window.addEventListener("drop", stop);
+    return () => {
+      window.removeEventListener("dragend", stop);
+      window.removeEventListener("drop", stop);
+    };
+  }, [dragging]);
+
   return (
     <div
       data-role="assets-overlay"
-      style={OVERLAY_STYLE}
+      data-dragging={dragging ? "true" : "false"}
+      style={
+        dragging
+          ? // 穿透态：底色收掉（让用户看见画布），指针事件放给下面的画布
+            { ...OVERLAY_STYLE, background: "transparent", pointerEvents: "none" }
+          : OVERLAY_STYLE
+      }
       onMouseDown={(event) => {
         // 点遮罩关闭：面板是浮层，点外面就该退出，不需要专门去够右上角的「关闭」
         if (event.target === event.currentTarget) onClose();
@@ -224,8 +263,37 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
 
       {items.length === 0 ? null : (
         <div style={GRID_STYLE}>
-          {items.map((asset) => (
-            <div key={asset.id} data-role="asset-row" data-asset-id={asset.id} style={CARD_STYLE}>
+          {items.map((asset) => {
+            // 只有图片/视频能拖上画布：音频的落点在时间轴（按钮），拖它没有意义
+            const draggable = !busy && (asset.mimeType.startsWith("image/") || asset.mimeType.startsWith("video/"));
+            const payload: AssetDragPayload = {
+              id: asset.id,
+              fileName: asset.fileName,
+              mimeType: asset.mimeType,
+              width: asset.width,
+              height: asset.height,
+            };
+            return (
+            <div
+              key={asset.id}
+              data-role="asset-row"
+              data-asset-id={asset.id}
+              data-asset-kind={kindToken(asset.mimeType)}
+              draggable={draggable}
+              onDragStart={(event) => {
+                if (!draggable) {
+                  event.preventDefault();
+                  return;
+                }
+                event.dataTransfer.setData(ASSET_DRAG_TYPE, encodeAssetDragPayload(payload));
+                event.dataTransfer.effectAllowed = "copy";
+                setDragging(true);
+              }}
+              onDragEnd={() => {
+                setDragging(false);
+              }}
+              style={{ ...CARD_STYLE, cursor: draggable ? "grab" : "default" }}
+            >
               <div style={THUMB_BOX_STYLE}>
                 <Thumb url={isThumbnailable(asset.mimeType) ? thumbs[asset.id] : undefined} kind={kindLabel(asset.mimeType)} />
               </div>
@@ -287,7 +355,8 @@ export function AssetsPanel(props: AssetsPanelProps): ReactNode {
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
       </div>

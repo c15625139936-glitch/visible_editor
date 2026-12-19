@@ -140,33 +140,93 @@ describe("读数", () => {
 describe("T38-b 装框：fitRect", () => {
   const canvas = { width: 1920, height: 1080 };
 
-  it("同比例（16:9）铺满 80% 框", () => {
+  /**
+   * 这一组断言全部落到**像素**上，因为 `height` 在文档里是"× 画布宽"的相对值、不是
+   * "占画布高的比例"。第一版测试只比相对数字，于是把 "height=0.8 当成铺满 80% 高" 的
+   * 错读成了通过——像素上一验，1920×1080 画布里的 16:9 素材会渲染成 1536×1536 的正方形，
+   * 横着溢出画布，正是 CAN-01 要防的"拉伸"。
+   *
+   * 这里不导 `@repo/renderer` 的 `toPixelRect`（editor 不依赖那个包，为一条测试加
+   * workspace 依赖要连带改 lockfile）：下面三行与 `packages/renderer/src/geometry.ts`
+   * 的口径逐字一致——位置各按各轴、**尺寸只按画布宽**。geometry 自己的换算由它包的
+   * `geometry.test.ts` 盯着，这里只借它把相对值翻译成像素。
+   */
+  const px = (rect: { x: number; y: number; width: number; height: number }, c: { width: number; height: number }) => ({
+    left: rect.x * c.width,
+    top: rect.y * c.height,
+    width: rect.width * c.width,
+    height: rect.height * c.width,
+  });
+
+  it("同比例（16:9）：像素 1536×864，比例没变，不越界", () => {
     const rect = fitRect(1920, 1080, canvas.width, canvas.height);
-    expect(rect?.width).toBeCloseTo(0.8, 9);
-    expect(rect?.height).toBeCloseTo(0.8, 9);
-    expect(rect?.x).toBeCloseTo(0.1, 9);
-    expect(rect?.y).toBeCloseTo(0.1, 9);
+    expect(rect).not.toBeNull();
+    if (rect === null) return;
+    const box = px(rect, canvas);
+    expect(box.width).toBeCloseTo(1536, 6);
+    expect(box.height).toBeCloseTo(864, 6);
+    expect(box.width / box.height).toBeCloseTo(16 / 9, 9);
+    expect(rect.x).toBeCloseTo(0.1, 9);
+    expect(rect.y).toBeCloseTo(0.1, 9);
   });
 
-  it("方图：高度先顶满，宽度按比例收回并居中", () => {
+  it("方图：像素 864×864，仍居中", () => {
     const rect = fitRect(1000, 1000, canvas.width, canvas.height);
-    expect(rect?.height).toBe(INSERT_BOX_RATIO);
-    expect(rect?.width).toBeCloseTo(0.45, 6);
-    expect(rect?.x).toBeCloseTo(0.275, 6);
-    expect(rect?.y).toBeCloseTo(0.1, 6);
+    if (rect === null) throw new Error("方图不该被拒");
+    const box = px(rect, canvas);
+    expect(box.width).toBeCloseTo(864, 6);
+    expect(box.height).toBeCloseTo(864, 6);
+    expect(rect.x).toBeCloseTo(0.275, 6);
+    expect(rect.y).toBeCloseTo(0.1, 6);
   });
 
-  it("竖图（9:16）：高度顶满，不会横向铺开", () => {
+  it("竖图（9:16）：高度顶满框，横向不铺开", () => {
     const rect = fitRect(1080, 1920, canvas.width, canvas.height);
-    expect(rect?.height).toBe(INSERT_BOX_RATIO);
-    expect(rect?.width).toBeCloseTo(0.253, 3);
+    if (rect === null) throw new Error("竖图不该被拒");
+    const box = px(rect, canvas);
+    expect(box.height).toBeCloseTo(864, 6);
+    expect(box.width).toBeCloseTo(486, 6);
+    expect(box.height).toBeCloseTo(0.8 * canvas.height, 6);
   });
 
-  it("超宽图：宽度顶满，高度收窄", () => {
+  it("超宽图：宽度顶满框，高度按比例收窄", () => {
     const rect = fitRect(4000, 1000, canvas.width, canvas.height);
-    expect(rect?.width).toBe(INSERT_BOX_RATIO);
-    // 4:1 的图铺满宽度后高度只有 1536/4=384px，占 1080 的 0.3556
-    expect(rect?.height).toBeCloseTo(0.3556, 3);
+    if (rect === null) throw new Error("超宽图不该被拒");
+    const box = px(rect, canvas);
+    expect(box.width).toBeCloseTo(1536, 6);
+    expect(box.height).toBeCloseTo(384, 6);
+    // 宽顶满框（0.8×1920=1536）后高度按 4:1 收回：1536/4 = 384px
+    expect(box.height).toBeCloseTo(1536 / (4000 / 1000), 6);
+  });
+
+  it("任意画布比例下都不拉伸：像素宽高比恒等于素材宽高比", () => {
+    const canvases = [
+      { width: 1920, height: 1080 },
+      { width: 640, height: 360 },
+      { width: 1080, height: 1920 },
+      { width: 1000, height: 1000 },
+    ];
+    const assets = [
+      { w: 3000, h: 2000 },
+      { w: 1080, h: 1920 },
+      { w: 800, h: 800 },
+    ];
+    for (const c of canvases) {
+      for (const a of assets) {
+        const rect = fitRect(a.w, a.h, c.width, c.height);
+        if (rect === null) throw new Error("不该被拒");
+        const box = px(rect, c);
+        expect(box.width / box.height).toBeCloseTo(a.w / a.h, 6);
+        // 不越界：左右上下都留得住
+        expect(box.width).toBeLessThanOrEqual(c.width + 1e-9);
+        expect(box.height).toBeLessThanOrEqual(c.height + 1e-9);
+        // schema 硬上限：height 是"×画布宽"的相对值，1 就是画布宽那么多像素
+        expect(rect.height).toBeLessThanOrEqual(1);
+        expect(rect.width).toBeLessThanOrEqual(1);
+        expect(box.left).toBeGreaterThanOrEqual(-1e-9);
+        expect(box.top).toBeGreaterThanOrEqual(-1e-9);
+      }
+    }
   });
 
   it("宽高有 0 / 非有限数 → null（不猜 16:9）", () => {

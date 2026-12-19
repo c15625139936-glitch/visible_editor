@@ -11,6 +11,7 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import type { AssetSummary } from "@repo/data";
 import { AssetsPanel } from "./AssetsPanel.tsx";
+import { ASSET_DRAG_TYPE, decodeAssetDragPayload } from "./asset-drop.ts";
 
 const asset = (id: string, fileName: string, durationMs?: number): AssetSummary => ({
   id,
@@ -227,5 +228,86 @@ describe("浮层定位（踩过的坑）", () => {
       overlay?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** 假 dataTransfer：jsdom 没有 DataTransfer，React 只读 event.dataTransfer 这个属性 */
+function fakeDataTransfer(): { readonly written: { type: string; value: string }[]; setData: (t: string, v: string) => void; effectAllowed: string } {
+  const written: { type: string; value: string }[] = [];
+  return {
+    written,
+    setData: (type: string, value: string) => {
+      written.push({ type, value });
+    },
+    effectAllowed: "unset",
+  };
+}
+
+function dispatchDrag(type: "dragstart" | "dragend", el: Element, dt?: Record<string, unknown>): Event {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  if (dt !== undefined) Object.defineProperty(event, "dataTransfer", { value: dt });
+  act(() => {
+    el.dispatchEvent(event);
+  });
+  return event;
+}
+
+describe("CAN-01 素材卡片可拖进画布", () => {
+  it("图片卡片可拖：dragstart 写出自定义 MIME 载荷，且能解码回原值", () => {
+    mount({ ...base, items: [imageAsset("a-img", "big.png")], onInsert: () => undefined });
+    const card = document.querySelector<HTMLElement>('[data-role="asset-row"]');
+    expect(card?.getAttribute("draggable")).toBe("true");
+    expect(card?.getAttribute("data-asset-kind")).toBe("image");
+
+    const dt = fakeDataTransfer();
+    dispatchDrag("dragstart", card!, dt as unknown as Record<string, unknown>);
+    expect(dt.written).toHaveLength(1);
+    expect(dt.written[0]?.type).toBe(ASSET_DRAG_TYPE);
+    expect(decodeAssetDragPayload(dt.written[0]?.value ?? "")).toEqual({
+      id: "a-img",
+      fileName: "big.png",
+      mimeType: "image/png",
+      width: 1920,
+      height: 1080,
+    });
+  });
+
+  it("拖动中遮罩穿透（pointer-events: none），dragend 后收回", () => {
+    mount({ ...base, items: [imageAsset("a-img", "big.png")], onInsert: () => undefined });
+    const card = document.querySelector<HTMLElement>('[data-role="asset-row"]')!;
+    const overlay = (): HTMLElement => document.querySelector<HTMLElement>('[data-role="assets-overlay"]')!;
+
+    expect(overlay().style.pointerEvents).toBe("");
+    dispatchDrag("dragstart", card, fakeDataTransfer() as unknown as Record<string, unknown>);
+    // 遮罩全屏盖着画布：不放行指针事件的话，drop 永远落在遮罩上，画布收不到
+    expect(overlay().style.pointerEvents).toBe("none");
+    expect(overlay().getAttribute("data-dragging")).toBe("true");
+
+    dispatchDrag("dragend", card);
+    expect(overlay().style.pointerEvents).toBe("");
+    expect(overlay().getAttribute("data-dragging")).toBe("false");
+  });
+
+  it("音频卡片不可拖，且 dragstart 被拦下（防止空中出现一个拖不动的影子）", () => {
+    mount({ ...base, items: [asset("a-audio", "bgm.wav", 1000)], onInsert: () => undefined });
+    const card = document.querySelector<HTMLElement>('[data-role="asset-row"]')!;
+    expect(card.getAttribute("draggable")).toBe("false");
+    const dt = fakeDataTransfer();
+    const event = dispatchDrag("dragstart", card, dt as unknown as Record<string, unknown>);
+    expect(dt.written).toHaveLength(0);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it("视频卡片可拖（与「插入画布」同一套几何）", () => {
+    const video: AssetSummary = { ...imageAsset("a-video", "clip.mp4"), mimeType: "video/mp4" };
+    mount({ ...base, items: [video], onInsert: () => undefined });
+    const card = document.querySelector<HTMLElement>('[data-role="asset-row"]')!;
+    expect(card.getAttribute("draggable")).toBe("true");
+    expect(card.getAttribute("data-asset-kind")).toBe("video");
+  });
+
+  it("忙碌时图片卡片也不许拖（上传中拖走的是半个素材）", () => {
+    mount({ ...base, busy: true, items: [imageAsset("a-img", "big.png")], onInsert: () => undefined });
+    expect(document.querySelector('[data-role="asset-row"]')?.getAttribute("draggable")).toBe("false");
   });
 });

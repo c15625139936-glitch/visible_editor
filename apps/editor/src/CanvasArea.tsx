@@ -22,7 +22,11 @@
  */
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
+import type {
+  DragEvent as ReactDragEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+} from "react";
 import { resolveScene } from "@repo/engine";
 import {
   ElementLayer,
@@ -35,7 +39,10 @@ import {
   type ViewportTransform,
 } from "@repo/editor-ui";
 import type { DocCommand } from "@repo/editor-core";
+import { uniqueElementId } from "@repo/editor-core";
 import { useEditor } from "./app-provider.tsx";
+import { planMediaInsertion } from "./asset-insert.ts";
+import { ASSET_DRAG_TYPE, decodeAssetDragPayload, toAssetMediaLike } from "./asset-drop.ts";
 import { idsWithinMarquee, marqueeRect, type MarqueeRect } from "./marquee.ts";
 import { sameTransform } from "./value-guards.ts";
 
@@ -78,6 +85,8 @@ export function CanvasArea(): ReactNode {
     selectMany,
     patchFields,
     applyDocCommands,
+    assets,
+    reportCommandError,
   } = useEditor();
 
   const snapshot = useMemo(() => resolveScene(scene, EDIT_LOCAL_T), [scene]);
@@ -321,6 +330,67 @@ export function CanvasArea(): ReactNode {
     flushDrag(event);
   };
 
+  /**
+   * 素材拖入（`CAN-01`）：唯一入口是"素材 id"，几何全部交给 `planMediaInsertion`——
+   * 与素材库的「插入画布」按钮同一份口径（80% 装框、居中、contain）。两条入口各算一遍
+   * 尺寸的话，同一个素材点进去和拖进去会不一样大，而用户无从解释谁对。
+   *
+   * 只认我们自己的 MIME：从桌面拖一个 png 进来拿不到素材 id，`src` 只能是 `blob:` 临时地址。
+   */
+  const [dropActive, setDropActive] = useState(false);
+
+  const handleDragOver = (event: ReactDragEvent<HTMLDivElement>): void => {
+    if (!event.dataTransfer.types.includes(ASSET_DRAG_TYPE)) return;
+    // 不 preventDefault 浏览器就认为这里不是放置区，drop 事件永远不会来
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    setDropActive(true);
+  };
+
+  const handleDragLeave = (event: ReactDragEvent<HTMLDivElement>): void => {
+    // 从容器挪到子元素也会触发 dragleave；relatedTarget 还在容器里就不算离开
+    const next = event.relatedTarget;
+    if (next instanceof Node && event.currentTarget.contains(next)) return;
+    setDropActive(false);
+  };
+
+  const handleDrop = (event: ReactDragEvent<HTMLDivElement>): void => {
+    const raw = event.dataTransfer.getData(ASSET_DRAG_TYPE);
+    if (raw === "") return;
+    event.preventDefault();
+    setDropActive(false);
+    const payload = decodeAssetDragPayload(raw);
+    if (payload === null) {
+      reportCommandError("拖入素材", "拖拽数据不完整（可能来自旧页面或别的标签页），重开素材库再拖一次");
+      return;
+    }
+    if (assets === null) {
+      reportCommandError("拖入素材", "素材服务没连上，拿不到素材地址；先确认已登录并选中项目");
+      return;
+    }
+    void assets.url(payload.id).then((res) => {
+      if (!res.ok) {
+        reportCommandError("取素材地址", res.error.message);
+        return;
+      }
+      const plan = planMediaInsertion({
+        scene,
+        canvas,
+        asset: toAssetMediaLike(payload),
+        src: res.data.url,
+        id: uniqueElementId(scene, payload.mimeType.startsWith("video/") ? "video" : "image"),
+      });
+      if (!plan.ok) {
+        reportCommandError("拖入素材", plan.reason);
+        return;
+      }
+      // 一条命令 = 一次历史：Ctrl+Z 一次就把这张图撤掉
+      if (applyDocCommands([{ kind: "element.add", sceneId: scene.id, element: plan.element }], "element.add")) {
+        select(plan.element.id);
+      }
+    });
+  };
+
   const editingCandidate = editing === null ? undefined : scene.elements.find((item) => item.id === editing.id);
   const editingElement = editingCandidate !== undefined && editingCandidate.type === "text" ? editingCandidate : null;
   const editingRect = editingElement === null ? null : elementBox(editingElement);
@@ -335,7 +405,23 @@ export function CanvasArea(): ReactNode {
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onDoubleClick={handleDoubleClick}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
     >
+      {dropActive ? (
+        <div
+          data-role="canvas-drop-hint"
+          style={{
+            position: "absolute",
+            inset: 0,
+            border: "2px dashed var(--color-accent, #2563eb)",
+            borderRadius: "4px",
+            pointerEvents: "none",
+            zIndex: 5,
+          }}
+        />
+      ) : null}
       <Viewport
         canvasW={canvas.width}
         canvasH={canvas.height}

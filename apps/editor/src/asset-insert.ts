@@ -150,9 +150,18 @@ export interface InsertRect {
 /**
  * 把 `assetWidth × assetHeight` 的素材等比装进画布 `INSERT_BOX_RATIO` 的框里，居中。
  *
- * 为什么不能只按宽度算：`width/height` 是**相对画布**的比例。同样的 `width=0.8`，
- * 在 1920×1080 上得到一个 1536px 宽的框，在 1080×1920 上只有 864px 宽。
- * 所以纵向比例要先换回像素（`× canvasW / canvasH`）再除素材宽高比。
+ * **全程在像素里算，最后才换算成 0–1**。这是本函数第一版的 bug 所在：当时直接用
+ * "相对值"当宽高（`width=ratio`、`height=ratio*canvasAspect/assetAspect`），但
+ * `toPixelRect` 的 `height` 是 `height × canvas.width`（尺寸只按画布宽取等比），
+ * 于是同一组相对值在 1920×1080 上渲染成 1536×1536——正方形被拉成横条并溢出画布底边。
+ * 相对值的 `height` 根本不是"占画布高的比例"，拿它和 `ratio`（占画布宽的比例）直接比
+ * 大小，比较的两边不是同一个量。
+ *
+ * 正确口径：
+ *   frameW = ratio·canvasW, frameH = ratio·canvasH（像素）
+ *   s = min(frameW/aw, frameH/ah)
+ *   W = aw·s, H = ah·s（像素）→ width = W/canvasW，height = H/canvasW
+ *   x = (canvasW−W)/2/canvasW，y = (canvasH−H)/2/canvasH（位置各按各轴）
  *
  * 返回 `null` 的情形：素材宽高有 0 或非有限数（老素材、解码失败）。**不猜 16:9**——
  * 猜出来的框会把竖图硬拉成横的，用户只会觉得"这编辑器坏了"。
@@ -167,20 +176,25 @@ export function fitRect(
   if (!(assetWidth > 0) || !(assetHeight > 0)) return null;
   if (!(canvasWidth > 0) || !(canvasHeight > 0)) return null;
   if (!(ratio > 0) || ratio > 1) return null;
-  const assetAspect = assetWidth / assetHeight;
-  // 画布宽高比：用来把"相对宽"换算成"相对高"
-  const canvasAspect = canvasWidth / canvasHeight;
-  let width = ratio;
-  let height = (ratio * canvasAspect) / assetAspect;
-  if (height > ratio) {
-    // 竖图：高度顶到框，宽度按比例收回
-    height = ratio;
-    width = (ratio * assetAspect) / canvasAspect;
-  }
-  // schema 要求 width/height ≥ 0.001：极端细长的图不能因为四舍五入变成 0
-  width = clampRatio(width);
-  height = clampRatio(height);
-  return { x: (1 - width) / 2, y: (1 - height) / 2, width, height };
+  const frameWidth = ratio * canvasWidth;
+  const frameHeight = ratio * canvasHeight;
+  /**
+   * 第三条约束来自 schema 而不是几何：`Transform.height` 上限是 1，而 `height` 是"×画布宽"
+   * 的相对值，所以**像素高度不能超过画布宽**。竖画布（h > w）上这条比 80% 框更紧：
+   * 1080×1920 画布放 9:16 素材，只按 80% 框算会得到 height = 1536/1080 = 1.42，
+   * 一提交就被 schema 拒。一起进 min 才不会算出一个存不下的框。
+   */
+  const heightCapPx = canvasWidth;
+  const scale = Math.min(frameWidth / assetWidth, frameHeight / assetHeight, heightCapPx / assetHeight);
+  const pixelWidth = assetWidth * scale;
+  const pixelHeight = assetHeight * scale;
+  return {
+    x: (canvasWidth - pixelWidth) / 2 / canvasWidth,
+    y: (canvasHeight - pixelHeight) / 2 / canvasHeight,
+    // schema 要求 width/height ∈ [0.001, 1]：极端细长的图不能因为四舍五入变成 0
+    width: clampRatio(pixelWidth / canvasWidth),
+    height: clampRatio(pixelHeight / canvasWidth),
+  };
 }
 
 function clampRatio(value: number): number {
