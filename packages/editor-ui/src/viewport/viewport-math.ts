@@ -20,6 +20,18 @@ export const FIT_PADDING = 24;
 /** 屏幕间距低于它就返回 null：再密的网格在屏幕上只是一片灰，不如不画 */
 export const MIN_GRID_PX = 4;
 
+/**
+ * 主线间距（画布单位），也是网格吸附的步长（T48c）。
+ *
+ * 放在这里而不是 `Viewport.tsx` 里，是因为它现在有第二个消费者：
+ * 画线的人和吸附的人必须用同一个数，否则"吸到的格点"和"画出来的格线"对不上。
+ * 注意它是**画布 px**：换到相对坐标要除以各自轴的画布尺寸（x 除宽、y 除高），
+ * 因为 `toPixelRect` 里 y 也乘 `canvas.width` 的那套口径不适用于网格。
+ */
+export const GRID_MAJOR_PX = 50;
+/** 次线间距（画布单位）：主线的 1/5，只作视觉参考，不参与吸附 */
+export const GRID_MINOR_PX = 10;
+
 /** 视口里的一个屏幕点（相对视口外框左上角），单位 px */
 export interface ViewportPoint {
   x: number;

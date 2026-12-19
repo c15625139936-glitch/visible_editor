@@ -18,12 +18,7 @@
  * 宿主必须加载 `@repo/ui/tokens.css`，否则网格与留白会退化成浏览器默认色。
  */
 import type { CSSProperties, ReactNode } from "react";
-import { gridStep, type ViewportPoint } from "./viewport-math";
-
-/** 主线间距（画布单位）：对应文档里 50 的整数格，吸附与标尺后面都会用到 */
-const GRID_MAJOR = 50;
-/** 次线间距（画布单位）：主线的 1/5，只作视觉参考，不参与吸附 */
-const GRID_MINOR = 10;
+import { GRID_MAJOR_PX, GRID_MINOR_PX, gridStep, type ViewportPoint } from "./viewport-math";
 
 export interface ViewportProps {
   /** 画布宽（画布 px，不是屏幕 px） */
@@ -78,13 +73,13 @@ function gridStops(majorPx: number, minorPx: number | null): string {
 
 /**
  * 网格 = 两层 repeating-linear-gradient（一层竖线、一层横线），
- * 每层里同时排好主线（`GRID_MAJOR`）与次线（`GRID_MINOR`）。
+ * 每层里同时排好主线（`GRID_MAJOR_PX`）与次线（`GRID_MINOR_PX`）。
  * 主线在屏幕上都不足 4px 了就不画：次线只会更密，二者同进退。
  */
 function gridPaint(scale: number): string | undefined {
-  const majorPx = gridStep(scale, GRID_MAJOR);
+  const majorPx = gridStep(scale, GRID_MAJOR_PX);
   if (majorPx === null) return undefined;
-  const minorPx = gridStep(scale, GRID_MINOR);
+  const minorPx = gridStep(scale, GRID_MINOR_PX);
   const stops = gridStops(majorPx, minorPx);
   return `repeating-linear-gradient(to right, ${stops}), repeating-linear-gradient(to bottom, ${stops})`;
 }

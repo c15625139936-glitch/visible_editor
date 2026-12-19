@@ -71,6 +71,14 @@ export interface TopBarProps {
    * 不会平白多出一个「未连接项目」。
    */
   readonly projectState?: ProjectState | undefined;
+  /**
+   * T48c 视图偏好。缺省按"网格关、吸附开"渲染且不接管点击——
+   * 老调用方（测试里直接挂 TopBar）不会突然多出两个点不动的开关。
+   */
+  readonly showGrid?: boolean | undefined;
+  readonly snapEnabled?: boolean | undefined;
+  readonly onToggleGrid?: (() => void) | undefined;
+  readonly onToggleSnap?: (() => void) | undefined;
 }
 
 export function TopBar(props: TopBarProps): ReactNode {
@@ -370,6 +378,33 @@ export function TopBar(props: TopBarProps): ReactNode {
           ))}
         </select>
       </label>
+      {/*
+        T48c：网格 / 吸附两个开关（PRD E-07「网格与吸附可分别开关」）。
+        只有宿主给了 onToggle 才画：没有写入口的开关点下去毫无反应，比不画更糟。
+        网格吸附在 snap.ts 里是独立的一档，但它要求"网格开 + 吸附开"同时成立（见 view-pref.gridSnapSteps）。
+      */}
+      {props.onToggleGrid === undefined ? null : (
+        <label style={{ ...MUTED_STYLE, display: "flex", alignItems: "center", gap: "4px" }}>
+          <input
+            type="checkbox"
+            data-role="editor-toggle-grid"
+            checked={props.showGrid ?? false}
+            onChange={props.onToggleGrid}
+          />
+          网格
+        </label>
+      )}
+      {props.onToggleSnap === undefined ? null : (
+        <label style={{ ...MUTED_STYLE, display: "flex", alignItems: "center", gap: "4px" }}>
+          <input
+            type="checkbox"
+            data-role="editor-toggle-snap"
+            checked={props.snapEnabled ?? true}
+            onChange={props.onToggleSnap}
+          />
+          吸附
+        </label>
+      )}
       <button
         type="button"
         data-role="editor-topbar-share"

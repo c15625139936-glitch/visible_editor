@@ -19,6 +19,11 @@
  * 所以另开 `SnapSpacing{axis, at, from, to, gap}`。
  * 优先级：**边/中线吸附优先，边吸不上才试间距吸附**——贴边是用户明确意图，
  * 间距均衡更像"顺手帮你摆正"，两者同时命中时按前者走（用例钉住了这条）。
+ *
+ * T48c 追加：网格吸附（PRD E-07「网格与吸附可分别开关」）。
+ * 优先级插在中间：**边/中线 > 网格 > 间距**。
+ * 网格是用户显式打开的、位置完全确定的东西；间距只是"顺手"，所以网格赢它。
+ * 网格吸附命中时**不产生参考线**：格线本身已经画在画布上，再叠一条参考线是重复信息。
  */
 
 export interface SnapRect {
@@ -68,9 +73,22 @@ export interface SnapGuides {
   readonly y: readonly number[];
 }
 
+/**
+ * 网格吸附的步长，**相对单位**，两轴分开给。
+ *
+ * 不分轴是不行的：`toPixelRect` 里 x 乘画布宽、y 乘画布高，
+ * 同样 50 画布 px 的格子在两条轴上是不同的相对步长。
+ */
+export interface SnapGrid {
+  readonly stepX: number;
+  readonly stepY: number;
+}
+
 export interface SnapOptions {
   /** 传 false 时不做任何吸附（修饰键按下） */
   readonly enabled?: boolean | undefined;
+  /** 不给就不做网格吸附；步长 <= 0 或非有限值同样视为"没有" */
+  readonly grid?: SnapGrid | undefined;
 }
 
 /** 吸附阈值（相对单位）：画布短边的 0.8% */
@@ -166,6 +184,27 @@ function alignedLines(
   return lines;
 }
 
+/**
+ * 网格吸附（T48c）：把元素的任一条边吸到最近的格线上，取偏移最小的那条。
+ *
+ * 为什么三条边都试：只吸左上角会让"居中放"变成玄学——用户把元素中心对到格线时，
+ * 视觉上明明对齐了却还差一点。吸到最近格线的那条边即最小改动原则。
+ */
+function nearestGridDelta(
+  edges: readonly number[],
+  step: number,
+  threshold: number,
+): number | null {
+  if (!Number.isFinite(step) || step <= 0) return null;
+  let best: number | null = null;
+  for (const edge of edges) {
+    const delta = Math.round(edge / step) * step - edge;
+    if (Math.abs(delta) > threshold) continue;
+    if (best === null || Math.abs(delta) < Math.abs(best)) best = delta;
+  }
+  return best;
+}
+
 /** 两个区间是否有重叠（间距只在"同一行/同一列"的元素之间有意义） */
 function overlaps(start: number, size: number, otherStart: number, otherSize: number): boolean {
   return start < otherStart + otherSize && otherStart < start + size;
@@ -238,25 +277,33 @@ export function snapMove(
 
   const targetsX = targetsOf(others, "x");
   const targetsY = targetsOf(others, "y");
+  const edgesX = edgesOf(moving.x, moving.width).map((edge) => edge.position);
+  const edgesY = edgesOf(moving.y, moving.height).map((edge) => edge.position);
 
   const hitX = bestHit(
-    edgesOf(moving.x, moving.width).map((edge) => edge.position),
+    edgesX,
     targetsX.map((target) => target.position),
     threshold,
   );
   const hitY = bestHit(
-    edgesOf(moving.y, moving.height).map((edge) => edge.position),
+    edgesY,
     targetsY.map((target) => target.position),
     threshold,
   );
+  const grid = options?.grid;
 
-  // 边/中线吸得上就不再看间距（贴边是明确意图，间距均衡只是顺手摆正）
-  const dx = hitX === null ? 0 : hitX.delta;
-  const spacingX = hitX === null ? spacingSnap(moving, others, "x", threshold) : null;
-  const adjusted = spacingX === null ? moving : { ...moving, x: moving.x + spacingX.delta };
-  const spacingY = hitY === null ? spacingSnap(adjusted, others, "y", threshold) : null;
-  const dxFinal = spacingX === null ? dx : spacingX.delta;
-  const dy = hitY === null ? (spacingY === null ? 0 : spacingY.delta) : hitY.delta;
+  // 逐轴按 边/中线 → 网格 → 间距 的顺序取第一个命中的，前者在就不再看后者
+  const gridX = hitX !== null || grid === undefined ? null : nearestGridDelta(edgesX, grid.stepX, threshold);
+  const spacingX =
+    hitX !== null || gridX !== null ? null : spacingSnap(moving, others, "x", threshold);
+  const dxFinal = hitX?.delta ?? gridX ?? spacingX?.delta ?? 0;
+
+  // y 轴用已经横向落定的位置判重叠：先定 x 再算 y，否则会拿过期坐标判"同一行"
+  const adjusted = { ...moving, x: moving.x + dxFinal };
+  const gridY = hitY !== null || grid === undefined ? null : nearestGridDelta(edgesY, grid.stepY, threshold);
+  const spacingY =
+    hitY !== null || gridY !== null ? null : spacingSnap(adjusted, others, "y", threshold);
+  const dy = hitY?.delta ?? gridY ?? spacingY?.delta ?? 0;
 
   return {
     dx: dxFinal,
@@ -265,6 +312,6 @@ export function snapMove(
       ...alignedLines(moving.x + dxFinal, moving.width, targetsX, "x"),
       ...alignedLines(moving.y + dy, moving.height, targetsY, "y"),
     ],
-    spacings: [...(spacingX === null ? [] : spacingX.spacings), ...(spacingY === null ? [] : spacingY.spacings)],
+    spacings: [...(spacingX?.spacings ?? []), ...(spacingY?.spacings ?? [])],
   };
 }

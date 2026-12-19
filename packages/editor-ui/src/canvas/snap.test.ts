@@ -168,3 +168,70 @@ describe("snapMove · T48b 等距参考线", () => {
     expect(result).toEqual({ dx: 0, dy: 0, guides: [], spacings: [] });
   });
 });
+
+describe("snapMove · T48c 网格吸附", () => {
+  /** 1280×720 画布上的 50px 格点，换算成相对步长 */
+  const GRID = { stepX: 50 / 1280, stepY: 50 / 720 };
+
+  it("边吸不上时吸到最近的格点（三条边里取偏移最小的一条）", () => {
+    // 步长 50/1280 = 0.0390625。三条边各自最近的格点：
+    //   左 0.0501 → 0.0390625（-0.0110，超阈值）
+    //   中 0.1501 → 0.15625（+0.00615，命中）
+    //   右 0.2501 → 0.234375（-0.0157，超阈值）
+    // 取偏移最小的那条：中线，+0.00615
+    const result = snapMove({ x: 0.0501, y: 0.3, width: 0.2, height: 0.1 }, [], THRESHOLD, { grid: GRID });
+    expect(result.dx).toBeCloseTo(0.15625 - 0.1501, 6);
+    expect(result.guides).toEqual([]);
+    expect(result.spacings).toEqual([]);
+  });
+
+  it("网格命中时不产生参考线（格线本身已经画着了）", () => {
+    const result = snapMove({ x: 0.25, y: 0.3, width: 0.1, height: 0.1 }, [], THRESHOLD, { grid: GRID });
+    expect(result.guides).toEqual([]);
+  });
+
+  it("边吸附优先于网格：两者都在阈值内时走边", () => {
+    const other = { x: 0.3, y: 0.1, width: 0.1, height: 0.1 };
+    // 左边界 0.297 距 other 左边 0.3 差 0.003（边吸附），也贴近格点 0.3125（差 0.0155，超出阈值）
+    const nearEdge = snapMove({ x: 0.297, y: 0.3, width: 0.1, height: 0.1 }, [other], THRESHOLD, { grid: GRID });
+    expect(nearEdge.dx).toBeCloseTo(0.003, 6);
+  });
+
+  it("网格优先于间距：网格命中就不再看等距", () => {
+    // 左右邻居 0.2 / 0.9，目标间距位置 0.45；x=0.447 距格点 0.46875 太远，但左边 0.447→0.45 差 0.003
+    // 这里让网格先命中：把网格步长调大到 0.02，0.447 距 0.46 差 0.013（超阈值）、距 0.44 差 0.007（命中）
+    const A = { x: 0.1, y: 0.1, width: 0.1, height: 0.1 };
+    const B = { x: 0.9, y: 0.1, width: 0.1, height: 0.1 };
+    const result = snapMove({ x: 0.447, y: 0.1, width: 0.2, height: 0.1 }, [A, B], THRESHOLD, {
+      grid: { stepX: 0.02, stepY: 0.02 },
+    });
+    expect(result.dx).toBeCloseTo(0.44 - 0.447, 6);
+    expect(result.spacings).toEqual([]);
+  });
+
+  it("不传 grid 时行为与 T48b 完全一致", () => {
+    const A = { x: 0.1, y: 0.1, width: 0.1, height: 0.1 };
+    const B = { x: 0.9, y: 0.1, width: 0.1, height: 0.1 };
+    const result = snapMove({ x: 0.447, y: 0.1, width: 0.2, height: 0.1 }, [A, B], THRESHOLD);
+    expect(result.dx).toBeCloseTo(0.003, 6);
+    expect(result.spacings).toHaveLength(2);
+  });
+
+  it("步长为 0 / NaN 当作没有网格（不除零、不吸）", () => {
+    const moving = { x: 0.447, y: 0.1, width: 0.2, height: 0.1 };
+    for (const step of [0, Number.NaN]) {
+      const result = snapMove(moving, [], THRESHOLD, { grid: { stepX: step, stepY: step } });
+      expect(result.dx).toBe(0);
+      expect(result.dy).toBe(0);
+    }
+  });
+
+  it("纵向也按同一条链走（grid.stepY 生效）", () => {
+    // y 步长 0.02，高 0.1 → 三条边 0.447 / 0.497 / 0.547：
+    // 0.44(-0.007) / 0.5(+0.003) / 0.56(+0.013 超阈值)，取偏移最小的中线 +0.003
+    const result = snapMove({ x: 0.3, y: 0.447, width: 0.1, height: 0.1 }, [], THRESHOLD, {
+      grid: { stepX: 0.02, stepY: 0.02 },
+    });
+    expect(result.dy).toBeCloseTo(0.5 - 0.497, 6);
+  });
+});

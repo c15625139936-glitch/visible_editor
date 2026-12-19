@@ -34,6 +34,7 @@ export {
   type ViewportPoint,
   type ViewportTransform,
 } from "./viewport/viewport-math";
+export { GRID_MAJOR_PX, GRID_MINOR_PX } from "./viewport/viewport-math";
 export { Viewport, type ViewportProps } from "./viewport/Viewport";
 export {
   beginDrag,
@@ -128,6 +129,7 @@ export type {
   SnapKind,
   SnapLine,
   SnapMoveResult,
+  SnapGrid,
   SnapOptions,
   SnapRect,
   SnapSpacing,

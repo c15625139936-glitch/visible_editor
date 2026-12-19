@@ -43,6 +43,7 @@ import {
 import type { DocCommand } from "@repo/editor-core";
 import { uniqueElementId } from "@repo/editor-core";
 import { useEditor } from "./app-provider.tsx";
+import { gridSnapSteps } from "./view-pref.ts";
 import { planMediaInsertion } from "./asset-insert.ts";
 import { ASSET_DRAG_TYPE, decodeAssetDragPayload, toAssetMediaLike } from "./asset-drop.ts";
 import { idsWithinMarquee, marqueeRect, type MarqueeRect } from "./marquee.ts";
@@ -81,7 +82,15 @@ interface DragAccum {
   dy: number;
 }
 
-export function CanvasArea(): ReactNode {
+export interface CanvasAreaProps {
+  /** 画网格线（视图偏好，T48c）。缺省不画，老调用方行为不变 */
+  readonly showGrid?: boolean | undefined;
+  /** 吸附总开关（边/中线/等距/网格一起管）。缺省为开 */
+  readonly snapEnabled?: boolean | undefined;
+}
+
+export function CanvasArea(props: CanvasAreaProps = {}): ReactNode {
+  const { showGrid = false, snapEnabled = true } = props;
   const {
     scene,
     canvas,
@@ -207,8 +216,15 @@ export function CanvasArea(): ReactNode {
     const others = scene.elements
       .filter((element) => element.id !== acc.id)
       .map((element) => element.transform);
+    // 网格吸附要同时满足：网格开着、吸附开着、当前缩放下格线还画得出来（gridSnapSteps 里判）
+    const gridSnap = gridSnapSteps(
+      { grid: showGrid, snap: snapEnabled },
+      canvas,
+      view.scale,
+    );
     const snapped = snapMove({ x: rawX, y: rawY, width, height }, others, SNAP_THRESHOLD_REL, {
-      enabled: event.altKey !== true,
+      enabled: event.altKey !== true && snapEnabled,
+      grid: gridSnap,
     });
     const x = clamp01(rawX + snapped.dx);
     const y = clamp01(rawY + snapped.dy);
@@ -438,6 +454,7 @@ export function CanvasArea(): ReactNode {
         canvasH={canvas.height}
         scale={view.scale}
         offset={view.offset}
+        grid={showGrid}
       >
         <div style={{ position: "relative", width: canvas.width, height: canvas.height }}>
           <ElementLayer

@@ -17,6 +17,7 @@ import { INITIAL_DOC } from "./fixture.ts";
 import type { DocSource, DocSourceReason } from "./doc-source.ts";
 import { describeDocSource } from "./doc-source-notice.ts";
 import { projectStateOf } from "./project-state.ts";
+import { readViewPref, storeViewPref, toggleViewPref, type ViewPref } from "./view-pref.ts";
 import type { NoticeTone } from "./doc-source-notice.ts";
 import {
   TemplateGallery,
@@ -423,6 +424,14 @@ export function App(props: AppProps): ReactNode {
   /** 第一次点只改文案，再点一次才真的删：apps/editor 没有 confirm 组件，确认态就地做 */
   const [trashConfirm, setTrashConfirm] = useState(false);
   /**
+   * T48c：视图偏好由 App 持有，因为**两个消费者在不同分区**——
+   * 顶栏画开关、画布用它决定画不画网格与吸不吸。放 TopBar 内部会让画布读不到。
+   */
+  const [viewPref, setViewPref] = useState<ViewPref>(() => readViewPref(window.localStorage));
+  const togglePref = useCallback((key: keyof ViewPref) => {
+    setViewPref((current) => storeViewPref(window.localStorage, toggleViewPref(current, key)));
+  }, []);
+  /**
    * T47：地址里有没有一个非空的 project 参数。
    * `?project=`（空串）与"没有这个参数"等价——`readProjectId` 两种情况都退回 "demo"，
    * 所以这里也按"没有"算，否则状态会与 `no-project-param` 的判定对不上。
@@ -488,13 +497,21 @@ export function App(props: AppProps): ReactNode {
             }}
             onMoveToTrash={handleMoveToTrash}
             moveToTrashLabel={trashConfirm ? "确认移到回收站" : undefined}
+            showGrid={viewPref.grid}
+            snapEnabled={viewPref.snap}
+            onToggleGrid={() => {
+              togglePref("grid");
+            }}
+            onToggleSnap={() => {
+              togglePref("snap");
+            }}
           />
         </div>
         <div style={{ gridRow: "2", gridColumn: "1", minWidth: 0, minHeight: 0 }}>
           <SceneList />
         </div>
         <div style={CENTER_STYLE}>
-          <CanvasArea />
+          <CanvasArea showGrid={viewPref.grid} snapEnabled={viewPref.snap} />
         </div>
         <div style={{ gridRow: "2", gridColumn: "3", minWidth: 0, minHeight: 0 }}>
           <InspectorPanel />
