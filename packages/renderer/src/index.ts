@@ -72,10 +72,24 @@ export type {
 // 可用等于没有——消费方（播放页、app）找不到就会在自家再写一遍，正是要防的东西。
 export { exportVideo, ExportCancelledError } from "./export/exporter";
 export type {
+  ExportAudioOptions,
+  ExportAudioStatus,
   ExportCounters,
   ExportResult,
   ExportVideoOptions,
 } from "./export/exporter";
+export {
+  AudioTrackUnavailableError,
+  encodeTimeline,
+  mixTimeline,
+  renderAudioTrack,
+} from "./export/audio-track";
+export type {
+  AudioDataFactory,
+  AudioEncoderFactory,
+  ExportAudioClip,
+  RenderedAudioTrack,
+} from "./export/audio-track";
 export type { ExportProgress } from "./export/scheduler";
 export { makeLayersFor } from "./offscreen/layers";
 export { createAudioAdapter } from "./audio-adapter";

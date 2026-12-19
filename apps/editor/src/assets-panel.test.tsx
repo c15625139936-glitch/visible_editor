@@ -1,5 +1,5 @@
 /**
- * CAN-01b：素材库抽屉的渲染层用例（哑组件，不连库）。
+ * CAN-01b / T38-a：素材库抽屉的渲染层用例（哑组件，不连库）。
  *
  * 宿主那一半（`getPublicAssetUrl` → `planAudioInsertion` → `audio.add`）只在真浏览器/真库里
  * 才走得通，所以这里有意识地**不造假数据穿透到命令层**：那会得到"看起来插进去了"的假绿。
@@ -34,7 +34,27 @@ function mount(props: Parameters<typeof AssetsPanel>[0]): void {
   });
 }
 
-const base = { loading: false, error: null, busy: false, onRemove: () => undefined, onUpload: () => undefined, onClose: () => undefined };
+const base = {
+  loading: false,
+  error: null,
+  busy: false,
+  thumbs: {} as Readonly<Record<string, string>>,
+  onRemove: () => undefined,
+  onUpload: () => undefined,
+  onClose: () => undefined,
+};
+
+/** 图片素材：尺寸/时长与音频不同，单测要能单独造 */
+const imageAsset = (id: string, fileName: string): AssetSummary => ({
+  id,
+  projectId: "p1",
+  fileName,
+  mimeType: "image/png",
+  byteSize: 4096,
+  width: 1920,
+  height: 1080,
+  createdAtMs: 1,
+});
 
 beforeEach(() => {
   container = document.createElement("div");
@@ -53,7 +73,7 @@ afterEach(() => {
 describe("素材库抽屉", () => {
   it("空列表：给出空态文案，且没有任何插入按钮", () => {
     mount({ ...base, items: [], onInsert: () => undefined });
-    expect(document.querySelector('[data-role="assets-empty"]')?.textContent).toContain("还没有音频素材");
+    expect(document.querySelector('[data-role="assets-empty"]')?.textContent).toContain("还没有素材");
     expect(document.querySelectorAll('[data-role="asset-insert"]')).toHaveLength(0);
   });
 
@@ -106,11 +126,11 @@ describe("素材库抽屉", () => {
 });
 
 describe("上传入口（AST-02）", () => {
-  it("上传控件存在，accept 只放音频", () => {
+  it("上传控件存在，accept 放开到音频/图片/视频", () => {
     mount({ ...base, items: [], onInsert: () => undefined });
     const input = document.querySelector<HTMLInputElement>('[data-role="asset-upload-input"]');
     expect(input).not.toBeNull();
-    expect(input?.getAttribute("accept")).toBe("audio/*");
+    expect(input?.getAttribute("accept")).toBe("audio/*,image/*,video/*");
   });
 
   it("选到文件就把 File 交出去（判断在上层，哑组件不拦）", () => {
@@ -131,5 +151,81 @@ describe("上传入口（AST-02）", () => {
     mount({ ...base, busy: true, items: [], onInsert: () => undefined });
     const input = document.querySelector<HTMLInputElement>('[data-role="asset-upload-input"]');
     expect(input?.disabled).toBe(true);
+  });
+});
+
+describe("缩略图与多类型（T38-a）", () => {
+  it("有 thumbs 就渲染 img，没有就渲染类型图标（不留破图）", () => {
+    mount({
+      ...base,
+      items: [asset("a1", "bgm.wav", 1000), imageAsset("i1", "cover.png")],
+      thumbs: { i1: "http://x/thumb.webp" },
+      onInsert: () => undefined,
+    });
+    const rows = document.querySelectorAll('[data-role="asset-row"]');
+    expect(rows).toHaveLength(2);
+    // 音频没有画面：不取缩略图，直接图标
+    expect(rows[0]?.querySelector('[data-role="asset-thumb"]')).toBeNull();
+    expect(rows[0]?.querySelector('[data-role="asset-thumb-fallback"]')?.textContent).toBe("音频");
+    // 图片有地址：<img>，且懒加载
+    const img = rows[1]?.querySelector<HTMLImageElement>('[data-role="asset-thumb"]');
+    expect(img?.getAttribute("src")).toBe("http://x/thumb.webp");
+    expect(img?.getAttribute("loading")).toBe("lazy");
+  });
+
+  it("缩略图加载失败后换成图标（老素材没有 thumb.webp 也不会破图）", () => {
+    mount({
+      ...base,
+      items: [imageAsset("i1", "cover.png")],
+      thumbs: { i1: "http://x/missing.webp" },
+      onInsert: () => undefined,
+    });
+    const img = document.querySelector<HTMLImageElement>('[data-role="asset-thumb"]');
+    expect(img).not.toBeNull();
+    act(() => {
+      img?.dispatchEvent(new Event("error"));
+    });
+    expect(document.querySelector('[data-role="asset-thumb"]')).toBeNull();
+    expect(document.querySelector('[data-role="asset-thumb-fallback"]')?.textContent).toBe("图片");
+  });
+
+  it("图片素材也列出：文件名、类型、尺寸都显示", () => {
+    mount({ ...base, items: [imageAsset("i1", "cover.png")], onInsert: () => undefined });
+    const row = document.querySelector('[data-role="asset-row"]');
+    expect(row?.textContent).toContain("cover.png");
+    expect(row?.textContent).toContain("图片");
+    expect(row?.textContent).toContain("1920×1080");
+  });
+
+  it("音频没有像素尺寸时显示「—」而不是 0×0", () => {
+    mount({ ...base, items: [asset("a1", "bgm.wav", 1000)], onInsert: () => undefined });
+    expect(document.querySelector('[data-role="asset-row"]')?.textContent).toContain("—");
+    expect(document.querySelector('[data-role="asset-row"]')?.textContent).not.toContain("0×0");
+  });
+});
+
+describe("浮层定位（踩过的坑）", () => {
+  it("遮罩是 fixed 覆盖全屏：absolute + top:100% 会被顶到视口下方，看起来像「点了没反应」", () => {
+    mount({ ...base, items: [], onInsert: () => undefined });
+    const overlay = document.querySelector<HTMLElement>('[data-role="assets-overlay"]');
+    expect(overlay).not.toBeNull();
+    expect(overlay?.style.position).toBe("fixed");
+    // 面板在遮罩里面（不是兄弟节点），居中由遮罩的 place-items 负责
+    expect(overlay?.querySelector('[data-role="assets-panel"]')).not.toBeNull();
+  });
+
+  it("点遮罩关闭；点面板内部不关闭", () => {
+    const onClose = vi.fn();
+    mount({ ...base, items: [], onInsert: () => undefined, onClose });
+    const overlay = document.querySelector<HTMLElement>('[data-role="assets-overlay"]');
+    const panel = document.querySelector<HTMLElement>('[data-role="assets-panel"]');
+    act(() => {
+      panel?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => {
+      overlay?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

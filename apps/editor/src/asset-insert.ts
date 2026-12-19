@@ -11,6 +11,7 @@
  *    实际尾段被吃掉，用户只能靠听才发现。
  */
 import { LIMITS } from "@repo/schema";
+import type { Element } from "@repo/schema";
 
 export interface SceneAudioLike {
   readonly duration: number;
@@ -126,4 +127,140 @@ export function assetReferences(
     }
   }
   return hits;
+}
+
+/* ------------------------------------------------------------------ *
+ * T38-b：图片 / 视频插入画布
+ *
+ * 与音频的区别：音频沿时间轴排布（只关心 start/duration），图片/视频占画布面积
+ * （关心 0–1 相对坐标下的比例）。所以这里多一个"装框"步骤，纯几何，可脱 DOM 测。
+ * ------------------------------------------------------------------ */
+
+/** 装入画布时四周留白：80% 是最不容易撞到画布边缘的比例，也留出给人手动调的空间 */
+export const INSERT_BOX_RATIO = 0.8;
+
+/** 0–1 的相对矩形（与 `Transform` 的 x/y/width/height 同口径） */
+export interface InsertRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * 把 `assetWidth × assetHeight` 的素材等比装进画布 `INSERT_BOX_RATIO` 的框里，居中。
+ *
+ * 为什么不能只按宽度算：`width/height` 是**相对画布**的比例。同样的 `width=0.8`，
+ * 在 1920×1080 上得到一个 1536px 宽的框，在 1080×1920 上只有 864px 宽。
+ * 所以纵向比例要先换回像素（`× canvasW / canvasH`）再除素材宽高比。
+ *
+ * 返回 `null` 的情形：素材宽高有 0 或非有限数（老素材、解码失败）。**不猜 16:9**——
+ * 猜出来的框会把竖图硬拉成横的，用户只会觉得"这编辑器坏了"。
+ */
+export function fitRect(
+  assetWidth: number,
+  assetHeight: number,
+  canvasWidth: number,
+  canvasHeight: number,
+  ratio: number = INSERT_BOX_RATIO,
+): InsertRect | null {
+  if (!(assetWidth > 0) || !(assetHeight > 0)) return null;
+  if (!(canvasWidth > 0) || !(canvasHeight > 0)) return null;
+  if (!(ratio > 0) || ratio > 1) return null;
+  const assetAspect = assetWidth / assetHeight;
+  // 画布宽高比：用来把"相对宽"换算成"相对高"
+  const canvasAspect = canvasWidth / canvasHeight;
+  let width = ratio;
+  let height = (ratio * canvasAspect) / assetAspect;
+  if (height > ratio) {
+    // 竖图：高度顶到框，宽度按比例收回
+    height = ratio;
+    width = (ratio * assetAspect) / canvasAspect;
+  }
+  // schema 要求 width/height ≥ 0.001：极端细长的图不能因为四舍五入变成 0
+  width = clampRatio(width);
+  height = clampRatio(height);
+  return { x: (1 - width) / 2, y: (1 - height) / 2, width, height };
+}
+
+function clampRatio(value: number): number {
+  if (!Number.isFinite(value)) return 0.001;
+  return Math.min(1, Math.max(0.001, value));
+}
+
+export interface SceneElementLike {
+  readonly duration: number;
+  readonly elements: readonly { readonly id: string; readonly zIndex: number }[];
+}
+
+export interface CanvasLike {
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface AssetMediaLike {
+  readonly mimeType: string;
+  readonly width: number;
+  readonly height: number;
+  readonly durationMs?: number | undefined;
+}
+
+export type MediaInsertPlan =
+  | { readonly ok: true; readonly element: Element }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * 计划一次"图片/视频插入当前场景"。返回的是 `element.add` 需要的那条元素（不带副作用）。
+ *
+ * 三条拒绝，理由都属于"猜了就会让人以为成功"：
+ * - 不是图片/视频：不该走到这里（面板只对这两类开按钮），但函数自己也要守住；
+ * - 素材宽高为 0：装框算不出来，硬塞一个 1:1 会显示成被压扁的图；
+ * - 元素数到顶：`LIMITS.elementsPerScene`（500）满了还静默加进去，保存时会被 schema 拒。
+ *
+ * 时长取**场景全长**（`0 → scene.duration`）：插入的图片默认整段可见，
+ * 视频同理整段循环播放——想要"只出现 3 秒"是动画面板的事，不是插入该猜的。
+ */
+export function planMediaInsertion(input: {
+  readonly scene: SceneElementLike;
+  readonly canvas: CanvasLike;
+  readonly asset: AssetMediaLike;
+  readonly src: string;
+  readonly id: string;
+}): MediaInsertPlan {
+  const { scene, canvas, asset, src, id } = input;
+  const isImage = asset.mimeType.startsWith("image/");
+  const isVideo = asset.mimeType.startsWith("video/");
+  if (!isImage && !isVideo) {
+    return { ok: false, reason: "只有图片和视频能插进画布，音频请走「插入当前场景」" };
+  }
+  if (scene.elements.length >= LIMITS.elementsPerScene) {
+    return {
+      ok: false,
+      reason: `本场景已有 ${String(LIMITS.elementsPerScene)} 个元素（上限），先删一个再插`,
+    };
+  }
+  const rect = fitRect(asset.width, asset.height, canvas.width, canvas.height);
+  if (rect === null) {
+    return {
+      ok: false,
+      reason: "这条素材没有像素尺寸（老素材或解码失败），算不出装框比例——删掉重传一次即可",
+    };
+  }
+  const zIndex = scene.elements.reduce((max, el) => Math.max(max, el.zIndex), 0) + 1;
+  const base = {
+    id,
+    src,
+    fit: "contain" as const,
+    transform: { ...rect, rotation: 0 },
+    timing: { start: 0, duration: scene.duration },
+    zIndex,
+    opacity: 1,
+    locked: false,
+  };
+  return {
+    ok: true,
+    // 视频默认静音：图片/视频插进来先让画面成立，声音归时间轴的音频条管，
+    // 否则一插视频就有声，用户会以为音频条失效
+    element: isImage ? { ...base, type: "image" } : { ...base, type: "video", muted: true, loop: false, volume: 1 },
+  };
 }

@@ -66,10 +66,12 @@ export interface TrashOps {
 export interface AssetOps {
   readonly list: (projectId: string) => Promise<DataResult<AssetSummary[]>>;
   readonly publicUrl: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
+  /** T38-a：缩略图地址。由 publicUrl 推出（同目录 thumb.webp），取不到时由面板降级成图标 */
+  readonly thumbUrl: (assetId: string) => Promise<DataResult<AssetPublicUrl>>;
   /** CAN-01c：删素材（行 + Storage 对象一起）；`deleteAsset` 已在 data 层，这里只做映射 */
   readonly remove: (assetId: string) => Promise<DataResult<void>>;
   /** AST-02：上传一个文件。顺序与失败语义在 `asset-upload.ts`，这里只映射到一个文件进/结果出 */
-  readonly upload: (file: File) => Promise<DataResult<{ readonly assetId: string }>>;
+  readonly upload: (file: File) => Promise<DataResult<{ readonly assetId: string; readonly thumbFailed?: true }>>;
 }
 
 export interface SaveTarget {

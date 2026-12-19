@@ -99,6 +99,10 @@ export class FakeSupabaseClient {
   throwOnFrom = false;
   /** 记录被 remove 的存储对象路径，供删除顺序断言。 */
   readonly removedObjects: string[] = [];
+  /** 记录被 upload 的对象（T38-a 缩略图），供"缩略图落在推导路径上"断言 */
+  readonly uploadedObjects: { path: string; contentType: string | undefined; upsert: boolean }[] = [];
+  /** 置为错误文本后 upload 返回该错误，模拟桶策略拒绝 */
+  uploadError: string | null = null;
 
   private currentBucket = "";
 
@@ -126,6 +130,18 @@ export class FakeSupabaseClient {
 
   createSignedUploadUrl(path: string): Promise<{ data: { signedUrl: string; token: string; path: string } | null; error: null }> {
     return Promise.resolve({ data: { signedUrl: `https://fake.storage/${this.currentBucket}/${path}?upload=signed`, token: "tok", path }, error: null });
+  }
+
+  upload(
+    path: string,
+    _body: unknown,
+    options?: { readonly contentType?: string; readonly upsert?: boolean },
+  ): Promise<{ data: { path: string } | null; error: { message: string } | null }> {
+    if (this.uploadError !== null) {
+      return Promise.resolve({ data: null, error: { message: this.uploadError } });
+    }
+    this.uploadedObjects.push({ path, contentType: options?.contentType, upsert: options?.upsert === true });
+    return Promise.resolve({ data: { path }, error: null });
   }
 
   remove(paths: string[]): Promise<{ data: { path: string }[] | null; error: null }> {

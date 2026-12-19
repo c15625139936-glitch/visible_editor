@@ -148,6 +148,30 @@ export type AssetSummary = Omit<Asset, "durationMs"> & {
   readonly durationMs?: number;
 };
 
+/**
+ * 缩略图对象路径（docs 141 D2）：**不落库**，由 `(projectId, assetId)` 推导。
+ *
+ * 为什么是推导而不是新列：`assets` 表已经有 `storage_path` 与宽高时长，缩略图只是同一目录下的
+ * 一个固定文件名；加列要配套迁移、RLS 复核、行映射改字段，而"路径能不能推出来"这件事
+ * 一条纯函数就能钉死（单测直接测这个函数）。
+ */
+export function assetThumbPath(projectId: string, assetId: string): string {
+  return `${projectId}/${assetId}/thumb.webp`;
+}
+
+/**
+ * 由"原图的 public URL"推出"同目录缩略图 URL"。纯字符串替换，不查库。
+ *
+ * 放在这里而不是界面里：路径形状（同目录 + 固定文件名）是数据层的约定，
+ * 界面只该拿到"一条 URL"。结尾没有斜杠时 `lastIndexOf("/")` 返回 -1，此时原样返回，
+ * 让调用方拿到的仍是可用地址（破图比错地址更容易被发现）。
+ */
+export function assetThumbUrlFromPublic(publicUrl: string): string {
+  const cut = publicUrl.lastIndexOf("/");
+  if (cut < 0) return publicUrl;
+  return `${publicUrl.slice(0, cut)}/thumb.webp`;
+}
+
 export type AssetUrl = {
   readonly url: string;
   readonly expiresAtMs: number;
@@ -263,7 +287,18 @@ export interface DataApi {
     meta: CommitAssetUploadMeta,
   ): Promise<DataResult<Asset>>;
   deleteAsset(assetId: AssetId): Promise<DataResult<void>>;
+  /**
+   * 上传缩略图（docs 141）：对象落在 `assetThumbPath(projectId, assetId)`，桶内 RLS 按路径首段
+   * 判项目归属，所以不需要新策略、也不需要迁移。
+   */
+  uploadAssetThumb(input: UploadAssetThumbInput): Promise<DataResult<void>>;
 }
+
+export type UploadAssetThumbInput = {
+  readonly projectId: ProjectId;
+  readonly assetId: AssetId;
+  readonly blob: Blob;
+};
 
 export type CreateDataApi = (deps: DataDeps) => DataApi;
 
