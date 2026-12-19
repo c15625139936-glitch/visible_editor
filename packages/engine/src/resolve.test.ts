@@ -151,3 +151,59 @@ describe("locateFrame（三层换算第一层）", () => {
     expect(locateFrame(doc, 1000.5)).toBeNull();
   });
 });
+
+describe("T49 hidden：作者隐藏折进 visible", () => {
+  const hiddenElement: Element = {
+    ...makeTextElement("h1", 0, { start: 0, duration: 3000 }),
+    hidden: true,
+  };
+
+  it("在时间区间内但被隐藏 → visible=false，且不采样动画（props 空表）", () => {
+    const scene: Scene = {
+      id: "s-h",
+      name: "隐藏",
+      duration: 3000,
+      background: "#FFFFFF",
+      elements: [hiddenElement],
+      audio: [],
+      animations: [],
+    };
+    const snapshot = resolveScene(scene, 0);
+    const resolved = snapshot.elements[0];
+    expect(resolved?.visible).toBe(false);
+    expect(resolved?.props).toEqual({});
+  });
+
+  it("hidden=false 与不带该键等价（在区间内就是 visible）", () => {
+    const show = { ...hiddenElement, hidden: false };
+    const absent = { ...hiddenElement } as Record<string, unknown>;
+    delete absent.hidden;
+    for (const element of [show, absent as unknown as Element]) {
+      const scene: Scene = {
+        id: "s-v",
+        name: "可见",
+        duration: 3000,
+        background: "#FFFFFF",
+        elements: [element],
+        audio: [],
+        animations: [],
+      };
+      expect(resolveScene(scene, 1000).elements[0]?.visible).toBe(true);
+    }
+  });
+
+  it("元素仍留在快照里（隐藏≠删除），顺序与数量不变", () => {
+    const visibleElement = makeTextElement("v1", 1, { start: 0, duration: 3000 });
+    const scene: Scene = {
+      id: "s-o",
+      name: "顺序",
+      duration: 3000,
+      background: "#FFFFFF",
+      elements: [visibleElement, hiddenElement],
+      audio: [],
+      animations: [],
+    };
+    const snapshot = resolveScene(scene, 0);
+    expect(snapshot.elements.map((r) => r.element.id)).toEqual(["h1", "v1"]);
+  });
+});

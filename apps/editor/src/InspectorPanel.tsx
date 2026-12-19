@@ -57,6 +57,44 @@ const SECTION_STYLE: CSSProperties = {
   borderBottom: "var(--border-width) solid var(--color-border)",
 };
 
+/**
+ * 已隐藏元素列表（T49）。
+ *
+ * 为什么必须有这一块：隐藏的元素既不在画布上、也不参与命中测试（engine 已把它
+ * 折进 visible=false），一旦用户点了别的元素，那个隐藏元素就**再也点不到**了。
+ * 没有这条入口，"隐藏"就等于"永久删除"，用户只能靠 Cmd+Z 找回来。
+ * 选中态也保不住——选中的是另一块。
+ */
+function HiddenElements(props: {
+  readonly elements: readonly { readonly id: string; readonly name?: string | undefined; readonly type: string }[];
+  readonly onShow: (id: string) => void;
+}): ReactNode {
+  if (props.elements.length === 0) return null;
+  return (
+    <section data-role="hidden-elements" style={SECTION_STYLE}>
+      <h3 style={TITLE_STYLE}>已隐藏 {String(props.elements.length)}</h3>
+      {props.elements.map((element) => (
+        <div key={element.id} style={FIELD_STYLE}>
+          <span style={{ ...EMPTY_STYLE, flex: "1 1 auto", overflow: "hidden", textOverflow: "ellipsis" }}>
+            {element.name ?? element.type}
+          </span>
+          <button
+            type="button"
+            data-role="hidden-element-show"
+            data-element-id={element.id}
+            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "1px 6px", background: "transparent", font: "inherit", cursor: "pointer" }}
+            onClick={() => {
+              props.onShow(element.id);
+            }}
+          >
+            显示
+          </button>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 const TITLE_STYLE: CSSProperties = {
   margin: "0",
   fontFamily: "var(--font-family-ui)",
@@ -130,6 +168,16 @@ export function InspectorPanel(): ReactNode {
       : doc.scenes.find((item) => item.id === audioTarget.sceneId)?.audio.find(
           (item) => item.id === audioTarget.audioId,
         );
+
+  /**
+   * 当前场景里被作者隐藏的元素（T49）。用它渲染「显示」入口——
+   * 隐藏元素在画布上既不可见也不可点，这里是唯一的回程。
+   */
+  const hiddenElements = scene.elements.filter((element) => element.hidden === true);
+  const showElement = (id: string): void => {
+    applyDocCommands([{ kind: "element.flags", sceneId: scene.id, elementId: id, hidden: false }], "element.flags");
+  };
+  const hiddenSection = <HiddenElements elements={hiddenElements} onShow={showElement} />;
 
   const patchCue = (path: string, value: unknown): void => {
     if (audioTarget === null) return;
@@ -300,6 +348,7 @@ export function InspectorPanel(): ReactNode {
       <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
         {keyframeEditor}
         {audioEditor}
+        {hiddenSection}
         <section style={SECTION_STYLE}>
           <ArrangeBar />
         </section>
@@ -405,6 +454,7 @@ export function InspectorPanel(): ReactNode {
             复制 {String(selectedElementIds.length)} 个
           </button>
         </section>
+        {hiddenSection}
         <p data-role="element-many-hint" style={EMPTY_STYLE}>
           已选中 {String(selectedElementIds.length)} 个元素（{selectedElements.map((element) => element.name ?? element.type).join("、")}）。
           整批位置用上面的对齐/分布；逐个微调请只选一个。
@@ -418,6 +468,7 @@ export function InspectorPanel(): ReactNode {
     <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
       {keyframeEditor}
       {audioEditor}
+      {hiddenSection}
       <section style={{ ...SECTION_STYLE, borderBottom: "var(--border-width) solid var(--color-border)" }}>
         <ArrangeBar />
       </section>
@@ -463,6 +514,30 @@ export function InspectorPanel(): ReactNode {
           }}
         >
           {selectedElement.locked ? "解锁" : "锁定"}
+        </button>
+        <button
+          type="button"
+          data-role="element-hide"
+          data-hidden={selectedElement.hidden === true ? "true" : "false"}
+          title="隐藏后画布、演示、播放与导出都不出现它；右栏「已隐藏」里可以点回来"
+          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+          onClick={() => {
+            // 走 element.flags 而不是 element.patch：锁定与隐藏同属标记位，
+            // 一条命令一套逆命令，撤销语义一致
+            applyDocCommands(
+              [
+                {
+                  kind: "element.flags",
+                  sceneId: scene.id,
+                  elementId,
+                  hidden: selectedElement.hidden !== true,
+                },
+              ],
+              "element.flags",
+            );
+          }}
+        >
+          {selectedElement.hidden === true ? "显示元素" : "隐藏元素"}
         </button>
         <button
           type="button"

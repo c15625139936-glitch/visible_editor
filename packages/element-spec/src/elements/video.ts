@@ -35,6 +35,7 @@ const fields = [
   { key: "muted", label: "静音", control: "switch", group: "behavior" },
   { key: "loop", label: "循环", control: "switch", group: "behavior" },
   { key: "locked", label: "锁定", control: "switch", group: "behavior" },
+  { key: "hidden", label: "隐藏", control: "switch", group: "behavior" },
 ] satisfies readonly (FieldSpec & { key: VideoFieldKey })[];
 
 export const videoSpec = defineElementSpec<VideoElement>({
@@ -61,6 +62,7 @@ export const videoSpec = defineElementSpec<VideoElement>({
     opacity: 1,
     zIndex: 0,
     locked: false,
+    hidden: false,
     timing: { start: 0, duration: 3000 },
   }),
 });

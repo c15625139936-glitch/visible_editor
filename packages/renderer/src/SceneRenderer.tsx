@@ -128,7 +128,9 @@ export function SceneRenderer(props: SceneRendererProps): ReactNode {
     >
       {snapshot.elements.map((resolved, order) => {
         // 不在时间区间内的元素不产出 DOM：画布上没有它，编辑器的图层轮廓归 editor-ui
-        if (!resolved.visible) return null;
+        // T49：hidden 再兜一次。engine 已把 hidden 折进 visible，这里重复判断是故意的——
+        // 渲染器是播放页与导出的唯一出口，任何手搓的快照（测试、外部调用方）都不该把隐藏元素漏出去
+        if (!resolved.visible || resolved.element.hidden === true) return null;
 
         const { element, props: overrides } = resolved;
         const rect = toPixelRect(element.transform, canvas);

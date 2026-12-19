@@ -252,9 +252,11 @@ function applyElementTransform(doc: Doc, command: ElementTransformCommand): Comm
 }
 
 /**
- * 改元素标记（T26-b6）。`locked` 是 baseFields 成员（text/image/shape 三型共有），
- * `hidden` 在 Element schema 里不存在——传入即 VALIDATION，不静默忽略：
- * 静默忽略会造成「UI 显示已隐藏、画布照旧」的假成功。
+ * 改元素标记（T26-b6 / T49）。`locked` 与 `hidden` 都是 baseFields 成员（四型共有）。
+ *
+ * T49 前 `hidden` 是被明确拒绝的（当时 schema 没有该字段）：那时传入即 VALIDATION，
+ * 不静默忽略——静默忽略会造成「UI 显示已隐藏、画布照旧」的假成功。
+ * schema 补上字段后这条拒绝自然消失；两个标记可以一次改完，也可以只改一个。
  */
 function applyElementFlags(doc: Doc, command: ElementFlagsCommand): CommandResult {
   const scene = doc.scenes.find((item) => item.id === command.sceneId);
@@ -262,13 +264,21 @@ function applyElementFlags(doc: Doc, command: ElementFlagsCommand): CommandResul
   const index = scene.elements.findIndex((item) => item.id === command.elementId);
   const element = scene.elements[index];
   if (index < 0 || element === undefined) return fail("NOT_FOUND", `元素不存在：${command.elementId}`);
-  if (command.hidden !== undefined) {
-    return fail("VALIDATION", "element.flags 暂不支持 hidden：Element schema 没有该字段（需契约变更）");
+  if (command.locked === undefined && command.hidden === undefined) {
+    return fail("VALIDATION", "element.flags 至少要给一个标记");
   }
-  if (command.locked === undefined) return fail("VALIDATION", "element.flags 至少要给一个标记");
-  if (command.locked === element.locked) return { ok: true, doc };
+  const nextLocked = command.locked ?? element.locked;
+  const nextHidden = command.hidden ?? element.hidden;
+  // 值没变就不落库：否则「点一下已锁定的元素」会白压一格历史（与 T26-c3 同一判据）
+  if (nextLocked === element.locked && nextHidden === element.hidden) return { ok: true, doc };
   const elements = scene.elements.slice();
-  elements[index] = { ...element, locked: command.locked };
+  // hidden 是 optional 字段：不传时不能写成 `hidden: undefined`
+  //（exactOptionalPropertyTypes 会把它当成"有键但值非法"）
+  elements[index] = {
+    ...element,
+    locked: nextLocked,
+    ...(nextHidden === undefined ? {} : { hidden: nextHidden }),
+  };
   return acceptScene(doc, { ...scene, elements });
 }
 
@@ -869,7 +879,17 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
     const element = scene?.elements.find((item) => item.id === command.elementId);
     if (element === undefined) return null;
-    return { kind: "element.flags", sceneId: command.sceneId, elementId: command.elementId, locked: element.locked };
+    // 两个标记都带回去（T49）：命令可能同时改了 locked 与 hidden，
+    // 只逆 locked 会让"隐藏 + 锁定"一步撤销只回滚一半
+    return {
+      kind: "element.flags",
+      sceneId: command.sceneId,
+      elementId: command.elementId,
+      locked: element.locked,
+      // 键缺席等价于"没隐藏"，所以逆命令一律写 false：
+      // 省略 hidden 会让逆命令只回滚 locked，隐藏状态留在原地——那是最坏的一种"半撤销"
+      hidden: element.hidden ?? false,
+    };
   }
   if (command.kind === "element.reorder") {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);

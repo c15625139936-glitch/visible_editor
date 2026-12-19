@@ -43,6 +43,7 @@ const fields = [
     when: (el) => el.type === "shape" && el.stroke !== undefined,
   },
   { key: "locked", label: "锁定", control: "switch", group: "behavior" },
+  { key: "hidden", label: "隐藏", control: "switch", group: "behavior" },
 ] satisfies readonly (FieldSpec & { key: ShapeFieldKey })[];
 
 export const shapeSpec = defineElementSpec<ShapeElement>({
@@ -67,6 +68,7 @@ export const shapeSpec = defineElementSpec<ShapeElement>({
     opacity: 1,
     zIndex: 0,
     locked: false,
+    hidden: false,
     timing: { start: 0, duration: 3000 },
   }),
 });

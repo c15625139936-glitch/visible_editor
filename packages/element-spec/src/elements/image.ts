@@ -28,6 +28,7 @@ const fields = [
   },
   { key: "alt", label: "替代文本", control: "textarea", group: "media", hint: "图片无法显示时的占位文字", constraints: { maxLength: 300 } },
   { key: "locked", label: "锁定", control: "switch", group: "behavior" },
+  { key: "hidden", label: "隐藏", control: "switch", group: "behavior" },
 ] satisfies readonly (FieldSpec & { key: ImageFieldKey })[];
 
 export const imageSpec = defineElementSpec<ImageElement>({
@@ -51,6 +52,7 @@ export const imageSpec = defineElementSpec<ImageElement>({
     opacity: 1,
     zIndex: 0,
     locked: false,
+    hidden: false,
     timing: { start: 0, duration: 3000 },
   }),
 });

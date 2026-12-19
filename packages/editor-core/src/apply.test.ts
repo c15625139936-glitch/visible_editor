@@ -998,7 +998,14 @@ describe("T26-b6 element.flags 改元素标记", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const inverse = invertCommand(doc, command);
-    expect(inverse).toEqual({ kind: "element.flags", sceneId: "s1", elementId: "t1", locked: false });
+    // 夹具里没有 hidden 键，但"缺席"等价于"没隐藏"，所以逆命令明确写 false
+    expect(inverse).toEqual({
+      kind: "element.flags",
+      sceneId: "s1",
+      elementId: "t1",
+      locked: false,
+      hidden: false,
+    });
     if (inverse === null || !("kind" in inverse)) return;
     const undone = applyCommand(result.doc, inverse);
     expect(undone.ok).toBe(true);
@@ -1025,13 +1032,63 @@ describe("T26-b6 element.flags 改元素标记", () => {
     }
   });
 
-  it("hidden 显式拒绝（schema 无该字段），空标记也拒", () => {
-    const hidden = applyCommand(makeDoc(), { kind: "element.flags", sceneId: "s1", elementId: "t1", hidden: true });
-    expect(hidden.ok).toBe(false);
-    if (!hidden.ok) {
-      expect(hidden.error.kind).toBe("VALIDATION");
-      expect(hidden.error.message).toContain("hidden");
-    }
+  it("T49：hidden 可改，且不动 locked", () => {
+    const result = applyCommand(makeDoc(), {
+      kind: "element.flags",
+      sceneId: "s1",
+      elementId: "t1",
+      hidden: true,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(element0(result.doc).hidden).toBe(true);
+    expect(element0(result.doc).locked).toBe(element0(makeDoc()).locked);
+    const inverse = invertCommand(makeDoc(), {
+      kind: "element.flags",
+      sceneId: "s1",
+      elementId: "t1",
+      hidden: true,
+    });
+    expect(inverse).toMatchObject({ kind: "element.flags", hidden: false });
+  });
+
+  it("T49：两个标记可以一次改完", () => {
+    const result = applyCommand(makeDoc(), {
+      kind: "element.flags",
+      sceneId: "s1",
+      elementId: "t1",
+      locked: true,
+      hidden: true,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(element0(result.doc).locked).toBe(true);
+    expect(element0(result.doc).hidden).toBe(true);
+  });
+
+  it("T49：值没变就不落库（同引用被返回）", () => {
+    const doc = makeDoc();
+    const hide = applyCommand(doc, {
+      kind: "element.flags",
+      sceneId: "s1",
+      elementId: "t1",
+      hidden: true,
+    });
+    expect(hide.ok).toBe(true);
+    if (!hide.ok) return;
+    // 再隐藏一次：已隐藏，应当原样返回同一份 doc（不白压一格历史）
+    const again = applyCommand(hide.doc, {
+      kind: "element.flags",
+      sceneId: "s1",
+      elementId: "t1",
+      hidden: true,
+    });
+    expect(again.ok).toBe(true);
+    if (!again.ok) return;
+    expect(again.doc).toBe(hide.doc);
+  });
+
+  it("空标记仍然拒绝（否则是条什么都不做的空命令）", () => {
     const empty = applyCommand(makeDoc(), { kind: "element.flags", sceneId: "s1", elementId: "t1" });
     expect(empty.ok).toBe(false);
     if (!empty.ok) expect(empty.error.message).toContain("标记");

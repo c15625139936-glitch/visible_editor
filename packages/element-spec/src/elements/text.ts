@@ -37,6 +37,7 @@ const fields = [
   { key: "style.lineHeight", label: "行高", control: "number", group: "appearance", unit: "×", constraints: { min: 0.8, max: 3, step: 0.1 } },
   { key: "style.letterSpacing", label: "字距", control: "number", group: "appearance", unit: "px", constraints: { min: -5, max: 20, step: 0.1 } },
   { key: "locked", label: "锁定", control: "switch", group: "behavior" },
+  { key: "hidden", label: "隐藏", control: "switch", group: "behavior" },
 ] satisfies readonly (FieldSpec & { key: TextFieldKey })[];
 
 export const textSpec = defineElementSpec<TextElement>({
@@ -59,6 +60,7 @@ export const textSpec = defineElementSpec<TextElement>({
     opacity: 1,
     zIndex: 0,
     locked: false,
+    hidden: false,
     timing: { start: 0, duration: 3000 },
     style: {
       fontSize: 48,

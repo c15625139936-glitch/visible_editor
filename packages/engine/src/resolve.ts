@@ -20,7 +20,15 @@ import type { Frame } from "./frame";
  */
 export interface ResolvedElement {
   element: Element;
-  /** t 是否落在该元素的 appearance 区间 [timing.start, timing.start + timing.duration) 内 */
+  /**
+   * 此刻该不该画出来。
+   *
+   * 两个条件都成立才为 true（T49 起合并）：t 落在 appearance 区间
+   * `[timing.start, timing.start + timing.duration)` 内，并且元素没有被作者隐藏。
+   * 合成一个布尔是因为**所有消费点要的都是"画不画"**：编辑画布、翻页演示、
+   * 连续播放、导出视频同一套判断。想区分两种原因时读 `element.hidden` 与
+   * `element.timing`——信息没丢，只是不再各处分叉。
+   */
   visible: boolean;
   /** 动画属性覆盖表；T02 恒为 {}，形状自本版本冻结（CHG-007 同源枚举） */
   props: Partial<Record<AnimatableProperty, number>>;
@@ -80,6 +88,7 @@ export function resolveScene(scene: Scene, t: number): SceneSnapshot {
   const elements: ResolvedElement[] = ordered.map(({ element }) => {
     const visible =
       withinScene &&
+      !element.hidden &&
       t >= element.timing.start &&
       t < element.timing.start + element.timing.duration;
     return {

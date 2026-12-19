@@ -13,6 +13,19 @@ const baseFields = {
   zIndex: z.number().int().min(0).max(10000).default(0),
   timing: Timing,
   locked: z.boolean().default(false),
+  /**
+   * 作者主动隐藏（T49，PRD E-01「隐藏」）。
+   *
+   * 与 `timing` 决定的"此刻不在时间区间内"是两件事：那是**播放**语义，
+   * 这是**作者意图**——隐藏的元素在编辑画布、翻页演示、连续播放、导出视频里
+   * 一律不出现，但它仍然留在文档里，可以随时取消隐藏。
+   * 为什么是 optional 而不是 `.default(false)`：这个仓里 `Element` 字面量
+   * 有 20 多处（引擎/渲染器/e2e 夹具都在手写），默认值会把类型推成必填，
+   * 每处夹具都要补一个恒为 false 的键——为了一个"没写就是没隐藏"的语义，
+   * 去改二十多个夹具不划算。所以取 optional，消费侧一律读 `=== true` / `!`，
+   * "键缺席"与"false"从此等价，老文档不需要迁移脚本。
+   */
+  hidden: z.boolean().optional(),
 };
 
 const TextStyle = z.strictObject({

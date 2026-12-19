@@ -269,6 +269,7 @@ export function planMediaInsertion(input: {
     timing: { start: 0, duration: scene.duration },
     zIndex,
     opacity: 1,
+    hidden: false,
     locked: false,
   };
   return {

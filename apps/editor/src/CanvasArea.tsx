@@ -472,7 +472,8 @@ export function CanvasArea(props: CanvasAreaProps = {}): ReactNode {
           {selectedElementIds.map((id) => {
             if (id === selectedElementId) return null;
             const element = scene.elements.find((item) => item.id === id);
-            if (element === undefined) return null;
+            // T49：隐藏元素不在画布上，就不该有轮廓——画了等于骗人说"它在那儿"
+            if (element === undefined || element.hidden === true) return null;
             const rect = elementBox(element);
             const rotation = element.transform.rotation;
             return (

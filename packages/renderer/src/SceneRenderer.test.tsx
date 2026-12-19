@@ -41,6 +41,26 @@ function renderScene(snapshot: RenderSnapshot): string {
   );
 }
 
+describe("T49 hidden", () => {
+  it("快照说 visible=true 但元素 hidden=true 时不产出 DOM", () => {
+    const element: Element = { ...makeTextElement("hh", 1), hidden: true };
+    const markup = renderScene({
+      localT: 0,
+      elements: [{ element, visible: true, props: {} }],
+    });
+    expect(markup).not.toContain("内容 hh");
+  });
+
+  it("对照组：hidden=false 的同款元素照常画出", () => {
+    const element: Element = { ...makeTextElement("hh", 1), hidden: false };
+    const markup = renderScene({
+      localT: 0,
+      elements: [{ element, visible: true, props: {} }],
+    });
+    expect(markup).toContain("内容 hh");
+  });
+});
+
 describe("SceneRenderer 分发", () => {
   it("props.opacity 覆盖元素自身 opacity，其余样式字段不受影响", () => {
     const element = makeTextElement("o1", 1);

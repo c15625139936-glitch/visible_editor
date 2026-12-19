@@ -315,6 +315,7 @@ describe("分组与顺序", () => {
       "style.lineHeight",
       "style.letterSpacing",
       "locked",
+      "hidden",
     ]);
 
     // 门禁：inspector 的源里不出现点分字段 key 字面量、不按元素种类分支
@@ -353,6 +354,7 @@ describe("when 过滤", () => {
       "radius",
       "fill",
       "locked",
+      "hidden",
     ]);
     expect(fieldKeysOf(markupOf(SHAPE_STROKED, "shape"), "el-shape-stroked")).toEqual([
       "transform.x",
@@ -366,6 +368,7 @@ describe("when 过滤", () => {
       "stroke.color",
       "stroke.width",
       "locked",
+      "hidden",
     ]);
     // 被 when 藏起来的字段值仍留在数据里（30 号规则：when 只控显示，不清数据）
     expect(SHAPE_STROKED.radius).toBe(0);
@@ -451,10 +454,10 @@ describe("when 过滤", () => {
 describe("控件映射", () => {
   it("七种原语 + asset 降级各按 control 出现，asset 是只读 Input", () => {
     const expectedCounts: Record<(typeof TYPES)[number], Record<FieldControl, number>> = {
-      video: { number: 3, slider: 4, text: 0, textarea: 0, color: 0, select: 1, switch: 3, asset: 2 },
-      image: { number: 3, slider: 3, text: 0, textarea: 1, color: 0, select: 1, switch: 1, asset: 1 },
-      text: { number: 6, slider: 3, text: 1, textarea: 1, color: 1, select: 2, switch: 1, asset: 0 },
-      shape: { number: 4, slider: 4, text: 0, textarea: 0, color: 2, select: 1, switch: 1, asset: 0 },
+      video: { number: 3, slider: 4, text: 0, textarea: 0, color: 0, select: 1, switch: 4, asset: 2 },
+      image: { number: 3, slider: 3, text: 0, textarea: 1, color: 0, select: 1, switch: 2, asset: 1 },
+      text: { number: 6, slider: 3, text: 1, textarea: 1, color: 1, select: 2, switch: 2, asset: 0 },
+      shape: { number: 4, slider: 4, text: 0, textarea: 0, color: 2, select: 1, switch: 2, asset: 0 },
     };
     const seen = new Set<FieldControl>();
     for (const type of TYPES) {
@@ -557,7 +560,7 @@ describe("回写", () => {
     // Inspector 侧的接线：每行都拿到宿主那个 onPatch，中途没换一个
     const host = patchSpy();
     const rows = fieldRows(Inspector({ element: TEXT, type: "text", onPatch: host.onPatch }));
-    expect(rows).toHaveLength(15);
+    expect(rows).toHaveLength(16);
     for (const props of rows) {
       expect(props.onPatch).toBe(host.onPatch);
       expect(props.element).toBe(TEXT);
@@ -666,6 +669,6 @@ describe("未注册类型", () => {
     // 反向：注册过的类型不抛，且真的画出东西来（不是抛习惯了连正常路径一起红）
     const markup = markupOf(SHAPE, "shape");
     expect(markup).toContain('data-role="ui-inspector"');
-    expect(countOccurrences(markup, 'data-role="ui-inspector-field"')).toBe(10);
+    expect(countOccurrences(markup, 'data-role="ui-inspector-field"')).toBe(11);
   });
 });

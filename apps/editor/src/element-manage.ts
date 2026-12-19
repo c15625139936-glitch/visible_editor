@@ -64,6 +64,7 @@ export function planTextElementAdd(input: NewTextInput): AddPlan {
       text: NEW_TEXT_TEXT,
       transform: { x: 0.1, y: 0.35, width: 0.6, height: 0.25, rotation: 0 },
       opacity: 1,
+      hidden: false,
       // 上限是 10000：不断在顶上加能顶到出界，到了就夹住而不是写非法值
       zIndex: Math.min(10000, maxZ + 1),
       locked: false,
