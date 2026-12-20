@@ -15,7 +15,7 @@ import { safeParseDoc } from "@repo/schema";
 import type { Doc } from "@repo/schema";
 import { EditorProvider, useEditor } from "./app-provider.tsx";
 import { InspectorPanel } from "./InspectorPanel.tsx";
-import { ENTRANCE_PRESETS } from "./entrance-animation.ts";
+import { ENTRANCE_PRESETS, EXIT_PRESETS } from "./entrance-animation.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -102,6 +102,10 @@ function presetButtons(): HTMLButtonElement[] {
   return [...container.querySelectorAll<HTMLButtonElement>('[data-role="entrance-preset"]')];
 }
 
+function exitButtons(): HTMLButtonElement[] {
+  return [...container.querySelectorAll<HTMLButtonElement>('[data-role="exit-preset"]')];
+}
+
 function clickPreset(preset: string): void {
   const target = container.querySelector<HTMLButtonElement>(`[data-preset="${preset}"]`);
   if (target === null) throw new Error(`找不到预设按钮：${preset}`);
@@ -124,7 +128,7 @@ describe("T53 入场动画（右栏）", () => {
   it("选中文字元素后右栏出现全部预设按钮与「清除」", () => {
     mount(makeDoc());
     expect(presetButtons()).toHaveLength(ENTRANCE_PRESETS.length);
-    expect(container.querySelector('[data-role="entrance-clear"]')).not.toBeNull();
+    expect(container.querySelector('[data-role="animation-clear"]')).not.toBeNull();
   });
 
   it("图片元素没有「打字机」（没有字可打），但保留其余预设", () => {
@@ -176,12 +180,48 @@ describe("T53 入场动画（右栏）", () => {
     expect(tracks().map((track) => track.property)).toEqual(["opacity"]);
   });
 
-  it("「清除」删掉这个元素的全部轨", () => {
+  it("退场动画：文字元素有全部 10 个按钮", () => {
+    mount(makeDoc());
+    expect(exitButtons()).toHaveLength(EXIT_PRESETS.length);
+  });
+
+  // 同一个 root 里换选中元素不会重置 Provider 状态（T52 起的老坑），所以另起一个 it
+  it("退场动画：图片元素没有「打字机出」，但保留「擦除出」", () => {
+    mount(makeDoc(), "img1");
+    expect(exitButtons()).toHaveLength(EXIT_PRESETS.length - 1);
+    expect(container.querySelector('[data-preset="typewriter-out"]')).toBeNull();
+    expect(container.querySelector('[data-preset="wipe-out"]')).not.toBeNull();
+  });
+
+  it("点「淡出」：opacity 轨写在元素末尾 600ms（2000−600=1400 起）", () => {
+    mount(makeDoc());
+    clickPreset("fade-out");
+    const [track] = tracks();
+    expect(track?.property).toBe("opacity");
+    expect(track?.keyframes.map((frame) => frame.t)).toEqual([1400, 2000]);
+    expect(track?.keyframes.map((frame) => frame.value)).toEqual([1, 0]);
+  });
+
+  it("淡入 + 淡出合成同一条四帧轨（一个属性只有一条轨），一次撤销只退掉淡出", () => {
+    mount(makeDoc());
+    clickPreset("fade");
+    clickPreset("fade-out");
+
+    const [track] = tracks();
+    expect(tracks()).toHaveLength(1);
+    expect(track?.keyframes.map((frame) => frame.t)).toEqual([0, 600, 1400, 2000]);
+    expect(track?.keyframes.map((frame) => frame.value)).toEqual([0, 1, 1, 0]);
+
+    undo();
+    expect(tracks()[0]?.keyframes.map((frame) => frame.t)).toEqual([0, 600]);
+  });
+
+  it("「清除全部」删掉这个元素的全部轨", () => {
     mount(makeDoc());
     clickPreset("slide-up");
     expect(tracks().map((track) => track.property)).toEqual(["y"]);
 
-    const clear = container.querySelector<HTMLButtonElement>('[data-role="entrance-clear"]');
+    const clear = container.querySelector<HTMLButtonElement>('[data-role="animation-clear"]');
     act(() => {
       clear?.click();
     });

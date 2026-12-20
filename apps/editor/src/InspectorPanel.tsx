@@ -42,7 +42,13 @@ import {
   planTextElementAdd,
 } from "./element-manage.ts";
 import { ArrangeBar } from "./ArrangeBar.tsx";
-import { ENTRANCE_PRESETS, planClearEntranceCommands, planEntranceCommands } from "./entrance-animation.ts";
+import {
+  ENTRANCE_PRESETS,
+  EXIT_PRESETS,
+  planClearEntranceCommands,
+  planEntranceCommands,
+  planExitCommands,
+} from "./entrance-animation.ts";
 
 const EMPTY_STYLE: CSSProperties = {
   color: "var(--color-text-muted)",
@@ -482,16 +488,16 @@ export function InspectorPanel(): ReactNode {
           <span style={{ fontSize: "12px", color: "var(--color-text-muted)" }}>入场动画</span>
           <button
             type="button"
-            data-role="entrance-clear"
-            title="删掉这个元素的全部动画轨（含手加的关键帧），入场不再有任何动作"
+            data-role="animation-clear"
+            title="删掉这个元素的全部动画轨（入场、退场与手加的关键帧）"
             onClick={() => {
               const commands = planClearEntranceCommands(selectedElement, scene);
               if (commands.length === 0) return;
-              applyDocCommands(commands, "清除入场动画");
+              applyDocCommands(commands, "清除动画");
             }}
             style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "0 6px", background: "transparent", font: "inherit", fontSize: "12px", cursor: "pointer" }}
           >
-            清除
+            清除全部
           </button>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1, 4px)" }}>
@@ -504,10 +510,30 @@ export function InspectorPanel(): ReactNode {
               type="button"
               data-role="entrance-preset"
               data-preset={preset.id}
-              title={preset.hint + "（会覆盖同属性的既有动画轨）"}
+              title={preset.hint + "（只改写元素头 600ms 的轨，与退场互不影响）"}
               onClick={() => {
-                // 一次 applyDocCommands 提交"删旧轨 + 写新轨"，撤销一步回到换之前
+                // 一次 applyDocCommands 提交整组命令，撤销一步回到点之前
                 applyDocCommands(planEntranceCommands(preset.id, selectedElement, scene), preset.label);
+              }}
+              style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+        <span style={{ fontSize: "12px", color: "var(--color-text-muted)" }}>退场动画</span>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1, 4px)" }}>
+          {EXIT_PRESETS.filter(
+            (preset) => preset.id !== "typewriter-out" || selectedElement.type === "text",
+          ).map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              data-role="exit-preset"
+              data-preset={preset.id}
+              title={preset.hint + "（只改写元素末尾 600ms 的轨，与入场互不影响）"}
+              onClick={() => {
+                applyDocCommands(planExitCommands(preset.id, selectedElement, scene), preset.label);
               }}
               style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
             >

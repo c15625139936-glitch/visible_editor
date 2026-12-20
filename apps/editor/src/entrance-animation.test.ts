@@ -12,10 +12,13 @@ import {
   ENTRANCE_MIN_MS,
   ENTRANCE_OWNED_PROPERTIES,
   ENTRANCE_PRESETS,
+  EXIT_PRESETS,
   entranceDuration,
   planClearEntranceCommands,
   planEntrance,
   planEntranceCommands,
+  planExit,
+  planExitCommands,
   type EntranceScene,
 } from "./entrance-animation.ts";
 
@@ -235,11 +238,12 @@ describe("T53 入场预设：落库命令", () => {
         { t: 600, value: 1, easing: "easeOut" },
       ],
     };
+    // 命令按 ENTRANCE_OWNED_PROPERTIES 的顺序生成：opacity 在 wipe 之前
     expect(
       planEntranceCommands("fade", element, scene([existing])).map(
         (command) => `${command.kind}:${command.property}`,
       ),
-    ).toEqual(["animation.remove:wipe", "animation.add:opacity"]);
+    ).toEqual(["animation.add:opacity", "animation.remove:wipe"]);
   });
 
   it("打字机打到图片元素上：不发任何命令（空轨即空计划）", () => {
@@ -262,5 +266,170 @@ describe("T53 入场预设：落库命令", () => {
       expect(command.elementId).toBe("el1");
     }
     expect(trackOf("y", [])).toBeUndefined();
+  });
+});
+
+describe("T55 退场预设：展开成末尾的关键帧", () => {
+  it("10 个退场预设齐、id 不重，且与入场一一对应", () => {
+    expect(EXIT_PRESETS).toHaveLength(10);
+    expect(new Set(EXIT_PRESETS.map((preset) => preset.id)).size).toBe(10);
+    for (const preset of EXIT_PRESETS) {
+      expect(preset.label.length).toBeGreaterThan(0);
+      expect(preset.hint.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("淡出：opacity 1 → 0，落在元素最后 600ms（3000−600=2400 起）", () => {
+    expect(planExit("fade-out", makeElement())[0]).toEqual({
+      property: "opacity",
+      keyframes: [
+        { t: 2400, value: 1, easing: "easeIn" },
+        { t: 3000, value: 0, easing: "easeIn" },
+      ],
+    });
+  });
+
+  it("位移类退场从原位往外走：上滑出 y 减自身高度 1.2 倍", () => {
+    const [track] = planExit("slide-up-out", makeElement());
+    expect(track?.keyframes[0]?.value).toBe(0.3);
+    expect(track?.keyframes[1]?.value).toBeCloseTo(0.3 - 0.144, 10);
+    // 方向相反：下滑出是加
+    expect(planExit("slide-down-out", makeElement())[0]?.keyframes[1]?.value).toBeCloseTo(0.444, 10);
+  });
+
+  it("缩放 / 擦除 / 旋转退场各自的端点", () => {
+    expect(planExit("zoom-in-out", makeElement())[0]?.keyframes.map((f) => f.value)).toEqual([1, 1.6]);
+    expect(planExit("zoom-out-out", makeElement())[0]?.keyframes.map((f) => f.value)).toEqual([1, 0.4]);
+    expect(planExit("spin-out", makeElement())[0]?.keyframes.map((f) => f.value)).toEqual([0, 90]);
+    expect(planExit("wipe-out", makeElement())[0]?.keyframes.map((f) => f.value)).toEqual([1, 0]);
+  });
+
+  it("打字机出：文字元素 reveal 1 → 0；非文字元素空轨", () => {
+    expect(planExit("typewriter-out", makeElement())[0]).toMatchObject({ property: "reveal" });
+    const image = createElement(
+      "image",
+      {
+        src: "https://example.com/a.png",
+        transform: { x: 0.1, y: 0.1, width: 0.5, height: 0.5, rotation: 0 },
+      },
+      { id: "img1" },
+    );
+    expect(planExit("typewriter-out", image)).toEqual([]);
+  });
+
+  it("元素时长比 600 还短时，退场从 0 开始（覆盖整个在场区间）", () => {
+    const short = makeElement({ duration: 300 });
+    expect(planExit("fade-out", short)[0]?.keyframes.map((frame) => frame.t)).toEqual([0, 300]);
+  });
+});
+
+describe("T55 入场与退场共用一条轨：只改各自那一端", () => {
+  const fadeTrack: AnimationTrack = {
+    targetId: "el1",
+    property: "opacity",
+    keyframes: [
+      { t: 0, value: 0, easing: "easeOut" },
+      { t: 600, value: 1, easing: "easeOut" },
+    ],
+  };
+
+  it("已有淡入时加淡出：一条四帧轨，头尾各一段", () => {
+    const commands = planExitCommands("fade-out", makeElement(), scene([fadeTrack]));
+    expect(commands.map((command) => command.kind)).toEqual(["animation.remove", "animation.add"]);
+    const add = commands[1];
+    expect(add?.kind === "animation.add" ? add.keyframes.map((frame) => frame.t) : []).toEqual([
+      0, 600, 2400, 3000,
+    ]);
+  });
+
+  it("已有淡出时加淡入：退场那一段原样保留", () => {
+    const fadeOut: AnimationTrack = {
+      targetId: "el1",
+      property: "opacity",
+      keyframes: [
+        { t: 2400, value: 1, easing: "easeIn" },
+        { t: 3000, value: 0, easing: "easeIn" },
+      ],
+    };
+    const commands = planEntranceCommands("fade", makeElement(), scene([fadeOut]));
+    const add = commands.find((command) => command.kind === "animation.add");
+    expect(add?.kind === "animation.add" ? add.keyframes.map((frame) => frame.t) : []).toEqual([
+      0, 600, 2400, 3000,
+    ]);
+  });
+
+  it("淡入 + 淡出之后换入场预设：退场那一段还在（不能顺手抹掉）", () => {
+    const both: AnimationTrack = {
+      targetId: "el1",
+      property: "opacity",
+      keyframes: [
+        { t: 0, value: 0, easing: "easeOut" },
+        { t: 600, value: 1, easing: "easeOut" },
+        { t: 2400, value: 1, easing: "easeIn" },
+        { t: 3000, value: 0, easing: "easeIn" },
+      ],
+    };
+    const commands = planEntranceCommands("zoom-in", makeElement(), scene([both]));
+    // 头段被摘掉，尾段留给退场：先删整条（add 撞轨），再用保留尾段的新轨补回来
+    expect(commands.map((command) => `${command.kind}:${command.property}`)).toEqual(
+      expect.arrayContaining(["animation.remove:opacity", "animation.add:opacity"]),
+    );
+    const opacity = commands.find(
+      (command) => command.property === "opacity" && command.kind === "animation.add",
+    );
+    expect(
+      opacity?.kind === "animation.add" ? opacity.keyframes.map((frame) => frame.t) : [],
+    ).toEqual([2400, 3000]);
+  });
+
+  it("换退场预设：别的属性上的旧退场段被摘掉，入场段保留", () => {
+    const both: AnimationTrack = {
+      targetId: "el1",
+      property: "opacity",
+      keyframes: [
+        { t: 0, value: 0, easing: "easeOut" },
+        { t: 600, value: 1, easing: "easeOut" },
+        { t: 2400, value: 1, easing: "easeIn" },
+        { t: 3000, value: 0, easing: "easeIn" },
+      ],
+    };
+    const commands = planExitCommands("wipe-out", makeElement(), scene([both]));
+    const opacity = commands.find(
+      (command) => command.property === "opacity" && command.kind === "animation.add",
+    );
+    expect(
+      opacity?.kind === "animation.add" ? opacity.keyframes.map((frame) => frame.t) : [],
+    ).toEqual([0, 600]);
+    expect(commands.some((command) => command.property === "wipe" && command.kind === "animation.add")).toBe(
+      true,
+    );
+  });
+
+  it("重复点同一个退场预设：轨没变就不发命令（不制造无意义的历史步）", () => {
+    const current: AnimationTrack = {
+      targetId: "el1",
+      property: "opacity",
+      keyframes: [
+        { t: 2400, value: 1, easing: "easeIn" },
+        { t: 3000, value: 0, easing: "easeIn" },
+      ],
+    };
+    expect(planExitCommands("fade-out", makeElement(), scene([current]))).toEqual([]);
+  });
+
+  it("退场清除另一端：元素只剩 1 帧的轨直接删掉（schema 要求 min 2）", () => {
+    const lonely: AnimationTrack = {
+      targetId: "el1",
+      property: "opacity",
+      keyframes: [
+        { t: 0, value: 0, easing: "easeOut" },
+        { t: 100, value: 0.2, easing: "easeOut" },
+        { t: 2400, value: 1, easing: "easeIn" },
+      ],
+    };
+    const commands = planEntranceCommands("zoom-in", makeElement(), scene([lonely]));
+    const opacity = commands.find((command) => command.property === "opacity");
+    // 头段摘掉后剩 [2400] 一帧，不够两帧 → 整条删
+    expect(opacity?.kind).toBe("animation.remove");
   });
 });
