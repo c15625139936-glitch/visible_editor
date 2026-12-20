@@ -12,6 +12,7 @@ import { useEditor } from "./app-provider.tsx";
 import { readStoredTheme, storeTheme } from "./theme-pref.ts";
 import { encodeDocToUrlParam } from "./share-link.ts";
 import { planExportLink } from "./export-link.ts";
+import { PLAYER_BASE } from "./player-base.ts";
 import {
   SHARE_REVOKED_NOTE,
   liveTokenNote,
@@ -50,8 +51,6 @@ const MUTED_STYLE: CSSProperties = {
 
 const SPACER_STYLE: CSSProperties = { marginLeft: "auto" };
 
-/** 播放页地址：一期两个端口分开跑（editor 5173 / player 5174），部署时改环境变量 */
-const PLAYER_BASE = "http://localhost:5174";
 
 export interface TopBarProps {
   /** 顶栏「新建」：打开模板面板由宿主负责，顶栏不认识模板数据（T43-b） */
