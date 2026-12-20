@@ -24,15 +24,19 @@ import type { VideoLayerInput } from "../video-adapter";
 /**
  * 换算的可选项。
  *
- * 这两个字段在 schema 里**目前不存在**（视频元素没有 mediaOffsetMs / rate），
- * 正常导出恒给 0 / 1。把它们开成入参只有一个理由：探针要用"把 seek 目标整体错开
- * 若干毫秒"做反证（CHG-040 A6.3），没有这个旋钮就只能再写一份换算，正是要防的事。
- * 生产接线不要传。
+ * `mediaOffsetMs` / `rate` 是**探针旋钮**：整体错开 seek 目标、整体改倍速，
+ * 用来做反证（CHG-040 A6.3）。生产接线不传，此时元素的 `mediaIn` / `rate`
+ * 才说了算（E-04）。两者语义是**叠加**而不是覆盖：
+ *
+ * - 偏移加起来：`mediaOffsetMs + element.mediaIn`——探针要的是"在作者设的起点上
+ *   再错开 N 毫秒"，直接覆盖会让探针在设了 in 点的层上失去意义。
+ * - 速率则用探针覆盖作者值：倍速是比例，两个比例相乘没有任何测试会用到，
+ *   而"把整层按住 1× 走一遍再比对"是更可读的反证。
  */
 export interface LayersForOptions {
-  /** 整层 seek 目标的偏移（毫秒），默认 0；仅用于探针反证 */
+  /** 整层 seek 目标的额外偏移（毫秒），默认 0；仅用于探针反证 */
   readonly mediaOffsetMs?: number;
-  /** 播放倍速，默认 1 */
+  /** 播放倍速覆盖，默认不覆盖（用元素的 `rate`）；仅用于探针反证 */
   readonly rate?: number;
 }
 
@@ -50,8 +54,8 @@ export type LayersFor = (t: number, target: FrameTarget) => readonly VideoLayerI
  * 另一份文档），不静默给一张起点为 0 的错清单。
  */
 export function makeLayersFor(doc: Doc, options: LayersForOptions = {}): LayersFor {
-  const mediaOffsetMs = options.mediaOffsetMs ?? 0;
-  const rate = options.rate ?? 1;
+  const extraOffsetMs = options.mediaOffsetMs ?? 0;
+  const rateOverride = options.rate;
 
   const sceneStartMs = new Map<string, number>();
   let cursorMs = 0;
@@ -73,12 +77,24 @@ export function makeLayersFor(doc: Doc, options: LayersForOptions = {}): LayersF
       if (!resolved.visible) continue;
       const element = resolved.element;
       if (element.type !== "video") continue;
+      /**
+       * 素材内终点：`mediaOut` 是**不含**的上界，直接进池后由 `frameFor` 与
+       * `duration` 取最小值判越界——池对"越界"的既有语义正是"显式空白、绝不回退
+       * 到上一帧"，正好是 in/out 想要的效果，所以这里不 clamp、不另做判断。
+       * 非法值（NaN / 负 / 与 in 相同）当没写：schema 已在 `Doc` 层拒掉
+       * `mediaOut <= mediaIn`，走到这里的只可能是老数据或被手工改坏的 JSON。
+       */
+      const mediaOut = element.mediaOut;
+      const mediaIn = element.mediaIn ?? 0;
       layers.push({
         layerId: element.id,
         src: element.src,
         layerStartMs: startMs + element.timing.start,
-        mediaOffsetMs,
-        rate,
+        mediaOffsetMs: mediaIn + extraOffsetMs,
+        rate: rateOverride ?? element.rate ?? 1,
+        ...(mediaOut !== undefined && Number.isFinite(mediaOut) && mediaOut > mediaIn
+          ? { mediaEndMs: mediaOut }
+          : {}),
         zIndex: element.zIndex,
       });
     }

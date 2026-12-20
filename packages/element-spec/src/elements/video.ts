@@ -32,6 +32,14 @@ const fields = [
     constraints: { options: [{ label: "覆盖", value: "cover" }, { label: "包含", value: "contain" }, { label: "拉伸", value: "fill" }] },
   },
   { key: "volume", label: "音量", control: "slider", group: "media", constraints: { min: 0, max: 1, step: 0.01 } },
+  /**
+   * E-04 三项。三个控件的分组都在 media，"速率"排在最前：它决定另外两个的意义——
+   * 素材走多快。`mediaIn/mediaOut` 用 number 而不是 slider：素材毫秒是精确值，
+   * 拖滑块到不了"第 3.2 秒"这种作者真正想要的点。
+   */
+  { key: "rate", label: "播放速率", control: "slider", group: "media", unit: "×", constraints: { min: 0.5, max: 2, step: 0.05 } },
+  { key: "mediaIn", label: "素材起点", control: "number", group: "media", unit: "ms", constraints: { min: 0, max: 600000, step: 10 } },
+  { key: "mediaOut", label: "素材终点", control: "number", group: "media", unit: "ms", constraints: { min: 0, max: 600000, step: 10 } },
   { key: "muted", label: "静音", control: "switch", group: "behavior" },
   { key: "loop", label: "循环", control: "switch", group: "behavior" },
   { key: "locked", label: "锁定", control: "switch", group: "behavior" },

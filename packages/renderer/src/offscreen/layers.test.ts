@@ -77,6 +77,77 @@ function targetAt(doc: Doc, sceneIndex: number, elements: readonly RenderedEleme
   return { scene, snapshot };
 }
 
+describe("makeLayersFor 的素材区间（E-04）", () => {
+  /** 带 rate / mediaIn / mediaOut 的视频元素 */
+  function videoWith(id: string, extra: Record<string, unknown>): Element {
+    return createElement(
+      "video",
+      {
+        src: `https://cdn.example.com/media/${id}.webm`,
+        transform: TRANSFORM,
+        timing: { start: 0, duration: 2000 },
+        ...extra,
+      },
+      { id },
+    );
+  }
+
+  it("rate / mediaIn 进层清单，mediaOut 变成 mediaEndMs", () => {
+    const doc = makeDoc();
+    const layersFor = makeLayersFor(doc);
+    const layers = layersFor(
+      0,
+      targetAt(doc, 0, [on(videoWith("v", { rate: 1.5, mediaIn: 1200, mediaOut: 5000 }))]),
+    );
+
+    expect(layers[0]).toMatchObject({ mediaOffsetMs: 1200, rate: 1.5, mediaEndMs: 5000 });
+  });
+
+  it("三个字段都不写时：偏移 0、速率 1、清单里没有 mediaEndMs 这个键", () => {
+    const doc = makeDoc();
+    const layersFor = makeLayersFor(doc);
+    const layers = layersFor(0, targetAt(doc, 0, [on(video("v", 0, 1))]));
+
+    expect(layers[0]?.mediaOffsetMs).toBe(0);
+    expect(layers[0]?.rate).toBe(1);
+    expect(layers[0] !== undefined && "mediaEndMs" in layers[0]).toBe(false);
+  });
+
+  it("mediaOut ≤ mediaIn 当没写：驾不过 schema 的老数据不让它变成恒不可画的一层", () => {
+    const doc = makeDoc();
+    const layersFor = makeLayersFor(doc);
+    const layers = layersFor(0, targetAt(doc, 0, [on(videoWith("v", { mediaIn: 2000, mediaOut: 2000 }))]));
+
+    expect(layers[0]?.mediaOffsetMs).toBe(2000);
+    expect(layers[0] !== undefined && "mediaEndMs" in layers[0]).toBe(false);
+  });
+
+  it("探针偏移与元素的 mediaIn 相加，探针速率覆盖元素速率", () => {
+    const doc = makeDoc();
+    const layersFor = makeLayersFor(doc, { mediaOffsetMs: 33, rate: 2 });
+    const layers = layersFor(0, targetAt(doc, 0, [on(videoWith("v", { rate: 1.5, mediaIn: 1200 }))]));
+
+    // 1200（作者的 in 点）+ 33（探针整体错开），不是 33 直接盖掉 1200
+    expect(layers[0]?.mediaOffsetMs).toBe(1233);
+    expect(layers[0]?.rate).toBe(2);
+  });
+
+  it("mediaOut 为 Infinity 时当没写（schema 会先拒，这里守手写快照）", () => {
+    const doc = makeDoc();
+    const layersFor = makeLayersFor(doc);
+    // createElement 走 schema，Infinity 在 `.int()` 就被拒了；绕开它直接摆一份快照，
+    // 钉住换算层的兜底：非有限值绝不能变成 mediaEndMs: Infinity（那会让池永远判可画）。
+    const handcrafted = {
+      ...video("v", 0, 1),
+      mediaIn: 0,
+      mediaOut: Number.POSITIVE_INFINITY,
+    } as Element;
+    const layers = layersFor(0, targetAt(doc, 0, [on(handcrafted)]));
+
+    expect(layers[0] !== undefined && "mediaEndMs" in layers[0]).toBe(false);
+  });
+});
+
 describe("makeLayersFor 的起点换算", () => {
   it("单场景内：layerStartMs = timing.start，其余字段原样透传", () => {
     const doc = makeDoc();

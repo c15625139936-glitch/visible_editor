@@ -206,6 +206,11 @@ export interface VideoLayerInput {
   readonly layerStartMs: number;
   readonly mediaOffsetMs: number;
   readonly rate: number;
+  /**
+   * 素材内终点（毫秒，不含）。缺席 = 只受素材时长约束（E-04 的 out 点）。
+   * 与 engine 的 `VideoLayer.mediaEndMs` 同义，由池在 `frameFor` 里与 duration 取小。
+   */
+  readonly mediaEndMs?: number;
   readonly zIndex: number;
 }
 

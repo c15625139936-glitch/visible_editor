@@ -80,6 +80,16 @@ export interface VideoLayer {
   readonly mediaOffsetMs: number;
   /** playbackRate，可浮点。 */
   readonly rate: number;
+  /**
+   * 素材内终点（毫秒，**不含**）。缺席 = 不设素材内上界，只受素材时长约束。
+   *
+   * 由文档的 `mediaOut` 换算而来（E-04）。它与"素材时长"是同一类东西——都是
+   * 目标媒体时间的天花板——所以按同一语义处理：越界即**判不可画**，绝不回退到
+   * 上一帧，也绝不 clamp 到边界帧。区别只在于时长要到 `frameFor` 才知道（元素
+   * 加载完才有 `durationMs`），而 `mediaEndMs` 在 `plan` 时就有，于是前半段
+   * 在 `computeMediaTimeMs` 判掉，省一次无用的 seek。
+   */
+  readonly mediaEndMs?: number;
   /** 叠放序，分配只按它从高到低取（§4.1）。 */
   readonly zIndex: number;
 }
@@ -91,7 +101,8 @@ export interface PlannedLayer {
   readonly zIndex: number;
   /**
    * 目标媒体时间（整数毫秒）。为 null 表示"本帧该层不可画"：
-   * 下界越界（raw < 0）在此就判掉；上界（> duration）要等拿到元素时长，留到 frameFor。
+   * 下界越界（raw < 0）与素材内终点越界（`mediaEndMs`）在此就判掉；素材时长这个
+   * 上界要等拿到元素才知道，留到 frameFor。
    */
   readonly targetMediaTimeMs: number | null;
   /** 是否分到解码器（false = 被挤掉，frameFor 恒 null）。 */
@@ -159,10 +170,20 @@ function slotKey(layerId: string, src: string): string {
   return `${layerId}\u0000${src}`;
 }
 
-/** 唯一时间公式（§3.2）。越下界返回 null；round 成整数毫秒。 */
+/**
+ * 唯一时间公式（§3.2）。越下界或越过素材内终点（E-04 的 out 点）返回 null；
+ * round 成整数毫秒。
+ *
+ * 为什么 out 点在这里判而不是留给 `frameFor`：`frameFor` 的上界要用 `durationMs`，
+ * 那是加载后才知道的；`mediaEndMs` 是作者写的，plan 时就有。早判一步可以少一次
+ * "seek 到出界位置 → 等 seeked → 再判不可画"的往返，更重要的是导出模式下每帧都
+ * 硬 seek，越界目标会让那一帧白等一次 seek 才落空。
+ */
 function computeMediaTimeMs(layer: VideoLayer, tMs: number): number | null {
   const raw = layer.mediaOffsetMs + (tMs - layer.layerStartMs) * layer.rate;
   if (!Number.isFinite(raw) || raw < 0) return null;
+  const end = layer.mediaEndMs;
+  if (end !== undefined && Number.isFinite(end) && raw >= end) return null;
   return Math.round(raw);
 }
 
@@ -373,6 +394,22 @@ export function createVideoPool(deps: VideoPoolDeps, overrides?: VideoPoolLimits
       }
       syncSlot(slot, layer.targetMediaTimeMs as number);
       alignPlayback(slot, framePlan.playing);
+    }
+
+    /**
+     * 本帧没进 `needed` 的槽位一律作废（E-04 逼出来的）。
+     *
+     * 之前 `apply` 只处理"本帧有目标"的层，槽位里留着上一帧的 `targetMediaTimeMs`，
+     * 于是 `frameFor` 照旧把那个位置判可画。对"层被删 / 被时间区间挡掉"这类情形，
+     * 槽位很快会在下一次 LRU 淘汰里消失，看不出来；但素材内终点不同：层还在、
+     * 只是**越过 out 点**，plan 给 null，槽位却停在最后一帧上，画面就卡死不动了。
+     * 那正是 §4.4「绝不返回旧帧」要防的事。
+     *
+     * 只置 `targetMediaTimeMs = null`、不 dispose：解码器留着仍有用（作者把 in/out
+     * 调宽再播时不必重新加载），淘汰依然只由路数上限与 LRU 决定。
+     */
+    for (const slot of slots.values()) {
+      if (!keepKeys.has(slotKey(slot.layerId, slot.src))) slot.targetMediaTimeMs = null;
     }
   }
 

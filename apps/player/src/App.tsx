@@ -13,7 +13,7 @@ import { clampSeekMs } from "./seek";
 import { buildAudioClips } from "./audio-clips";
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { createClock, createMixer, locateFrame, resolveScene } from "@repo/engine";
+import { createClock, createMixer, createVideoPool, locateFrame, resolveScene } from "@repo/engine";
 import type { AudioReading, Clock, Mixer } from "@repo/engine";
 import type { Doc } from "@repo/schema";
 import type { AudioAdapter, ExportProgress } from "@repo/renderer";
@@ -23,6 +23,7 @@ import {
   EXPORT_FPS,
   ExportCancelledError,
   exportVideo,
+  makeLayersFor,
   planFrames,
   SceneRenderer,
 } from "@repo/renderer";
@@ -288,6 +289,19 @@ function Player({
           if (located === null) return null;
           const target = doc.scenes[located.sceneIndex];
           return target === undefined ? null : { scene: target, snapshot: resolveScene(target, located.localT) };
+        },
+        /**
+         * 视频层接线（E-04）。
+         *
+         * 之前这条一直空着：`video` 不传，导出的片子对 video 元素什么都不画，
+         * 于是"视频速率 / 素材 in-out"这类参数在产物里根本无从验证。
+         * 现在把池交给 renderToCanvas，层清单用包内那唯一一份换算
+         * （`makeLayersFor`，与编辑画布 / 离屏导出同源），媒体时间换算仍归池。
+         */
+        video: {
+          createPool: createVideoPool,
+          now: monotonic,
+          layersFor: makeLayersFor(doc),
         },
         scheduler: {
           now: monotonic,

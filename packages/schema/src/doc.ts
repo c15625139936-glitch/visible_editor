@@ -35,6 +35,23 @@ export const DocSchema = z
         });
       }
       sceneIds.add(scene.id);
+
+      // 视频的素材内区间（E-04）：跨字段校验只能放在这里，元素自身的 strictObject
+      // 一挂 superRefine 就不再是纯对象，discriminatedUnion 直接编不过。
+      // `mediaOut <= mediaIn` 不是"奇怪但可用"，而是**恒不可画**的一层：
+      // 池会把它判成越界返回 null，作者看到的是"视频不见了"却没有任何提示。
+      // 所以这条在文档层就拒掉，而不是留到渲染期静默。
+      scene.elements.forEach((element, elementIndex) => {
+        if (element.type !== "video") return;
+        const { mediaIn, mediaOut } = element;
+        if (mediaIn === undefined || mediaOut === undefined) return;
+        if (mediaOut > mediaIn) return;
+        ctx.addIssue({
+          code: "custom",
+          message: `视频 ${element.id} 的素材终点必须大于素材起点（mediaOut ${mediaOut} ≤ mediaIn ${mediaIn}）`,
+          path: ["scenes", index, "elements", elementIndex, "mediaOut"],
+        });
+      });
     });
   });
 

@@ -100,6 +100,38 @@ const ImageElement = z.strictObject({
   crop: CropRect.optional(),
 });
 
+/**
+ * 播放速率区间（PRD E-04：0.5–2×）。
+ *
+ * 下限 0.5：再慢就是"逐帧看清"的需求，那不是播放而是导出静帧（P-06）；
+ * 上限 2：动漫式 2× 以上会让观众根本读不到画面里的文字，且与"素材内跳点"叠用后
+ * 每一跳的跨度大到一个 seek 落不到帧上（池的 ±66ms 容差会退化成永远等不到）。
+ */
+export const VIDEO_RATE_MIN = 0.5;
+export const VIDEO_RATE_MAX = 2;
+
+/**
+ * 视频元素（PRD E-04：速率 + 素材内 in/out）。
+ *
+ * 三个字段全部 **optional 且平铺**，与 image 的裁剪字段同一口径：老文档不写就是
+ * 1×、从 0 开始、播到素材结束，渲染与导出结果一模一样，不需要迁移。
+ *
+ * 语义分工（这套分工是 E-04 能只改字段的原因）：
+ * - `rate` 是**素材时间对文档时间**的斜率：元素在时间轴上走了 1000ms，素材前进
+ *   `1000 × rate`。所以改速率不需要碰 `timing.duration`——"这段视频占多长"与
+ *   "素材播多快"是两个旋钮，作者分别调。
+ * - `mediaIn` / `mediaOut` 是**素材内**的毫秒，不是场景内的：`mediaIn` 是播放起点
+ *   偏移，`mediaOut` 是"到这里就不画了"的上界（不含）。两者都不改元素的出场时间。
+ * - 因此 `timing.duration` 决定了"看得见多久"，`mediaIn + duration × rate` 决定
+ *   "素材播到哪"。`mediaOut` 早到就提前变空（显式空白，不是卡住最后一帧），
+ *   素材本身比区间短同样变空——这两条都是池既有的"越界判不可画"语义，见
+ *   `packages/engine/src/video-pool.ts` 的 §3.2 / §4.4。
+ *
+ * 为什么不在这里校验 `mediaOut > mediaIn`：`z.strictObject` 一旦挂 `.superRefine`
+ * 就退化成 `ZodEffects`，`Element` 的 `discriminatedUnion` 只接受纯对象，整个联合
+ * 会编不过。跨字段校验放在 `Doc` 层的 `superRefine`（见 doc.ts），与
+ * "元素时间区间落在场景内"那条同一个地方。
+ */
 const VideoElement = z.strictObject({
   ...baseFields,
   type: z.literal("video"),
@@ -109,6 +141,12 @@ const VideoElement = z.strictObject({
   muted: z.boolean().default(true),
   loop: z.boolean().default(false),
   volume: z.number().min(0).max(1).default(1),
+  /** 播放速率，缺省 1；只影响素材推进速度，不影响元素在场时长 */
+  rate: z.number().min(VIDEO_RATE_MIN).max(VIDEO_RATE_MAX).optional(),
+  /** 素材内起点（毫秒），缺省 0 */
+  mediaIn: Milliseconds.optional(),
+  /** 素材内终点（毫秒，不含），缺省 = 播到素材结束 */
+  mediaOut: Milliseconds.optional(),
 });
 
 const ShapeElement = z.strictObject({

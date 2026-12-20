@@ -486,3 +486,64 @@ describe("导出模式（CHG-040）", () => {
     expect(harness().pool.limits().exportMode).toBe(false);
   });
 });
+
+describe("E-04 素材内终点（mediaEndMs）", () => {
+  it("未到终点可画，越过终点 target 为 null 且 frameFor 不可画", () => {
+    const { pool, created } = harness();
+    const layers = [layer({ layerId: "a", src: "s1", mediaEndMs: 3000 })];
+    pool.apply(pool.plan(2999, layers));
+    const v = created[0];
+    if (v === undefined) throw new Error("expected fake");
+    v.currentTimeMs = 2999;
+    v.confirmSeek(0);
+    expect(pool.frameFor("a")).not.toBeNull();
+
+    const plan = pool.plan(3000, layers);
+    expect(plan.layers[0]?.targetMediaTimeMs).toBeNull();
+    pool.apply(plan);
+    expect(pool.frameFor("a")).toBeNull();
+  });
+
+  it("终点在 plan 阶段就判掉：越界帧不发起 seek（计划层为 null，无 pending）", () => {
+    const { pool, created } = harness();
+    const layers = [layer({ layerId: "a", src: "s1", mediaEndMs: 1000 })];
+    pool.apply(pool.plan(500, layers));
+    const v = created[0];
+    if (v === undefined) throw new Error("expected fake");
+    v.currentTimeMs = 500;
+    const seeksBefore = pool.counters().seeks;
+    pool.apply(pool.plan(1500, layers));
+    expect(pool.counters().seeks).toBe(seeksBefore);
+    expect(pool.frameFor("a")).toBeNull();
+  });
+
+  it("终点与素材时长取小：终点更早则按终点判空白", () => {
+    const { pool, created } = harness();
+    const layers = [layer({ layerId: "a", src: "s1", mediaEndMs: 2000 })];
+    pool.apply(pool.plan(0, layers));
+    const v = created[0];
+    if (v === undefined) throw new Error("expected fake");
+    v.durationMs = 10000;
+    expect(pool.plan(2500, layers).layers[0]?.targetMediaTimeMs).toBeNull();
+  });
+
+  it("缺席 mediaEndMs 时不设素材内上界（行为与加字段前一致）", () => {
+    const { pool, created } = harness();
+    const layers = [layer({ layerId: "a", src: "s1" })];
+    pool.apply(pool.plan(0, layers));
+    const v = created[0];
+    if (v === undefined) throw new Error("expected fake");
+    v.durationMs = 10000;
+    expect(pool.plan(9000, layers).layers[0]?.targetMediaTimeMs).toBe(9000);
+  });
+
+  it("rate 与 mediaEndMs 同用时按素材时间判界（文档时间 1000 × 2 = 素材 2000 越过终点）", () => {
+    const { pool } = harness();
+    const layers = [layer({ layerId: "a", src: "s1", rate: 2, mediaOffsetMs: 500, mediaEndMs: 2000 })];
+    // 500 + 500×2 = 1500；749 → 1998；750 → 2000，终点是**不含**上界，正好踩线即空白
+    expect(pool.plan(500, layers).layers[0]?.targetMediaTimeMs).toBe(1500);
+    expect(pool.plan(749, layers).layers[0]?.targetMediaTimeMs).toBe(1998);
+    expect(pool.plan(750, layers).layers[0]?.targetMediaTimeMs).toBeNull();
+    expect(pool.plan(751, layers).layers[0]?.targetMediaTimeMs).toBeNull();
+  });
+});
