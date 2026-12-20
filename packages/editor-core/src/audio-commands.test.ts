@@ -65,10 +65,10 @@ function roundTrip(doc: Doc, command: DocCommand): Doc {
   return rest.reduce((acc, item) => ok(acc, item), after);
 }
 
-describe("TML-10 命令表扩到 26 条", () => {
+describe("TML-10 命令表扩到 26 条 · A-05 扩到 27 条", () => {
   it("音频 5 条进入 kind 表与实现清单", () => {
-    expect(COMMAND_KINDS).toHaveLength(26);
-    expect(IMPLEMENTED_KINDS).toHaveLength(26);
+    expect(COMMAND_KINDS).toHaveLength(27);
+    expect(IMPLEMENTED_KINDS).toHaveLength(27);
     for (const kind of ["audio.add", "audio.move", "audio.patch", "audio.remove", "audio.trim"] as const) {
       expect(COMMAND_KINDS).toContain(kind);
       expect(IMPLEMENTED_KINDS).toContain(kind);

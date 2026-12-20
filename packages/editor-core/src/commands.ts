@@ -1,7 +1,7 @@
 /**
  * editor-core 命令表（T03 / CHG-031）：**只冻结形状，不写执行**。
  *
- * 26 条文档命令（作品 1 / 场景 7 / 音频条 5 / 元素 6 / 动画轨 2 / 关键帧 5）的类型、`COMMAND_KINDS`
+ * 27 条文档命令（作品 1 / 场景 8 / 音频条 5 / 元素 6 / 动画轨 2 / 关键帧 5）的类型、`COMMAND_KINDS`
  * 表、`CommandResult` 与 `ApplyCommand` / `InvertCommand` 类型别名。
  * `applyCommand` / `invertCommand` 的实现归 T26（时间轴）与 T27（关键帧）。
  *
@@ -28,12 +28,12 @@ export type Transform = {
   readonly h: number;
 };
 
-/** 26 个命令 kind，一律 `<域>.<动作>`（§4，逐字）。 */
+/** 27 个命令 kind（A-05 加 `scene.transition`），一律 `<域>.<动作>`（§4，逐字）。 */
 export type CommandKind =
   | "canvas.set"
   | "audio.add" | "audio.move" | "audio.patch" | "audio.remove" | "audio.trim"
   | "scene.add" | "scene.remove" | "scene.move" | "scene.split"
-  | "scene.trim" | "scene.rename" | "scene.duplicate"
+  | "scene.trim" | "scene.rename" | "scene.duplicate" | "scene.transition"
   | "element.add" | "element.remove" | "element.reorder"
   | "element.transform" | "element.patch" | "element.flags"
   | "keyframe.add" | "keyframe.remove" | "keyframe.move" | "keyframe.setValue"
@@ -45,7 +45,7 @@ export const COMMAND_KINDS = [
   "canvas.set",
   "audio.add", "audio.move", "audio.patch", "audio.remove", "audio.trim",
   "scene.add", "scene.remove", "scene.move", "scene.split",
-  "scene.trim", "scene.rename", "scene.duplicate",
+  "scene.trim", "scene.rename", "scene.duplicate", "scene.transition",
   "element.add", "element.remove", "element.reorder",
   "element.transform", "element.patch", "element.flags",
   "keyframe.add", "keyframe.remove", "keyframe.move", "keyframe.setValue",
@@ -131,6 +131,25 @@ export type SceneDuplicateCommand = {
   readonly kind: "scene.duplicate";
   readonly sceneId: string;
   readonly newSceneId: string;
+};
+
+/**
+ * 改场景转场（A-05）。`transition: null` = 清除（无转场）。
+ *
+ * 为什么用"整对象写"而不是 patch 字段：转场只有两个字段，且 kind 与 duration 必须
+ * 同时成立（`durationMs` 还受场景时长约束）。分开写会出现"改了 kind、旧的 duration
+ * 超了新场景时长"这种半合法中间态，而 `acceptScene` 每次都要跑完整校验，中间态会让
+ * 一次 UI 操作变成两条命令、两步历史。
+ *
+ * 第一幕写转场不报错（会被运行时忽略）：把场景拖到最前是常规操作，为此拦一道
+ * 校验只会碍事——这也是 `scene.move` 不会去清别人 transition 的原因。
+ */
+export type SceneTransitionCommand = {
+  readonly kind: "scene.transition";
+  readonly sceneId: string;
+  /** `null` = 清除。这里不用 `Scene["transition"]`：那是 `| undefined`（可选键），
+   *  而"清除"与"没写"在这条命令里是同一件事，用 undefined 会让调用方以为可以不传 */
+  readonly transition: NonNullable<Scene["transition"]> | null;
 };
 
 /* ------------------------------------------------------------------ *
@@ -342,6 +361,7 @@ export type DocCommand =
   | SceneTrimCommand
   | SceneRenameCommand
   | SceneDuplicateCommand
+  | SceneTransitionCommand
   | ElementAddCommand
   | ElementRemoveCommand
   | ElementReorderCommand

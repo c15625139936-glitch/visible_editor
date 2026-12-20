@@ -204,6 +204,56 @@ describe("renderToCanvas", () => {
     expect(markups[0]).not.toContain("https://cdn.test/a.png");
   });
 
+  it("带 transition 的帧走 TransitionStage，两层都进标记（导出与播放页同一个组件）", async () => {
+    const doc = makeDoc([
+      makeScene("s1", [createElement("text", { text: "上一幕", timing: { start: 0, duration: 100 } }, { id: "a" })]),
+      makeScene("s2", [createElement("text", { text: "这一幕", timing: { start: 0, duration: 100 } }, { id: "b" })]),
+    ]);
+    const markups: string[] = [];
+    setPaintFrameForTests(async (input) => {
+      markups.push(input.markup);
+      return fakeBitmap();
+    });
+
+    const base = makeResolveFrame(doc);
+    await renderToCanvas(
+      doc,
+      {
+        width: 1920,
+        height: 1080,
+        dpr: 1,
+        // fps=10 让 200ms 的文档正好落到 t=0 与 t=100 两帧：第二帧起才在转场里
+        fps: 10,
+        resolveFrame: (t) => {
+          const target = base(t);
+          if (target === null) return null;
+          // 只有第二幕（t ≥ 100）才给转场
+          if (t < 100) return target;
+          return {
+            ...target,
+            transition: {
+              kind: "fade",
+              progress: 0.5,
+              fromScene: doc.scenes[0] as (typeof doc.scenes)[number],
+              fromSnapshot: { localT: 100, elements: [] },
+            },
+          };
+        },
+      },
+      async () => undefined,
+    );
+
+    expect(markups).toHaveLength(2);
+    // 第一帧：普通场景标记，不出现转场容器
+    expect(markups[0]).not.toContain('data-role="transition-stage"');
+    // 第二帧：转场容器 + 两层 + 进度
+    expect(markups[1]).toContain('data-role="transition-stage"');
+    expect(markups[1]).toContain('data-kind="fade"');
+    expect(markups[1]).toContain('data-progress="0.5"');
+    expect(markups[1]).toContain('data-role="transition-from"');
+    expect(markups[1]).toContain('data-role="transition-to"');
+  });
+
   it("未知 type 在导出路径上同样走灰块，不抛错", async () => {
     const rogue = {
       ...createElement("text", { text: "来自新版本", timing: { start: 0, duration: 100 } }, { id: "rogue-1" }),

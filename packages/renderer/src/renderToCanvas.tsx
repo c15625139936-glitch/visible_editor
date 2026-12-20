@@ -27,6 +27,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Canvas, Doc, Scene } from "@repo/schema";
 import { SceneRenderer, type RenderSnapshot } from "./SceneRenderer";
+import { TransitionStage, type TransitionInput } from "./TransitionStage";
 import { planFrames, totalDuration } from "./frames";
 import {
   createVideoAdapterHost,
@@ -50,6 +51,14 @@ const SVG_DATA_URL_PREFIX = "data:image/svg+xml;charset=utf-8,";
 export interface FrameTarget {
   scene: Scene;
   snapshot: RenderSnapshot;
+  /**
+   * 本帧落在转场窗口内时给出（PRD A-05）。缺席 = 不转场，只画一幕。
+   *
+   * 为什么让**宿主**给而不是 renderToCanvas 自己算：`transitionAt` 活在 engine 里，
+   * 而 renderer 不在运行时依赖 engine（C3）。宿主本来就负责 `locateFrame` +
+   * `resolveScene`，多算一个同样纯函数的转场窗口不引入第二套求值。
+   */
+  transition?: TransitionInput | undefined;
 }
 
 /**
@@ -205,20 +214,36 @@ export function setPaintFrameForTests(next: PaintFrame | null): void {
   paintFrame = next ?? paintDomSnapshot;
 }
 
-/** 把一帧画成静态标记。与 SceneRenderer 共用同一棵组件树，不带任何交互层 */
+/**
+ * 把一帧画成静态标记。与 SceneRenderer 共用同一棵组件树，不带任何交互层。
+ * 转场帧走 `TransitionStage`（同一个组件播放页也在用），不是第二条绘制管线。
+ */
 function buildFrameMarkup(
   target: FrameTarget,
   canvas: Canvas,
   resolveAsset: (url: string) => string,
 ): string {
+  // 导出树里的 <video> 只是占位：帧由池给，占位节点不得去抢解码器
+  const videoPreload = "none" as const;
+  if (target.transition !== undefined) {
+    return renderToStaticMarkup(
+      <TransitionStage
+        input={target.transition}
+        scene={target.scene}
+        snapshot={target.snapshot}
+        canvas={canvas}
+        resolveAsset={resolveAsset}
+        videoPreload={videoPreload}
+      />,
+    );
+  }
   return renderToStaticMarkup(
     <SceneRenderer
       scene={target.scene}
       snapshot={target.snapshot}
       canvas={canvas}
       resolveAsset={resolveAsset}
-      // 导出树里的 <video> 只是占位：帧由池给，占位节点不得去抢解码器
-      videoPreload="none"
+      videoPreload={videoPreload}
     />,
   );
 }

@@ -1,7 +1,7 @@
 /**
  * 命令执行层（T26-a）：先校验再改，失败返回 ok:false，绝不抛（D8）。
  *
- * 截至 TML-10，`COMMAND_KINDS` 与 `IMPLEMENTED_KINDS` 都是 26 条、`default` 收成 `never`；
+ * 截至 A-05，`COMMAND_KINDS` 与 `IMPLEMENTED_KINDS` 都是 27 条、`default` 收成 `never`；
  * `VALIDATION` 只剩「值域/约束不合法」一类，不再有「未实现」这一类。
  *
  * 值域与跨字段约束一律交给 schema 兜底（Scene.safeParse）：元素时间区间不得
@@ -40,6 +40,7 @@ import type {
   SceneRemoveCommand,
   SceneRenameCommand,
   SceneSplitCommand,
+  SceneTransitionCommand,
   SceneTrimCommand,
   KeyframeSetEasingCommand,
 } from "./commands";
@@ -78,6 +79,7 @@ export const IMPLEMENTED_KINDS = [
   "scene.rename",
   "scene.split",
   "scene.trim",
+  "scene.transition",
 ] as const satisfies readonly CommandKind[];
 
 function splitPath(path: string): { head: string; tail: string | null } {
@@ -467,6 +469,32 @@ function applySceneRename(doc: Doc, command: SceneRenameCommand): CommandResult 
   return acceptScene(doc, { ...scene, name: command.name });
 }
 
+/**
+ * 改 / 清场景转场（A-05）。
+ *
+ * 两种情况的"没变化"判定必须写清楚，否则重复点同一个选项会制造空历史：
+ * - 目标有转场：与现存的 `kind` + `durationMs` 都相同 → 原样返回；
+ * - 目标是清除（`null`）：现存本来就没有 → 原样返回。
+ *
+ * 转场时长超过场景时长不在这里单独拦：`acceptScene` 跑一次 `Scene.safeParse`，
+ * `Scene.superRefine` 会把这条拒掉并给出人话错误（两处都写等于两份校验）。
+ */
+function applySceneTransition(doc: Doc, command: SceneTransitionCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const current = scene.transition;
+  const next = command.transition;
+  if (next === null) {
+    if (current === undefined) return { ok: true, doc };
+    const { transition: _dropped, ...rest } = scene;
+    return acceptScene(doc, rest as Scene);
+  }
+  if (current !== undefined && current.kind === next.kind && current.durationMs === next.durationMs) {
+    return { ok: true, doc };
+  }
+  return acceptScene(doc, { ...scene, transition: next });
+}
+
 function applySceneTrim(doc: Doc, command: SceneTrimCommand): CommandResult {
   const scene = doc.scenes.find((item) => item.id === command.sceneId);
   if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
@@ -757,6 +785,8 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applySceneRemove(doc, command);
     case "scene.split":
       return applySceneSplit(doc, command);
+    case "scene.transition":
+      return applySceneTransition(doc, command);
     case "animation.add":
       return applyAnimationAdd(doc, command);
     case "animation.remove":
@@ -772,7 +802,7 @@ export const applyCommand: ApplyCommand = (doc, command) => {
     case "keyframe.setEasing":
       return applyKeyframeSetEasing(doc, command);
     default: {
-      // 26 条 kind 全部落地：本分支已不可达，留作编译期兜底——
+      // 27 条 kind 全部落地：本分支已不可达，留作编译期兜底——
       // 将来新增 kind 忘加 case 时，这一行会直接报 TS 错（command 不是 never）
       const unreachable: never = command;
       return fail("VALIDATION", `命令尚未实现（T26-b / T27）：${String(unreachable)}`);
@@ -907,6 +937,13 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
     if (scene === undefined) return null;
     return { kind: "scene.rename", sceneId: command.sceneId, name: scene.name };
+  }
+  if (command.kind === "scene.transition") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    if (scene === undefined) return null;
+    // 逆命令 = 把原值写回去；原值缺席（本来没转场）时用 null 表达"清除"，
+    // 而不是再造一个 `kind: "none"` 的空对象（那会让"没设置过"与"设成无"变成两种状态）
+    return { kind: "scene.transition", sceneId: command.sceneId, transition: scene.transition ?? null };
   }
   if (command.kind === "scene.trim") {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);

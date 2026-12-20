@@ -22,6 +22,8 @@ import {
   readKeyframeValue,
 } from "@repo/editor-ui";
 import { uniqueElementId } from "@repo/editor-core";
+import { TRANSITION_MAX_MS, TRANSITION_MIN_MS } from "@repo/schema";
+import type { Scene, TransitionKind } from "@repo/schema";
 import { getElementSpec } from "@repo/element-spec";
 import { useEditor } from "./app-provider.tsx";
 
@@ -102,6 +104,23 @@ function HiddenElements(props: {
     </section>
   );
 }
+
+/** 新转场的默认时长：600ms 落在 0.2–2s 中段的偏短一侧，观感不拖沓 */
+const TRANSITION_DEFAULT_MS = 600;
+
+/** 8 个选项的文案。`push-*` 的方向指的是**上一幕被推向哪边** */
+const TRANSITION_OPTIONS: readonly { value: TransitionKind; label: string }[] = [
+  { value: "none", label: "无" },
+  { value: "fade", label: "淡入淡出" },
+  { value: "push-left", label: "推移 · 向左" },
+  { value: "push-right", label: "推移 · 向右" },
+  { value: "push-up", label: "推移 · 向上" },
+  { value: "push-down", label: "推移 · 向下" },
+  { value: "zoom", label: "缩放" },
+  { value: "wipe", label: "擦除" },
+];
+
+const HINT_STYLE: CSSProperties = { fontSize: "0.85em", opacity: 0.7 };
 
 const TITLE_STYLE: CSSProperties = {
   margin: "0",
@@ -354,12 +373,88 @@ export function InspectorPanel(): ReactNode {
       </section>
     );
 
+  /**
+   * 场景设置（A-05）：只在"未选中元素"时出现——与 PPT 里"点页面空白处 = 页面设置"
+   * 同一心智，也不给元素属性面板添噪声。第一幕的转场控件照样可见但会写明无效：
+   * 第一幕没有上一幕，`transitionAt` 会忽略它。运行时忽略而不是禁止写入，是因为
+   * 把某一幕拖到最前是常见操作，删掉/重写别人的配置比"存着但不生效"更意外。
+   */
+  const sceneIsFirst = doc.scenes.findIndex((item) => item.id === scene.id) <= 0;
+  const transition = scene.transition;
+  const transitionKind: TransitionKind = transition?.kind ?? "none";
+  const transitionMs = transition?.durationMs ?? TRANSITION_DEFAULT_MS;
+  const setTransition = (kind: TransitionKind, durationMs: number): void => {
+    const next: Scene["transition"] | null = kind === "none" ? null : { kind, durationMs };
+    applyDocCommands([{ kind: "scene.transition", sceneId: scene.id, transition: next }], "scene.transition");
+  };
+  const sceneSettings = (
+    <section data-role="scene-settings" style={SECTION_STYLE}>
+      <h3 style={TITLE_STYLE}>场景设置 · {scene.name}</h3>
+      <div style={FIELD_STYLE}>
+        <label htmlFor="scene-transition-kind">转场</label>
+        <select
+          id="scene-transition-kind"
+          data-role="scene-transition-kind"
+          value={transitionKind}
+          style={INPUT_STYLE}
+          onChange={(event) => {
+            const kind = event.target.value as TransitionKind;
+            setTransition(kind, transitionMs);
+          }}
+        >
+          {TRANSITION_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      </div>
+      {transitionKind === "none" ? null : (
+        <div style={FIELD_STYLE}>
+          <label htmlFor="scene-transition-duration">转场时长 ms</label>
+          <input
+            id="scene-transition-duration"
+            data-role="scene-transition-duration"
+            key={`${scene.id}:${String(transitionMs)}`}
+            type="number"
+            min={TRANSITION_MIN_MS}
+            max={Math.min(TRANSITION_MAX_MS, scene.duration)}
+            step={50}
+            defaultValue={String(transitionMs)}
+            style={INPUT_STYLE}
+            onBlur={(event) => {
+              const raw = Math.round(Number(event.target.value));
+              const clamped = Math.min(
+                TRANSITION_MAX_MS,
+                Math.max(TRANSITION_MIN_MS, Number.isFinite(raw) ? raw : TRANSITION_DEFAULT_MS),
+              );
+              // 超过场景时长不在这里夹：那会让作者以为设成了 2s。交给 schema 报错。
+              setTransition(transitionKind, clamped);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+          />
+          <span data-role="scene-transition-hint" style={HINT_STYLE}>
+            {scene.duration < TRANSITION_MIN_MS
+              ? "当前场景太短，放不下转场"
+              : `0.2–2s，且不超过场景时长 ${String(scene.duration)}ms`}
+          </span>
+          {sceneIsFirst ? (
+            <span data-role="scene-transition-first-hint" style={HINT_STYLE}>
+              第一幕没有上一幕，转场不生效
+            </span>
+          ) : null}
+        </div>
+      )}
+    </section>
+  );
+
   if (selectedElement === null) {
     return (
       <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
         {keyframeEditor}
         {audioEditor}
         {hiddenSection}
+        {sceneSettings}
         <section style={SECTION_STYLE}>
           <ArrangeBar />
         </section>

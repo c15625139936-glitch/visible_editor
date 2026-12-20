@@ -92,6 +92,8 @@ export type {
 } from "./export/audio-track";
 export type { ExportProgress } from "./export/scheduler";
 export { makeLayersFor } from "./offscreen/layers";
+export { TransitionStage, transitionLayerStyles } from "./TransitionStage";
+export type { TransitionInput, TransitionLayerStyles } from "./TransitionStage";
 export { createAudioAdapter } from "./audio-adapter";
 export type {
   AudioAdapter,

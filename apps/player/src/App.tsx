@@ -11,9 +11,17 @@
 import { PlaybackControls } from "./PlaybackControls";
 import { clampSeekMs } from "./seek";
 import { buildAudioClips } from "./audio-clips";
+import { buildTransitionInput } from "./transition-input.ts";
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { createClock, createMixer, createVideoPool, locateFrame, resolveScene } from "@repo/engine";
+import {
+  createClock,
+  createMixer,
+  createVideoPool,
+  locateFrame,
+  resolveScene,
+  transitionAt,
+} from "@repo/engine";
 import type { AudioReading, Clock, Mixer } from "@repo/engine";
 import type { Doc } from "@repo/schema";
 import type { AudioAdapter, ExportProgress } from "@repo/renderer";
@@ -26,7 +34,9 @@ import {
   makeLayersFor,
   planFrames,
   SceneRenderer,
+  TransitionStage,
 } from "@repo/renderer";
+import type { TransitionInput } from "@repo/renderer";
 import type { DocResult } from "./doc-source.ts";
 import { exportProgressText } from "./export-status.ts";
 
@@ -233,6 +243,18 @@ function Player({
   const snapshot = resolveScene(scene, frame.localT);
   const visibleCount = snapshot.elements.filter((item) => item.visible).length;
 
+  /**
+   * 转场只在**影片**模式生效（PRD A-05 的取舍，写在这里就是决定）。
+   *
+   * 演示模式是"按页推进"：`下一幕` 把 t 直接甩到下一幕开头并停住，于是转场的
+   * 第一帧（progress ≈ 0，画面上几乎还是上一幕）会变成观众看到的"这一页"，
+   * 看起来像没翻过去。演示模式真正的翻页语义是 PPT 的"切过去就定格在新页"，
+   * 所以它在渲染层直接跳过转场。影片模式是连续时间轴，转场是时间轴上的一段，
+   * 天然合适。
+   */
+  const transition: TransitionInput | null =
+    mode === "film" ? buildTransitionInput(doc, frame.sceneIndex, frame.localT) : null;
+
   const play = (): void => {
     clock.play();
     mixerRef.current?.resume(clock.now());
@@ -288,7 +310,14 @@ function Player({
           const located = locateFrame(doc, ms);
           if (located === null) return null;
           const target = doc.scenes[located.sceneIndex];
-          return target === undefined ? null : { scene: target, snapshot: resolveScene(target, located.localT) };
+          if (target === undefined) return null;
+          const cut = buildTransitionInput(doc, located.sceneIndex, located.localT);
+          return {
+            scene: target,
+            snapshot: resolveScene(target, located.localT),
+            // 与播放页同一个函数：导出帧与播放帧在转场上也走同一条求值（P5）
+            ...(cut === null ? {} : { transition: cut }),
+          };
         },
         /**
          * 视频层接线（E-04）。
@@ -381,7 +410,16 @@ function Player({
       </div>
       {exportLine === "" ? null : <div data-role="player-export-line" style={BAR_STYLE}>{exportLine}</div>}
       <div data-role="player-stage" style={STAGE_STYLE}>
-        <SceneRenderer scene={scene} snapshot={snapshot} canvas={doc.canvas} />
+        {transition === null ? (
+          <SceneRenderer scene={scene} snapshot={snapshot} canvas={doc.canvas} />
+        ) : (
+          <TransitionStage
+            input={transition}
+            scene={scene}
+            snapshot={snapshot}
+            canvas={doc.canvas}
+          />
+        )}
       </div>
     </div>
   );
