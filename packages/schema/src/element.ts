@@ -38,12 +38,54 @@ const TextStyle = z.strictObject({
   align: z.enum(["left", "center", "right"]).default("left"),
   lineHeight: z.number().min(0.8).max(3).default(1.4),
   letterSpacing: z.number().min(-5).max(20).default(0),
+  /**
+   * 整块下划线（E-03）。optional 而非 `.default(false)`：老文档解析后不该凭空多出一个键。
+   */
+  underline: z.boolean().optional(),
+  /**
+   * 随内容撑高（E-03）：勾上后文字不再被框裁掉，向下继续排。
+   * 与 `hidden` 同一取舍——optional，缺席等于关。
+   */
+  autoHeight: z.boolean().optional(),
+});
+
+/** 分段上限：50 段足够覆盖"标题 + 几段正文"，再多就是该拆成多个文字元素 */
+export const TEXT_RUNS_MAX = 50;
+/** 单段字符上限，与 `text` 的 5000 同一量级，段数 × 段长由 Doc 的总长校验兜住 */
+export const TEXT_RUN_MAX_CHARS = 5000;
+
+/**
+ * 富文本分段（E-03）。**白名单字段**，逐项平铺。
+ *
+ * 为什么不存 HTML 字符串：渲染侧就不能有"把这段当 HTML 塞进 innerHTML"的入口。
+ * 这里只认五个键，`strictObject` 直接拒掉多余键（`href` / `onclick` / `style` 都进不来），
+ * 渲染器再按同一张名单收一次，两道闸之间没有任何可以注入的缝隙。
+ *
+ * 为什么是 `bold: boolean` 而不是 `fontWeight: 400|500…`：段内只需要"强调/不强调"，
+ * 具体的 700 由渲染器从元素级 `style.fontWeight` 推——否则用户把整块调成粗体时，
+ * 段级显式的 400 会把整块"顶回去"，看起来像开关失灵。
+ */
+const TextRun = z.strictObject({
+  text: z.string().min(1).max(TEXT_RUN_MAX_CHARS),
+  bold: z.boolean().optional(),
+  italic: z.boolean().optional(),
+  underline: z.boolean().optional(),
+  color: HexColor.optional(),
 });
 
 const TextElement = z.strictObject({
   ...baseFields,
   type: z.literal("text"),
   text: z.string().min(1).max(5000),
+  /**
+   * 富文本分段。缺席 = 整段一种样式（老文档零迁移）。
+   *
+   * **`text` 是 `runs` 的拼接**，这条不变量由 `Doc.superRefine` 守（元素自身挂了
+   * superRefine 就退化成 ZodEffects，discriminatedUnion 编不过）。写成"两份数据"
+   * 而不是"只留 runs + 读时拼接"，是因为 `text` 已经被打字机、搜索、e2e 夹具、
+   * 元素命中区等十几处按普通字符串消费；把它变成派生值，改动面远大于同步成本。
+   */
+  runs: z.array(TextRun).min(1).max(TEXT_RUNS_MAX).optional(),
   style: TextStyle,
 });
 
@@ -172,6 +214,8 @@ export const Element = z.discriminatedUnion("type", [
 
 export type Element = z.infer<typeof Element>;
 export type TextElement = z.infer<typeof TextElement>;
+/** 富文本单段（`TextElement["runs"]` 的元素） */
+export type TextRun = z.infer<typeof TextRun>;
 export type ImageElement = z.infer<typeof ImageElement>;
 export type VideoElement = z.infer<typeof VideoElement>;
 export type ShapeElement = z.infer<typeof ShapeElement>;

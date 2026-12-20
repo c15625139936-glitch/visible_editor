@@ -44,6 +44,7 @@ import {
   planTextElementAdd,
 } from "./element-manage.ts";
 import { ArrangeBar } from "./ArrangeBar.tsx";
+import { TextRichSection } from "./TextRichSection.tsx";
 import {
   ENTRANCE_PRESETS,
   EXIT_PRESETS,
@@ -748,6 +749,7 @@ export function InspectorPanel(): ReactNode {
           复制元素
         </button>
       </section>
+      {selectedElement.type === "text" ? <TextRichSection element={selectedElement} /> : null}
       <Inspector
         element={selectedElement}
         type={selectedElement.type}

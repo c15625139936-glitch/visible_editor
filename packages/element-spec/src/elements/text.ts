@@ -36,6 +36,11 @@ const fields = [
   },
   { key: "style.lineHeight", label: "行高", control: "number", group: "appearance", unit: "×", constraints: { min: 0.8, max: 3, step: 0.1 } },
   { key: "style.letterSpacing", label: "字距", control: "number", group: "appearance", unit: "px", constraints: { min: -5, max: 20, step: 0.1 } },
+  { key: "style.underline", label: "下划线", control: "switch", group: "appearance" },
+  {
+    key: "style.autoHeight", label: "随内容撑高", control: "switch", group: "appearance",
+    hint: "文字超出框高时向下继续排、不被裁掉；选中框仍按原高度显示",
+  },
   { key: "locked", label: "锁定", control: "switch", group: "behavior" },
   { key: "hidden", label: "隐藏", control: "switch", group: "behavior" },
 ] satisfies readonly (FieldSpec & { key: TextFieldKey })[];

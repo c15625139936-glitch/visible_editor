@@ -314,6 +314,8 @@ describe("分组与顺序", () => {
       "style.align",
       "style.lineHeight",
       "style.letterSpacing",
+      "style.underline",
+      "style.autoHeight",
       "locked",
       "hidden",
     ]);
@@ -457,7 +459,7 @@ describe("控件映射", () => {
       // E-04 加了三个媒体控件：速率（slider）+ 素材起点/终点（number）
       video: { number: 5, slider: 5, text: 0, textarea: 0, color: 0, select: 1, switch: 4, asset: 2 },
       image: { number: 8, slider: 3, text: 0, textarea: 1, color: 1, select: 1, switch: 2, asset: 1 },
-      text: { number: 6, slider: 3, text: 1, textarea: 1, color: 1, select: 2, switch: 2, asset: 0 },
+      text: { number: 6, slider: 3, text: 1, textarea: 1, color: 1, select: 2, switch: 4, asset: 0 },
       shape: { number: 4, slider: 4, text: 0, textarea: 0, color: 2, select: 1, switch: 2, asset: 0 },
     };
     const seen = new Set<FieldControl>();
@@ -561,7 +563,7 @@ describe("回写", () => {
     // Inspector 侧的接线：每行都拿到宿主那个 onPatch，中途没换一个
     const host = patchSpy();
     const rows = fieldRows(Inspector({ element: TEXT, type: "text", onPatch: host.onPatch }));
-    expect(rows).toHaveLength(16);
+    expect(rows).toHaveLength(18);
     for (const props of rows) {
       expect(props.onPatch).toBe(host.onPatch);
       expect(props.element).toBe(TEXT);

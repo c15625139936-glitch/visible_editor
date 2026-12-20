@@ -53,6 +53,10 @@ export interface ConsistencyReport {
  * - `opacity` / `locked`：baseFields，同样是面板字段（滑杆 / 开关），见下
  * - `visible`：**不在 schema 元素字段里**，是 engine 求值算出的
  *   `ResolvedElement.visible`。列在这里是为了挡住"把它当可设参数塞进 spec"的写法。
+ * - `runs`（E-03）：富文本分段是**数组**，不是标量面板字段。它的编辑器是右栏
+ *   「分段」区（apps/editor 的 TextRichSection），走 `text.runs` 命令整组写入。
+ *   登记在这里是为了让 G1 不把它当成"spec 漏声明"——数组叶子在这里是 fail-closed
+ *   抛错的形状，而它本来就不该出现在标量字段表里。
  */
 export const SYSTEM_FIELDS = [
   "id",
@@ -64,6 +68,7 @@ export const SYSTEM_FIELDS = [
   "visible",
   "opacity",
   "locked",
+  "runs",
 ] as const;
 
 /**

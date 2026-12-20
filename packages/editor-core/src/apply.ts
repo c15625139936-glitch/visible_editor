@@ -1,7 +1,7 @@
 /**
  * 命令执行层（T26-a）：先校验再改，失败返回 ok:false，绝不抛（D8）。
  *
- * 截至 A-05，`COMMAND_KINDS` 与 `IMPLEMENTED_KINDS` 都是 27 条、`default` 收成 `never`；
+ * 截至 E-03，`COMMAND_KINDS` 与 `IMPLEMENTED_KINDS` 都是 28 条、`default` 收成 `never`；
  * `VALIDATION` 只剩「值域/约束不合法」一类，不再有「未实现」这一类。
  *
  * 值域与跨字段约束一律交给 schema 兜底（Scene.safeParse）：元素时间区间不得
@@ -43,14 +43,18 @@ import type {
   SceneTransitionCommand,
   SceneTrimCommand,
   KeyframeSetEasingCommand,
+  TextRunsCommand,
 } from "./commands";
 import { duplicateElementIds } from "./ids";
 
 /** 音频条补丁白名单：id 是引用键、start/duration 各走 move/trim，都不许从补丁进来 */
 const AUDIO_PATCH_PATHS = new Set(["volume", "loop", "fadeIn", "fadeOut", "src"]);
 
-/** 根段禁写：props 只由 T27 写；localAnim / id / type 不可经补丁改 */
-const FORBIDDEN_ROOTS = new Set(["props", "localAnim", "id", "type"]);
+/**
+ * 根段禁写：props 只由 T27 写；localAnim / id / type 不可经补丁改；
+ * `runs` 只能走 `text.runs`——它必须与 `text` 同一次写入（E-03）。
+ */
+const FORBIDDEN_ROOTS = new Set(["props", "localAnim", "id", "type", "runs"]);
 
 export const IMPLEMENTED_KINDS = [
   "animation.add",
@@ -80,6 +84,7 @@ export const IMPLEMENTED_KINDS = [
   "scene.split",
   "scene.trim",
   "scene.transition",
+  "text.runs",
 ] as const satisfies readonly CommandKind[];
 
 function splitPath(path: string): { head: string; tail: string | null } {
@@ -300,10 +305,44 @@ function applyElementPatch(doc: Doc, command: ElementPatchCommand): CommandResul
   } catch (error) {
     return fail("VALIDATION", error instanceof Error ? error.message : String(error));
   }
+  // 整段改字 = 重新输入：分段的字符切分已经没有意义，留着只会让 runs 与 text
+  // 对不上（Doc 会判非法）。所以顺手把 runs 摘掉，回到整段一种样式。
+  if (command.path === "text") next = withoutRuns(next);
 
   const elements = scene.elements.slice();
   elements[index] = next;
   return acceptScene(doc, { ...scene, elements });
+}
+
+/** 摘掉 `runs` 键本身（不是置 undefined）：文档要能原样 JSON 往返 */
+function withoutRuns(element: Element): Element {
+  if (element.type !== "text" || element.runs === undefined) return element;
+  const { runs: _dropped, ...rest } = element;
+  return rest as Element;
+}
+
+/**
+ * 分段是否逐字段相同（幂等判定）。
+ *
+ * 按键集合比较而不是 `JSON.stringify`：同一次点击可能产出"显式 false"与"没写这个键"
+ * 两种等价形态，字符串比较会把它判成变化，撤销栈就多一步空操作。
+ */
+function sameRuns(
+  a: readonly unknown[] | undefined,
+  b: readonly Record<string, unknown>[],
+): boolean {
+  if (!Array.isArray(a) || a.length !== b.length) return false;
+  for (let i = 0; i < b.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (typeof left !== "object" || left === null || right === undefined) return false;
+    const record = left as Record<string, unknown>;
+    const keys = new Set([...Object.keys(record), ...Object.keys(right)]);
+    for (const key of keys) {
+      if (record[key] !== right[key]) return false;
+    }
+  }
+  return true;
 }
 
 type AnimationTrack = Scene["animations"][number];
@@ -336,6 +375,35 @@ function frameAt(track: AnimationTrack, atMs: number): number {
  * 建轨（T26-c1）。schema 要求 `keyframes.min(2)`，这里先拦一次给出中文原因——
  * 否则 `acceptScene` 只会吐出 zod 的第一条 issue，指针落在数组长度而非命令字段上。
  */
+function applyTextRuns(doc: Doc, command: TextRunsCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const index = scene.elements.findIndex((item) => item.id === command.elementId);
+  const element = index < 0 ? undefined : scene.elements[index];
+  if (element === undefined) return fail("NOT_FOUND", `元素不存在：${command.elementId}`);
+  if (element.type !== "text") {
+    return fail("VALIDATION", `分段只能写在文字元素上：${command.elementId} 是 ${element.type}`);
+  }
+
+  let next: Element;
+  if (command.runs === null) {
+    // 幂等：本来就没有分段，清除命令不该压一层空历史
+    if (element.runs === undefined) return { ok: true, doc };
+    next = withoutRuns(element);
+  } else {
+    if (command.runs.length === 0) return fail("VALIDATION", "分段至少要有一段");
+    const runs = command.runs.map((run) => ({ ...run }));
+    const text = runs.map((run) => run.text).join("");
+    // 同值重复不发新 doc：UI 每次失焦都会提交一次，含糊地"总是新对象"会让撤销栈灌满空步
+    if (sameRuns(element.runs, runs) && element.text === text) return { ok: true, doc };
+    next = { ...element, runs, text };
+  }
+
+  const elements = scene.elements.slice();
+  elements[index] = next;
+  return acceptScene(doc, { ...scene, elements });
+}
+
 function applyAnimationAdd(doc: Doc, command: AnimationAddCommand): CommandResult {
   if (command.keyframes.length < 2) {
     return fail("VALIDATION", "动画轨至少 2 个关键帧（schema keyframes.min(2)）");
@@ -771,6 +839,8 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applyElementRemove(doc, command);
     case "element.flags":
       return applyElementFlags(doc, command);
+    case "text.runs":
+      return applyTextRuns(doc, command);
     case "scene.move":
       return applySceneMove(doc, command);
     case "scene.rename":
@@ -802,7 +872,7 @@ export const applyCommand: ApplyCommand = (doc, command) => {
     case "keyframe.setEasing":
       return applyKeyframeSetEasing(doc, command);
     default: {
-      // 27 条 kind 全部落地：本分支已不可达，留作编译期兜底——
+      // 28 条 kind 全部落地：本分支已不可达，留作编译期兜底——
       // 将来新增 kind 忘加 case 时，这一行会直接报 TS 错（command 不是 never）
       const unreachable: never = command;
       return fail("VALIDATION", `命令尚未实现（T26-b / T27）：${String(unreachable)}`);
@@ -812,6 +882,12 @@ export const applyCommand: ApplyCommand = (doc, command) => {
 
 /** 逆命令只服务「撤销一致」验收；运行时撤销走 doc 快照对（T14-a D1） */
 export const invertCommand: InvertCommand = (docBefore, command) => {
+  if (command.kind === "text.runs") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    const element = scene?.elements.find((item) => item.id === command.elementId);
+    if (element === undefined || element.type !== "text") return null;
+    return { ...command, runs: element.runs === undefined ? null : element.runs.map((run) => ({ ...run })) };
+  }
   if (command.kind === "audio.add") {
     return { kind: "audio.remove", sceneId: command.sceneId, cueId: command.cue.id };
   }

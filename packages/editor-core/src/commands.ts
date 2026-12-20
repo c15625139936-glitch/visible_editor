@@ -1,7 +1,7 @@
 /**
  * editor-core 命令表（T03 / CHG-031）：**只冻结形状，不写执行**。
  *
- * 27 条文档命令（作品 1 / 场景 8 / 音频条 5 / 元素 6 / 动画轨 2 / 关键帧 5）的类型、`COMMAND_KINDS`
+ * 28 条文档命令（作品 1 / 场景 8 / 音频条 5 / 元素 7 / 动画轨 2 / 关键帧 5）的类型、`COMMAND_KINDS`
  * 表、`CommandResult` 与 `ApplyCommand` / `InvertCommand` 类型别名。
  * `applyCommand` / `invertCommand` 的实现归 T26（时间轴）与 T27（关键帧）。
  *
@@ -15,7 +15,7 @@
  * - D7 无会话态：命令不含 selection / playhead / 视图缩放。
  * - D8 校验前置：`ApplyCommand` 返回 `CommandResult`，失败 `ok:false`，不抛。
  */
-import type { AnimatableProperty, AudioCue, Doc, Element, Scene } from "@repo/schema";
+import type { AnimatableProperty, AudioCue, Doc, Element, Scene, TextElement } from "@repo/schema";
 
 /** schema 的关键帧类型。不直接写 `Keyframe`——lib.dom 有同名全局接口（T26-c1 首跑撞上） */
 type SchemaKeyframe = Scene["animations"][number]["keyframes"][number];
@@ -28,14 +28,14 @@ export type Transform = {
   readonly h: number;
 };
 
-/** 27 个命令 kind（A-05 加 `scene.transition`），一律 `<域>.<动作>`（§4，逐字）。 */
+/** 28 个命令 kind（E-03 加 `text.runs`），一律 `<域>.<动作>`（§4，逐字）。 */
 export type CommandKind =
   | "canvas.set"
   | "audio.add" | "audio.move" | "audio.patch" | "audio.remove" | "audio.trim"
   | "scene.add" | "scene.remove" | "scene.move" | "scene.split"
   | "scene.trim" | "scene.rename" | "scene.duplicate" | "scene.transition"
   | "element.add" | "element.remove" | "element.reorder"
-  | "element.transform" | "element.patch" | "element.flags"
+  | "element.transform" | "element.patch" | "element.flags" | "text.runs"
   | "keyframe.add" | "keyframe.remove" | "keyframe.move" | "keyframe.setValue"
   | "keyframe.setEasing"
   | "animation.add" | "animation.remove";
@@ -47,7 +47,7 @@ export const COMMAND_KINDS = [
   "scene.add", "scene.remove", "scene.move", "scene.split",
   "scene.trim", "scene.rename", "scene.duplicate", "scene.transition",
   "element.add", "element.remove", "element.reorder",
-  "element.transform", "element.patch", "element.flags",
+  "element.transform", "element.patch", "element.flags", "text.runs",
   "keyframe.add", "keyframe.remove", "keyframe.move", "keyframe.setValue",
   "keyframe.setEasing",
   "animation.add", "animation.remove",
@@ -264,6 +264,26 @@ export type ElementPatchCommand = {
   readonly value: unknown;
 };
 
+/**
+ * 富文本分段（E-03，第 28 条）。`runs: null` = 清除分段（回到整段一种样式）。
+ *
+ * 为什么单独一条命令而不是 `element.patch` 写 `runs`：`text` 是 `runs` 的拼接，
+ * 两者必须同一次写入。从补丁旁路进来只会出现"分段改了、text 没改"的非法文档，
+ * 而 `Doc` 的 superRefine 会在下一次 commit 时把整份文档判非法——用户看到的是
+ * "改个字整个编辑器都不动了"。所以 `element.patch` 显式禁写 `runs`，写 `text`
+ * 时顺手把 `runs` 摘掉（整段重写等于重新输入）。
+ *
+ * 命令携带的 `runs` **就是最终值**（整数组写），不做增量追加：
+ * 增量命令在并发/撤销下要维护"第几段"的稳定标识，而分段是纯展示结构，没有 id。
+ */
+export type TextRunsCommand = {
+  readonly kind: "text.runs";
+  readonly sceneId: string;
+  readonly elementId: string;
+  /** `null` = 清除；非空数组的拼接即新的 `text` */
+  readonly runs: NonNullable<TextElement["runs"]> | null;
+};
+
 /** 改元素标记位（锁定 / 隐藏）。逆：原 flags。 */
 export type ElementFlagsCommand = {
   readonly kind: "element.flags";
@@ -368,6 +388,7 @@ export type DocCommand =
   | ElementTransformCommand
   | ElementPatchCommand
   | ElementFlagsCommand
+  | TextRunsCommand
   | KeyframeAddCommand
   | KeyframeRemoveCommand
   | KeyframeMoveCommand

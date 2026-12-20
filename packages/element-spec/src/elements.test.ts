@@ -46,9 +46,10 @@ describe("元素规格注册（X03）", () => {
   it("fields key 均为元素合法路径（编译期由 satisfies keyof 把关，此处快照断言）", () => {
     // 编译期约束在 elements/*.ts：fields 数组 satisfies
     // readonly (FieldSpec & { key: <Element>FieldKey })[]，造键即 tsc 报错。
-    // 运行期断言 text 的 16 个键与 02 第 6 节草案逐字一致（含两层点分路径，
+    // 运行期断言 text 的 18 个键与 02 第 6 节草案逐字一致（含两层点分路径，
     // 以及 CHG-018 补上的 style.fontFamily——它紧跟 fontSize，顺序也对草案；
-    // T49 在行为组补 hidden，紧跟 locked）。
+    // T49 在行为组补 hidden，紧跟 locked；E-03 在 style.letterSpacing 之后补
+    // underline 与 autoHeight——分段 runs 不在这里，它有专用编辑器）。
     expect(textSpec.fields.map((f) => f.key)).toEqual([
       "transform.x",
       "transform.y",
@@ -64,6 +65,8 @@ describe("元素规格注册（X03）", () => {
       "style.align",
       "style.lineHeight",
       "style.letterSpacing",
+      "style.underline",
+      "style.autoHeight",
       "locked",
       "hidden",
     ]);
