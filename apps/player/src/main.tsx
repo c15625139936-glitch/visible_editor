@@ -3,7 +3,8 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { readExportIntent, resolvePlayerSource } from "./doc-route.ts";
 import { readDocResult, readStartMs, type DocResult } from "./doc-source.ts";
-import { fetchSharedDoc } from "./share-doc.ts";
+import { fetchPublicDoc, fetchSharedDoc } from "./share-doc.ts";
+import { applyRobotsMeta } from "./noindex.ts";
 
 const container = document.getElementById("root");
 if (container === null) throw new Error("index.html 缺少 #root 容器");
@@ -21,10 +22,19 @@ const SUPABASE_URL = rawEnv["VITE_SUPABASE_URL"] ?? "";
 /** 公开 anon key：网关校验 API key 用，不是密钥（见 share-doc.ts 的 ShareDocConfig） */
 const SUPABASE_ANON_KEY = rawEnv["VITE_SUPABASE_ANON_KEY"] ?? "";
 
-function render(docResult: DocResult): void {
+/**
+ * `downloadAllowed` 由分享/公开页的解析结果带来；`?doc=` 本地预览没有服务端，
+ * 一律可导（那是用户自己的机器、自己的文件，没有"作者关掉下载"这回事）。
+ */
+function render(docResult: DocResult, downloadAllowed = true): void {
   root.render(
     <StrictMode>
-      <App docResult={docResult} startMs={startMs} autoExport={autoExport} />
+      <App
+        docResult={docResult}
+        startMs={startMs}
+        autoExport={autoExport}
+        downloadAllowed={downloadAllowed}
+      />
     </StrictMode>,
   );
 }
@@ -47,8 +57,14 @@ if (source.kind === "doc") {
       </div>
     </StrictMode>,
   );
-  void fetchSharedDoc(source.token, { url: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY }).then((result) => {
-    // ShareDocResult 与 DocResult 同构（多一个 version）：App 只吃 doc/message 两态
-    render(result);
+  const pending =
+    source.kind === "share"
+      ? fetchSharedDoc(source.token, { url: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY })
+      : fetchPublicDoc(source.slug, { url: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY });
+  void pending.then((result) => {
+    // 公开页才加 noindex：口径只覆盖"公开页不许被收录"，见 noindex.ts 文件头
+    if (result.ok) applyRobotsMeta(result.tier);
+    // ShareDocResult 与 DocResult 同构（多 version/tier/downloadAllowed）：App 只吃 doc/message 两态
+    render(result, result.ok ? result.downloadAllowed : true);
   });
 }

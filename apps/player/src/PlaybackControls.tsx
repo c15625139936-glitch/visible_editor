@@ -7,6 +7,8 @@ export interface PlaybackControlsProps {
   mode: PlaybackMode;
   playing: boolean;
   exporting: boolean;
+  /** 下载开关（`T61`）：`false` 时导出按钮保持可见但不可用——藏起来会让人以为页面坏了 */
+  canExport: boolean;
   t: number;
   maxMs: number;
   rate: number;
@@ -48,7 +50,13 @@ export function PlaybackControls(props: PlaybackControlsProps) {
         <button type="button" data-role="player-next" disabled={props.mode !== "present"} onClick={() => { props.onStep(1); }}>
           下一幕
         </button>
-        <button type="button" data-role="player-export" disabled={props.exporting} onClick={() => { props.onExport(); }}>
+        <button
+          type="button"
+          data-role="player-export"
+          disabled={props.exporting || !props.canExport}
+          title={props.canExport ? undefined : "作者关闭了下载"}
+          onClick={() => { props.onExport(); }}
+        >
           导出视频
         </button>
         <button type="button" data-role="player-export-cancel" disabled={!props.exporting} onClick={() => { props.onCancelExport(); }}>

@@ -6,7 +6,15 @@
  */
 import { describe, expect, it } from "vitest";
 import type { Doc } from "@repo/schema";
-import { SHARE_NOT_FOUND_MESSAGE, fetchSharedDoc, readShareToken, shareDocEndpoint } from "./share-doc.ts";
+import {
+  SHARE_NOT_FOUND_MESSAGE,
+  fetchPublicDoc,
+  fetchSharedDoc,
+  publicDocEndpoint,
+  readPublicSlug,
+  readShareToken,
+  shareDocEndpoint,
+} from "./share-doc.ts";
 
 const TOKEN = "a".repeat(64);
 const BASE = "http://127.0.0.1:54321";
@@ -163,5 +171,67 @@ describe("fetchSharedDoc 的状态翻译", () => {
     const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(200, { doc: { nope: true }, version: 1 }));
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.message).toContain("文档不合法");
+  });
+});
+
+describe("T61：?p= 公开页", () => {
+  const SLUG = "abcdefghjkmnpqrstvwxyz0123";
+
+  it("readPublicSlug 只认 p=；空白当没写", () => {
+    expect(readPublicSlug(`?p=${SLUG}`)).toBe(SLUG);
+    expect(readPublicSlug("?p=%20")).toBeNull();
+    expect(readPublicSlug("?s=" + TOKEN)).toBeNull();
+    expect(readPublicSlug("")).toBeNull();
+  });
+
+  it("publicDocEndpoint 换成 slug 参数，不夹带 token", () => {
+    expect(publicDocEndpoint(`${BASE}/`, SLUG)).toBe(
+      `${BASE}/functions/v1/share-resolve?slug=${SLUG}`,
+    );
+    expect(publicDocEndpoint(BASE, SLUG)).not.toContain("token=");
+  });
+
+  it("slug 长度不在 22..64 直接拒，不发请求", async () => {
+    let called = 0;
+    const spy = (() => {
+      called += 1;
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    }) as unknown as typeof fetch;
+    const result = await fetchPublicDoc("short", CFG, spy);
+    expect(result.ok).toBe(false);
+    expect(called).toBe(0);
+    if (!result.ok) expect(result.message).toContain("?p= 长度不合法（5，应为 22..64）");
+  });
+
+  it("200 → tier=public，download 缺省按 true（老函数不许悄悄收紧）", async () => {
+    const result = await fetchPublicDoc(SLUG, CFG, fakeFetch(200, { doc: DOC_JSON, version: 9, tier: "public" }));
+    if (!result.ok) throw new Error(result.message);
+    expect(result.tier).toBe("public");
+    expect(result.version).toBe(9);
+    expect(result.downloadAllowed).toBe(true);
+  });
+
+  it("download:false → downloadAllowed 为 false（只在明确 false 时才关）", async () => {
+    const result = await fetchPublicDoc(
+      SLUG,
+      CFG,
+      fakeFetch(200, { doc: DOC_JSON, version: 3, tier: "public", download: false }),
+    );
+    if (!result.ok) throw new Error(result.message);
+    expect(result.downloadAllowed).toBe(false);
+  });
+
+  it("?s= 的返回也带 tier=link / download=true（两档同一个解析口）", async () => {
+    const result = await fetchSharedDoc(TOKEN, CFG, fakeFetch(200, { doc: DOC_JSON, version: 1 }));
+    if (!result.ok) throw new Error(result.message);
+    expect(result.tier).toBe("link");
+    expect(result.downloadAllowed).toBe(true);
+  });
+
+  it("400 时文案指向 ?p=（不是 ?s=），否则用户会去查错地方", async () => {
+    const result = await fetchPublicDoc(SLUG, CFG, fakeFetch(400, { error: "invalid_slug" }));
+    if (result.ok) throw new Error("400 不该成功");
+    expect(result.message).toContain("?p=");
+    expect(result.message).not.toContain("?s=");
   });
 });

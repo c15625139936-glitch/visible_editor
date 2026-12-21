@@ -84,9 +84,20 @@ interface AppProps {
    * 这是"用户从编辑器点了导出视频"的意思，不是页面默认行为——不带这个参数永远不导。
    */
   readonly autoExport?: boolean | undefined;
+  /**
+   * 下载开关（`T61 = P-04`）：分享/公开页的解析结果带过来，`false` 时
+   * **两处出口都要关**——导出按钮 + `?export=1` 自动导出。
+   * 默认 `true`：`?doc=` 本地预览没有服务端，用户自己的文件没有"作者关了下载"这回事。
+   */
+  readonly downloadAllowed?: boolean | undefined;
 }
 
-export function App({ docResult, startMs = 0, autoExport = false }: AppProps): ReactNode {
+export function App({
+  docResult,
+  startMs = 0,
+  autoExport = false,
+  downloadAllowed = true,
+}: AppProps): ReactNode {
   if (!docResult.ok) {
     return (
       <div data-role="player-error" style={ERROR_STYLE}>
@@ -95,17 +106,26 @@ export function App({ docResult, startMs = 0, autoExport = false }: AppProps): R
       </div>
     );
   }
-  return <Player doc={docResult.doc} startMs={startMs} autoExport={autoExport} />;
+  return (
+    <Player
+      doc={docResult.doc}
+      startMs={startMs}
+      autoExport={autoExport}
+      downloadAllowed={downloadAllowed}
+    />
+  );
 }
 
 function Player({
   doc,
   startMs,
   autoExport,
+  downloadAllowed,
 }: {
   readonly doc: Doc;
   readonly startMs: number;
   readonly autoExport: boolean;
+  readonly downloadAllowed: boolean;
 }): ReactNode {
   const totalMs = doc.scenes.reduce((sum, scene) => sum + scene.duration, 0);
   const maxMs = Math.max(totalMs - 1, 0);
@@ -290,8 +310,16 @@ function Player({
     seekTo(sceneStarts[target] ?? 0);
   };
 
+  /** 作者关掉下载时的那句话：按钮上是 tooltip，`?export=1` 被拦时是导出行原文 */
+  const DOWNLOAD_DISABLED_NOTE = "作者关闭了这份作品的下载（导出/下载开关在分享设置里）";
+
   const runExport = async (): Promise<void> => {
     if (exporting) return;
+    // 出口一：按钮。`disabled` 已经挡了一层，但按钮可能被键盘/脚本触发，函数自己也要判
+    if (!downloadAllowed) {
+      setExportLine(DOWNLOAD_DISABLED_NOTE);
+      return;
+    }
     // 导出的音轨来源与播放同源：scene.audio + 场景起点累加
     const audioClips = buildAudioClips(doc);
     const controller = new AbortController();
@@ -381,8 +409,14 @@ function Player({
   useEffect(() => {
     if (!autoExport || didAutoExportRef.current) return;
     didAutoExportRef.current = true;
+    // 出口二：`?export=1`。链接可能被转发给任何人，所以这条**必须**自己判一次，
+    // 不能指望"按钮是灰的"。拦下来要留痕，否则用户看到的就是"打开没反应"。
+    if (!downloadAllowed) {
+      setExportLine(DOWNLOAD_DISABLED_NOTE);
+      return;
+    }
     void runExport();
-  }, [autoExport]);
+  }, [autoExport, downloadAllowed]);
 
   return (
     <div data-role="player-shell" ref={shellRef} style={SHELL_STYLE}>
@@ -391,6 +425,7 @@ function Player({
         mode={mode}
         playing={playing}
         exporting={exporting}
+        canExport={downloadAllowed}
         t={clampedT}
         maxMs={maxMs}
         rate={rate}

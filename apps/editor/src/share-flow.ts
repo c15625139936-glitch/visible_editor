@@ -13,7 +13,7 @@
  * 版本为 0（云端还没建行）或正处在 pending/saving 时生成的令牌会指向上一版，
  * 链接能打开、内容却旧——这比生成失败更难被发现，必须在发请求之前拦住。
  */
-import type { AutosaveStatus } from "@repo/data";
+import type { AutosaveStatus, ShareTier } from "@repo/data";
 
 export const SHARE_LABEL = "生成分享链接";
 /** 已有一条生效令牌时的文案（T36-e）：同一个按钮换语义，比再加一个按钮更不含糊 */
@@ -132,4 +132,79 @@ export function shareBlocker(status: AutosaveStatus | null, version: number): st
   }
   if (version <= 0) return "作品还没在云端建行，先等第一次保存完成";
   return null;
+}
+
+
+/* ===================================================================
+   T61 = P-04：两档 + 下载开关 + 公开页
+   =================================================================== */
+
+/** 两档的界面口径。顺序固定：链接在前（默认档），公开页在后 */
+export const SHARE_TIERS: readonly {
+  readonly value: ShareTier;
+  readonly label: string;
+  readonly note: string;
+}[] = [
+  {
+    value: "link",
+    label: "链接（7 天）",
+    note: "带令牌的私域链接：7 天后自动失效，随时可撤回。适合发给具体的人",
+  },
+  {
+    value: "public",
+    label: "公开页",
+    note: "不限期、地址里是随机 slug、不被搜索引擎收录；钉在当前版本，之后改稿不影响它",
+  },
+];
+
+/**
+ * 公开页地址里的 slug。
+ *
+ * 三条要求：**不可枚举**（随机来源必须是 `crypto.getRandomValues`）、**URL 安全**
+ * （只用 base32 小写字母表，`-_.!~*'()` 这类字符一个都不出现，省掉二次编码）、
+ * **不易误读**（去掉 i / l / o / u：抄写和口头传达时最容易混的那几个）。
+ *
+ * 26 字符 × 5 bit = 130 bit，比令牌下界的强度还高一截；长度也落在库的 22..64 里。
+ */
+const SLUG_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
+export const SHARE_SLUG_LENGTH = 26;
+
+export function createShareSlug(randomBytes: (length: number) => Uint8Array): string {
+  const bytes = randomBytes(SHARE_SLUG_LENGTH);
+  if (bytes.length < SHARE_SLUG_LENGTH) {
+    // 短了就是短了：不补齐、不重复读——那会悄悄削弱熵，而长度是这条凭据的主要强度来源
+    throw new Error(`slug 随机源只给了 ${String(bytes.length)} 字节，需要 ${String(SHARE_SLUG_LENGTH)}`);
+  }
+  let out = "";
+  for (let index = 0; index < SHARE_SLUG_LENGTH; index += 1) {
+    // 取低 5 bit：32 个符号刚好铺满，且不去碰高位（高位留给随机源自己的质量）
+    out += SLUG_ALPHABET[(bytes[index] ?? 0) % 32];
+  }
+  return out;
+}
+
+/** 公开页入口：`?p=<slug>`。slug 只含 base32 小写字母表，仍走 encodeURIComponent 求稳 */
+export function publicShareUrl(playerBase: string, slug: string): string {
+  return `${trimSlash(playerBase)}/?p=${encodeURIComponent(slug)}`;
+}
+
+/** 生成完那句：两档说的不是同一件事，所以分两句 */
+export function shareCreatedNoteFor(input: {
+  readonly tier: ShareTier;
+  readonly docVersion: number;
+  readonly expiresAtMs: number | null;
+  readonly slug: string | null;
+  readonly downloadAllowed: boolean;
+}): string {
+  const download = input.downloadAllowed ? "允许下载" : "已关闭下载（播放页的导出按钮会变灰）";
+  if (input.tier === "public") {
+    return `已生成公开页（钉在 v${String(input.docVersion)}，不限期、不被搜索引擎收录；${download}）；按钮会变成「撤回分享链接」，点它公开页立即失效`;
+  }
+  const expiry = input.expiresAtMs === null ? "不限期" : `有效期至 ${formatExpiresAt(input.expiresAtMs)}`;
+  return `已生成分享链接（钉在 v${String(input.docVersion)}，${expiry}；${download}）；按钮会变成「撤回分享链接」，点它旧链接立即失效`;
+}
+
+/** 生效中的公开页说明：地址才是可操作的信息，"钉在哪一版"是它为什么稳定的解释 */
+export function livePublicNote(playerBase: string, slug: string, docVersion: number): string {
+  return `当前在生效：公开页 ${publicShareUrl(playerBase, slug)}（钉在 v${String(docVersion)}，不限期）`;
 }

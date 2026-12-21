@@ -7,7 +7,14 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it } from "vitest";
-import { SHARE_TOKEN_MIN_LENGTH, isShareTokenLive, type ShareTokenRecord } from "./api";
+import {
+  SHARE_SLUG_MAX_LENGTH,
+  SHARE_SLUG_MIN_LENGTH,
+  SHARE_TOKEN_MIN_LENGTH,
+  isShareTokenLive,
+  validateShareDraft,
+  type ShareTokenRecord,
+} from "./api";
 import { createDataApi } from "./create-data-api";
 import { createFakeClient } from "./testing/fake-supabase";
 
@@ -22,6 +29,9 @@ function record(patch: Partial<ShareTokenRecord> = {}): ShareTokenRecord {
     createdAtMs: NOW,
     revokedAtMs: null,
     expiresAtMs: null,
+    kind: "link",
+    slug: null,
+    downloadAllowed: true,
     ...patch,
   };
 }
@@ -46,6 +56,33 @@ describe("isShareTokenLive", () => {
   });
 });
 
+describe("validateShareDraft", () => {
+  const SLUG = "s".repeat(SHARE_SLUG_MIN_LENGTH);
+
+  it("link 档：不带 slug 就合法，带 slug 直接拒（slug 是公开页的凭据）", () => {
+    expect(validateShareDraft({ kind: "link", expiresAtMs: NOW + 1_000 })).toBeNull();
+    expect(validateShareDraft({ kind: "link", slug: SLUG })).toContain("链接档不生成 slug");
+  });
+
+  it("public 档：必须有 slug、且不许带有效期", () => {
+    expect(validateShareDraft({ kind: "public", slug: SLUG })).toBeNull();
+    expect(validateShareDraft({ kind: "public" })).toContain("必须带 slug");
+    expect(validateShareDraft({ kind: "public", slug: SLUG, expiresAtMs: NOW + 1 })).toContain(
+      "不设有效期",
+    );
+  });
+
+  it("slug 长度界：下界 22 少一位就拒，上界 64 多一位就拒，两端都收", () => {
+    expect(validateShareDraft({ kind: "public", slug: "s".repeat(SHARE_SLUG_MIN_LENGTH - 1) })).toContain(
+      "slug 长度",
+    );
+    expect(validateShareDraft({ kind: "public", slug: "s".repeat(SHARE_SLUG_MAX_LENGTH + 1) })).toContain(
+      "slug 长度",
+    );
+    expect(validateShareDraft({ kind: "public", slug: "s".repeat(SHARE_SLUG_MAX_LENGTH) })).toBeNull();
+  });
+});
+
 describe("createShareToken", () => {
   it("令牌够长、钉住 docVersion、初始未撤回", async () => {
     const fake = createFakeClient();
@@ -58,6 +95,50 @@ describe("createShareToken", () => {
     expect(created.data.createdAtMs).toBe(NOW);
     expect(created.data.revokedAtMs).toBeNull();
     expect(created.data.expiresAtMs).toBeNull();
+  });
+
+  it("省略档位 = link、可下载（历史行为一字不改）", async () => {
+    const fake = createFakeClient();
+    const api = createDataApi({ client: fake as unknown as SupabaseClient, now: () => NOW });
+    const created = await api.createShareToken({ projectId: PROJECT_ID, docVersion: 3 });
+    if (!created.ok) throw new Error("建令牌失败");
+    expect(created.data.kind).toBe("link");
+    expect(created.data.slug).toBeNull();
+    expect(created.data.downloadAllowed).toBe(true);
+  });
+
+  it("公开档：slug 落库、downloadAllowed=false 落库、expires 为 null", async () => {
+    const fake = createFakeClient();
+    const api = createDataApi({ client: fake as unknown as SupabaseClient, now: () => NOW });
+    const slug = "a".repeat(SHARE_SLUG_MIN_LENGTH);
+    const created = await api.createShareToken({
+      projectId: PROJECT_ID,
+      docVersion: 9,
+      kind: "public",
+      slug,
+      downloadAllowed: false,
+    });
+    if (!created.ok) throw new Error(`建公开页失败：${JSON.stringify(created.error)}`);
+    expect(created.data.kind).toBe("public");
+    expect(created.data.slug).toBe(slug);
+    expect(created.data.downloadAllowed).toBe(false);
+    expect(created.data.expiresAtMs).toBeNull();
+    // 公开页不限期：isShareTokenLive 对未来任意时刻都成立
+    expect(isShareTokenLive(created.data, NOW + 365 * 24 * 3_600_000)).toBe(true);
+  });
+
+  it("公开档给有效期 -> VALIDATION，且一行都不写", async () => {
+    const fake = createFakeClient();
+    const api = createDataApi({ client: fake as unknown as SupabaseClient, now: () => NOW });
+    const result = await api.createShareToken({
+      projectId: PROJECT_ID,
+      docVersion: 9,
+      kind: "public",
+      slug: "b".repeat(SHARE_SLUG_MIN_LENGTH),
+      expiresAtMs: NOW + 1_000,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe("VALIDATION");
   });
 
   it("带 expiresAtMs 建：原样带出，不被 null 覆盖", async () => {

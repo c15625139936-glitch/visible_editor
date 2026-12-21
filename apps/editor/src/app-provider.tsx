@@ -24,8 +24,9 @@ import { getFieldValue, setFieldValue } from "@repo/element-spec";
 import { applyCommand, createStore } from "@repo/editor-core";
 import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
 import { createAutosave, isShareTokenLive, readDraft } from "@repo/data";
+import type { ShareTier } from "@repo/data";
 import { uniqueElementId } from "@repo/editor-core";
-import { shareExpiresAt } from "./share-flow.ts";
+import { createShareSlug, shareExpiresAt } from "./share-flow.ts";
 import { isEditableTarget, shortcutIntent } from "./shortcuts.ts";
 import { planElementDuplicateMany, planElementRemoveMany } from "./element-manage.ts";
 import type {
@@ -190,20 +191,42 @@ export type VersionHistorySource = {
  * 正处在 pending/saving 时，界面必须在发请求之前就拦住并给出人话原因，
  * 否则会建出一条钉在旧版本的令牌——链接能打开，但内容是上一版，这比失败更难发现。
  */
+/** 建分享时由界面选的档位与下载开关（`T61`）；expiresAtMs / slug 由 provider 按档位补 */
+export type ShareDraftInput = {
+  readonly kind: ShareTier;
+  readonly downloadAllowed: boolean;
+};
+
+export type ShareLive = {
+  readonly token: string;
+  readonly docVersion: number;
+  readonly expiresAtMs: number | null;
+  readonly kind: ShareTier;
+  readonly slug: string | null;
+  readonly downloadAllowed: boolean;
+};
+
 export type ShareSource = {
   /** 当前会话基线版本（0 = 云端尚未建行） */
   readonly currentVersion: () => number;
-  readonly create: () => Promise<
-    DataResult<{ readonly token: string; readonly version: number; readonly expiresAtMs: number }>
+  readonly create: (
+    draft: ShareDraftInput,
+  ) => Promise<
+    DataResult<{
+      readonly token: string;
+      readonly version: number;
+      readonly expiresAtMs: number | null;
+      readonly kind: ShareTier;
+      readonly slug: string | null;
+      readonly downloadAllowed: boolean;
+    }>
   >;
   /** 当前生效的那一条令牌（没有则 null）。一项目一活令牌，所以这是全量而不是"第一页" */
   /**
    * `expiresAtMs` 原样回传（T36-g）：null = 历史链接（不限期），数字 = 到期时刻。
    * 界面据此分开说两种话——把老链接也说成"7 天内有效"是撒谎。
    */
-  readonly live: () => Promise<
-    DataResult<{ readonly token: string; readonly docVersion: number; readonly expiresAtMs: number | null } | null>
-  >;
+  readonly live: () => Promise<DataResult<ShareLive | null>>;
   /** 撤回指定令牌；已撤回过的令牌再撤会得到 NOT_FOUND，界面据此换文案而不是报错重试 */
   readonly revoke: (token: string) => Promise<DataResult<void>>;
 };
@@ -435,7 +458,7 @@ export function EditorProvider({
     if (target === undefined || ops === undefined) return null;
     return {
       currentVersion: () => saveRef.current?.version() ?? 0,
-      create: async () => {
+      create: async (draft) => {
         const docVersion = saveRef.current?.version() ?? 0;
         if (docVersion <= 0) {
           return {
@@ -443,14 +466,34 @@ export function EditorProvider({
             error: { code: "VALIDATION" as const, message: "作品尚未保存到云端，无法生成分享链接" },
           };
         }
-        // T36-g：新链接默认 7 天。到期时刻取**调用这一刻**，与 docVersion 同一个时点；
-        // 不能提前算好缓存，否则"有效期"会从某个更早的时刻开始数。
-        const expiresAtMs = shareExpiresAt(Date.now());
-        const res = await ops.create(target.projectId, docVersion, expiresAtMs);
+        // 两档的形状在这里一次补齐（`T61`）：
+        // - 链接：到期 = 现在 + 7 天。取**调用这一刻**，与 docVersion 同时点；
+        //   提前算好缓存会让"有效期"从更早的时刻开始数。
+        // - 公开页：无 TTL，靠不可枚举的 slug 定位。slug 由 `crypto.getRandomValues` 现取，
+        //   不复用、不缓存——一条公开页对应一次发布。
+        const expiresAtMs = draft.kind === "link" ? shareExpiresAt(Date.now()) : null;
+        const slug =
+          draft.kind === "public"
+            ? createShareSlug((length) => globalThis.crypto.getRandomValues(new Uint8Array(length)))
+            : null;
+        const res = await ops.create(target.projectId, {
+          docVersion,
+          expiresAtMs,
+          kind: draft.kind,
+          slug,
+          downloadAllowed: draft.downloadAllowed,
+        });
         if (!res.ok) return res;
         return {
           ok: true as const,
-          data: { token: res.data.token, version: res.data.docVersion, expiresAtMs },
+          data: {
+            token: res.data.token,
+            version: res.data.docVersion,
+            expiresAtMs: res.data.expiresAtMs,
+            kind: res.data.kind,
+            slug: res.data.slug,
+            downloadAllowed: res.data.downloadAllowed,
+          },
         };
       },
       // 一项目一活令牌（部分唯一索引），所以这里不翻页：取最近几条，按 isShareTokenLive 挑。
@@ -464,7 +507,14 @@ export function EditorProvider({
           data:
             row === undefined
               ? null
-              : { token: row.token, docVersion: row.docVersion, expiresAtMs: row.expiresAtMs },
+              : {
+                  token: row.token,
+                  docVersion: row.docVersion,
+                  expiresAtMs: row.expiresAtMs,
+                  kind: row.kind,
+                  slug: row.slug,
+                  downloadAllowed: row.downloadAllowed,
+                },
         };
       },
       revoke: async (token) => {

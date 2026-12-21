@@ -5,6 +5,8 @@
 import { describe, expect, it } from "vitest";
 import type { AutosaveStatus } from "@repo/data";
 import {
+  SHARE_SLUG_LENGTH,
+  SHARE_TIERS,
   SHARE_LABEL,
   SHARE_TOKEN_TTL_MS,
   SHARE_LOCAL_LABEL,
@@ -20,6 +22,10 @@ import {
   shareModeOf,
   shareUrl,
   shortToken,
+  createShareSlug,
+  livePublicNote,
+  publicShareUrl,
+  shareCreatedNoteFor,
 } from "./share-flow.ts";
 
 function status(state: AutosaveStatus["state"]): AutosaveStatus {
@@ -121,5 +127,102 @@ describe("T36-e 分享按钮三态", () => {
 
   it("撤回之后的反馈必须说明旧链接会失效（内联告知它就是功能）", () => {
     expect(SHARE_REVOKED_NOTE).toContain("失效");
+  });
+});
+
+/* ===================================================================
+   T61 = P-04：两档 + 下载开关
+   =================================================================== */
+
+describe("createShareSlug", () => {
+  it("长度固定 26、字母表只有 0-9a-z，且不含 i/l/o/u（抄写与口头传达不混）", () => {
+    let seed = 0;
+    const slug = createShareSlug((length) => {
+      // 递增字节：覆盖字母表里靠后的符号，而不是全落在头几个
+      const bytes = new Uint8Array(length);
+      for (let index = 0; index < length; index += 1) bytes[index] = (seed += 7) % 256;
+      return bytes;
+    });
+    expect(slug.length).toBe(SHARE_SLUG_LENGTH);
+    expect(slug.length).toBe(26);
+    expect(slug).toMatch(/^[0-9a-z]{26}$/);
+    for (const banned of ["i", "l", "o", "u"]) expect(slug.includes(banned)).toBe(false);
+  });
+
+  it("随机源给不够就直接抛错，不补齐：长度就是这条凭据的强度", () => {
+    expect(() => createShareSlug((length) => new Uint8Array(length - 1))).toThrow(/25 字节/);
+  });
+
+  it("两次生成不会撞成同一个（同一张表里 slug 唯一索引会炸，但先别自己撞）", () => {
+    let counter = 0;
+    const next = (length: number): Uint8Array => {
+      const bytes = new Uint8Array(length);
+      bytes.fill((counter += 1) % 256);
+      return bytes;
+    };
+    expect(createShareSlug(next)).not.toBe(createShareSlug(next));
+  });
+});
+
+describe("publicShareUrl", () => {
+  it("公开页入口是 ?p=，绝不出现 ?s= 或 ?doc=", () => {
+    const url = publicShareUrl("http://localhost:5274/", "abcdefghjkmnpqrstvwxyz0123");
+    expect(url).toBe("http://localhost:5274/?p=abcdefghjkmnpqrstvwxyz0123");
+    expect(url).not.toContain("?s=");
+    expect(url).not.toContain("doc=");
+    // 基址末尾斜杠不能叠成 //
+    expect(publicShareUrl("http://localhost:5274", "abc")).toBe("http://localhost:5274/?p=abc");
+  });
+});
+
+describe("SHARE_TIERS", () => {
+  it("两档、顺序固定（link 在前，默认档），每档都有 label 与 note", () => {
+    expect(SHARE_TIERS.length).toBe(2);
+    expect(SHARE_TIERS[0]!.value).toBe("link");
+    expect(SHARE_TIERS[1]!.value).toBe("public");
+    for (const tier of SHARE_TIERS) {
+      expect(tier.label.length).toBeGreaterThan(0);
+      expect(tier.note.length).toBeGreaterThan(8);
+    }
+    expect(SHARE_TIERS[1]!.note).toContain("不被搜索引擎收录");
+  });
+});
+
+describe("shareCreatedNoteFor", () => {
+  it("公开页的反馈里不许出现「有效期至」（它没有 TTL）", () => {
+    const note = shareCreatedNoteFor({
+      tier: "public",
+      docVersion: 7,
+      expiresAtMs: null,
+      slug: "abcdefghjkmnpqrstvwxyz0123",
+      downloadAllowed: true,
+    });
+    expect(note).toContain("v7");
+    expect(note).toContain("不限期");
+    expect(note).not.toContain("有效期至");
+    expect(note).toContain("允许下载");
+  });
+
+  it("链接档带到期时刻，并写明关掉下载的后果", () => {
+    const expiresAtMs = Date.UTC(2026, 11, 28, 10, 0, 0);
+    const note = shareCreatedNoteFor({
+      tier: "link",
+      docVersion: 3,
+      expiresAtMs,
+      slug: null,
+      downloadAllowed: false,
+    });
+    expect(note).toContain("有效期至");
+    expect(note).toContain(formatExpiresAt(expiresAtMs));
+    expect(note).toContain("已关闭下载");
+  });
+});
+
+describe("livePublicNote", () => {
+  it("生效说明里给的是可点的地址，而不是令牌", () => {
+    const note = livePublicNote("http://localhost:5274/", "abcdefghjkmnpqrstvwxyz0123", 5);
+    expect(note).toContain("http://localhost:5274/?p=abcdefghjkmnpqrstvwxyz0123");
+    expect(note).toContain("v5");
+    expect(note).not.toContain("?s=");
   });
 });

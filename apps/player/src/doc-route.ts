@@ -19,7 +19,7 @@
  * 撤回语义不看参数藏在哪个容器里，只看它是不是客户端自带的。
  */
 import { readDocParam } from "./doc-source.ts";
-import { readShareToken } from "./share-doc.ts";
+import { readPublicSlug, readShareToken } from "./share-doc.ts";
 
 export type PlayerSource =
   | {
@@ -28,13 +28,30 @@ export type PlayerSource =
       /** URL 里同时带了非空 `?doc=`：已按裁决忽略，如实上报 */
       readonly ignoredDocParam: boolean;
     }
+  | {
+      /** 公开页（`T61`）：`?p=<slug>`，无 TTL、钉版本、带下载开关 */
+      readonly kind: "public";
+      readonly slug: string;
+      readonly ignoredDocParam: boolean;
+    }
   | { readonly kind: "doc" };
 
+/**
+ * 三入口的优先级：`?s=` > `?p=` > `?doc=` / `#doc=`。
+ *
+ * `?s=` 与 `?p=` 都是**服务端解析、可撤回**的入口，都压过客户端自带的快照——
+ * 理由与 T36-d 同一条：撤回语义不看参数藏在哪个容器里。
+ * 两者之间令牌优先，因为令牌随时可撤、有 TTL，而公开页不限期；一条同时带两者的 URL
+ * 只可能是拼接产物，取更"紧"的那个，最坏结果是"没按他的意思播"，而不是"撤了还能播"。
+ */
 export function resolvePlayerSource(search: string, hash = ""): PlayerSource {
+  const ignoredDocParam = readDocParam(search, hash) !== "";
   // 复用 readShareToken：空白 `?s=` 当没写（判定与令牌长度校验只能有一套）
   const token = readShareToken(search);
-  if (token === null) return { kind: "doc" };
-  return { kind: "share", token, ignoredDocParam: readDocParam(search, hash) !== "" };
+  if (token !== null) return { kind: "share", token, ignoredDocParam };
+  const slug = readPublicSlug(search);
+  if (slug !== null) return { kind: "public", slug, ignoredDocParam };
+  return { kind: "doc" };
 }
 
 /**

@@ -6,7 +6,7 @@
  * 读方向一律直接取 snake 键并收窄；取错键会得到 `undefined`（不静默兜底成 0），
  * 这样列名漂移会在断言里立刻变红，而不是读出一个看似合理的错值。
  */
-import type { ShareTokenRecord } from "./api";
+import type { ShareTier, ShareTokenRecord } from "./api";
 import type {
   Asset,
   AssetId,
@@ -282,6 +282,9 @@ export function shareTokenInsertRow(input: {
   readonly docVersion: number;
   readonly nowMs: number;
   readonly expiresAtMs: number | null;
+  readonly kind: ShareTier;
+  readonly slug: string | null;
+  readonly downloadAllowed: boolean;
 }): Row {
   return {
     token: input.token,
@@ -290,6 +293,9 @@ export function shareTokenInsertRow(input: {
     created_at_ms: input.nowMs,
     revoked_at_ms: null,
     expires_at_ms: input.expiresAtMs,
+    kind: input.kind,
+    slug: input.slug,
+    download_allowed: input.downloadAllowed,
   };
 }
 
@@ -301,6 +307,10 @@ export function toShareTokenRecord(row: Row): ShareTokenRecord {
     createdAtMs: row["created_at_ms"] as number,
     revokedAtMs: (row["revoked_at_ms"] ?? null) as number | null,
     expiresAtMs: (row["expires_at_ms"] ?? null) as number | null,
+    // 兜底：0009 之前的行没有这三列（或假 client 没给），语义上等价于"链接档、可下载"
+    kind: ((row["kind"] ?? "link") as ShareTier),
+    slug: (row["slug"] ?? null) as string | null,
+    downloadAllowed: (row["download_allowed"] ?? true) as boolean,
   };
 }
 

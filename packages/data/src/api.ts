@@ -86,7 +86,13 @@ export type ExportJobSubscription = { readonly unsubscribe: () => void };
  * T36 分享令牌。`token` 是**凭据本身**（随机长串做主键），不是自增 id 再查表——
  * 「id 可枚举 + 令牌另存」会同时留下枚举面和两套一致性。
  * `revokedAtMs` 有值即失效；`expiresAtMs` 留给「限时分享」，null = 不限期。
+ *
+ * T61 起加了**档位**：`link` 走 `?s=<token>`（7 天 TTL、可撤回），`public` 走
+ * `?p=<slug>`（公开页、无 TTL、钉版本）。两档二选一（库里一条有效分享），形状约束见
+ * `0009_share_tiers.sql`。
  */
+export type ShareTier = "link" | "public";
+
 export type ShareTokenRecord = {
   readonly token: string;
   readonly projectId: ProjectId;
@@ -94,7 +100,43 @@ export type ShareTokenRecord = {
   readonly createdAtMs: number;
   readonly revokedAtMs: number | null;
   readonly expiresAtMs: number | null;
+  /** 档位。老行（0009 之前）读出来按 `"link"` 兜底 */
+  readonly kind: ShareTier;
+  /** 公开页地址里的凭据；`link` 档恒为 null */
+  readonly slug: string | null;
+  /** 下载开关：false = 播放页不显示/不接受导出 */
+  readonly downloadAllowed: boolean;
 };
+
+/** slug 长度界：下界 22（base32 下约 110 bit，枚举不现实），上界与 token 一致给 64 */
+export const SHARE_SLUG_MIN_LENGTH = 22;
+export const SHARE_SLUG_MAX_LENGTH = 64;
+
+/**
+ * 两档的形状校验（纯函数，`createShareToken` 落库前调）。
+ *
+ * 为什么要在这里判一次：库里的 `share_tokens_tier_shape` 是最后一道，但它的报错是
+ * Postgres 的 `23514` → `VALIDATION` 一大段英文；界面上要显示的是人能照做的一句话。
+ * 两层都留着：这一层给"能看懂"，库那一层给"任何写入者都绕不过"。
+ */
+export function validateShareDraft(input: {
+  readonly kind: ShareTier;
+  readonly slug?: string | null;
+  readonly expiresAtMs?: number | null;
+}): string | null {
+  const slug = input.slug ?? null;
+  const expiresAtMs = input.expiresAtMs ?? null;
+  if (input.kind === "public") {
+    if (slug === null) return "公开页必须带 slug（地址里要有一个不可枚举的凭据）";
+    if (slug.length < SHARE_SLUG_MIN_LENGTH || slug.length > SHARE_SLUG_MAX_LENGTH) {
+      return `slug 长度应在 ${String(SHARE_SLUG_MIN_LENGTH)}..${String(SHARE_SLUG_MAX_LENGTH)} 之间（当前 ${String(slug.length)}）`;
+    }
+    if (expiresAtMs !== null) return "公开页不设有效期：想让它过几天失效，请用「链接」档";
+    return null;
+  }
+  if (slug !== null) return "链接档不生成 slug：slug 是公开页的地址凭据";
+  return null;
+}
 
 /** 令牌长度下界。EXP-08 要求枚举 20 个相邻/顺序令牌全部失败，长度是这条判据的第一道保险 */
 export const SHARE_TOKEN_MIN_LENGTH = 32;
@@ -249,6 +291,12 @@ export interface DataApi {
     docVersion: number;
     nowMs?: number;
     expiresAtMs?: number | null;
+    /** 档位，省略 = `"link"`（历史行为不变） */
+    kind?: ShareTier;
+    /** 公开页凭证；`kind: "public"` 时必填 */
+    slug?: string | null;
+    /** 下载开关，省略 = true（可下载） */
+    downloadAllowed?: boolean;
   }): Promise<DataResult<ShareTokenRecord>>;
   listShareTokens(projectId: ProjectId, limit?: number): Promise<DataResult<ShareTokenRecord[]>>;
   /** 撤回：只撤「当前仍有效」的那条；已撤过的返回 NOT_FOUND（撤两次不是成功两次） */

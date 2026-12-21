@@ -9,17 +9,24 @@
  *    否则会生成一条钉在空版本的链接。
  * ④（T36-e）库里已有一条生效令牌 -> 按钮变「撤回分享链接」，点它只调 `revoke`、
  *    不新建令牌，并把"旧链接会失效"写进反馈。
+ *
+ * T61 追加三条（两档 + 下载开关）：
+ * ⑤ 选「公开页」-> 建的 kind 必须是 `public`、`expiresAtMs` 必须为 null、slug 长度 26，
+ *    复制的是 `?p=` 而不是 `?s=`；反馈里不许出现"有效期至"（公开页没有 TTL）。
+ * ⑥ 取消「允许下载」-> create 收到的 `downloadAllowed` 必须是 false（默认 true）。
+ * ⑦ 已有生效分享时，档位/开关控件必须消失：它们只对"下一条"生效，
+ *    留着会让人以为能改已发布的那条。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import type { Doc } from "@repo/schema";
-import type { DataResult, DocRecord, ShareTokenRecord } from "@repo/data";
+import type { DataResult, DocRecord, ShareTier, ShareTokenRecord } from "@repo/data";
 import { App } from "./App.tsx";
 import { SHARE_TOKEN_TTL_MS } from "./share-flow.ts";
 import { INITIAL_DOC } from "./fixture.ts";
-import type { SaveTarget } from "./save-session.ts";
+import type { SaveTarget, ShareDraft } from "./save-session.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -55,7 +62,9 @@ function okRec(doc: Doc, version: number): DataResult<DocRecord> {
 }
 
 interface Harness {
-  readonly creates: Array<readonly [string, number, number | null]>;
+  readonly creates: Array<
+    readonly [string, number, number | null, ShareTier, string | null, boolean]
+  >;
   readonly revokes: string[];
   readonly target: SaveTarget;
 }
@@ -66,7 +75,8 @@ function makeTarget(options: {
   /** 库里已存在的生效令牌（`null` = 没有） */
   readonly liveToken?: string | null;
 }): Harness {
-  const creates: Array<readonly [string, number, number | null]> = [];
+  /** `T61`：建分享现在带档位，这里把 draft 的五个字段全记下来，断言才有依据 */
+  const creates: Array<readonly [string, number, number | null, ShareTier, string | null, boolean]> = [];
   const revokes: string[] = [];
   const api = {
     getDoc: async (): Promise<DataResult<DocRecord>> =>
@@ -78,22 +88,28 @@ function makeTarget(options: {
   };
   const liveToken = options.liveToken ?? null;
   const share = {
-    create: async (
-      projectId: string,
-      docVersion: number,
-      expiresAtMs: number | null,
-    ): Promise<DataResult<ShareTokenRecord>> => {
-      creates.push([projectId, docVersion, expiresAtMs] as const);
+    create: async (projectId: string, draft: ShareDraft): Promise<DataResult<ShareTokenRecord>> => {
+      creates.push([
+        projectId,
+        draft.docVersion,
+        draft.expiresAtMs,
+        draft.kind,
+        draft.slug,
+        draft.downloadAllowed,
+      ] as const);
       return {
         ok: true,
         data: {
-          token: "tok-" + String(docVersion),
+          token: "tok-" + String(draft.docVersion),
           projectId,
-          docVersion,
+          docVersion: draft.docVersion,
           createdAtMs: 1000,
           revokedAtMs: null,
           // 回传建令牌时给的到期时刻：界面据此说"有效期至 X"，不是自己另算一遍
-          expiresAtMs,
+          expiresAtMs: draft.expiresAtMs,
+          kind: draft.kind,
+          slug: draft.slug,
+          downloadAllowed: draft.downloadAllowed,
         },
       };
     },
@@ -110,6 +126,9 @@ function makeTarget(options: {
                 createdAtMs: 1000,
                 revokedAtMs: null,
                 expiresAtMs: null,
+                kind: "link",
+                slug: null,
+                downloadAllowed: true,
               },
             ],
     }),
@@ -124,6 +143,9 @@ function makeTarget(options: {
           createdAtMs: 1000,
           revokedAtMs: 2000,
           expiresAtMs: null,
+          kind: "link",
+          slug: null,
+          downloadAllowed: true,
         },
       };
     },
@@ -166,6 +188,40 @@ function clickShare(): Promise<void> {
   });
 }
 
+function tierSelect(): HTMLSelectElement {
+  const node = container.querySelector('[data-role="share-tier"]');
+  if (!(node instanceof HTMLSelectElement)) throw new Error("找不到档位选择器");
+  return node;
+}
+
+function downloadBox(): HTMLInputElement {
+  const node = container.querySelector('[data-role="share-download"]');
+  if (!(node instanceof HTMLInputElement)) throw new Error("找不到下载开关");
+  return node;
+}
+
+function chooseTier(value: string): Promise<void> {
+  return act(async () => {
+    const select = tierSelect();
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await Promise.resolve();
+  });
+}
+
+/**
+ * 用 `click()` 而不是"改 checked + dispatch change"：React 对 checkbox 走的是
+ * click 触发的受控通道，直接改 `node.checked` 会被它的值跟踪器判成"没变"而吞掉事件，
+ * 这样测出来的是"事件没接上"，不是"开关没生效"。
+ */
+function toggleDownload(checked: boolean): Promise<void> {
+  return act(async () => {
+    const box = downloadBox();
+    if (box.checked !== checked) box.click();
+    await Promise.resolve();
+  });
+}
+
 describe("T36-c 顶栏分享入口", () => {
   it("① 无 share 注入：文案含「未分享」，点击走 ?doc=，且不调数据层", async () => {
     const harness = makeTarget({ withShare: false, version: BASELINE });
@@ -180,6 +236,8 @@ describe("T36-c 顶栏分享入口", () => {
     expect(prompts[0]).toContain("/?doc=");
     expect(prompts[0]).not.toContain("?s=");
     expect(harness.creates).toEqual([]);
+    // 没有 share 注入就是本地预览：这时候给个档位选择器是骗人，它不会生效
+    expect(container.querySelector('[data-role="share-tier"]')).toBeNull();
   });
 
   it("② 有 share 注入：按会话基线建令牌，复制 ?s=", async () => {
@@ -244,5 +302,61 @@ describe("T36-c 顶栏分享入口", () => {
     // 撤回成功之后按钮回到「生成」，而不是继续显示「撤回」
     expect(shareButton().getAttribute("data-share-mode")).toBe("token");
     expect(shareButton().textContent).toBe("生成分享链接");
+  });
+
+  it("⑤ 公开页档：建 public 必须无 TTL、slug 长度 26，复制的是 ?p=", async () => {
+    const harness = makeTarget({ withShare: true, version: BASELINE });
+    mountApp(harness.target);
+    await settle();
+
+    // 默认档位必须是"链接（7 天）"：不选就发出去的那条，是最不容易出事的那种
+    expect(tierSelect().value).toBe("link");
+    expect(downloadBox().checked).toBe(true);
+
+    await chooseTier("public");
+    await clickShare();
+    await settle();
+
+    expect(harness.creates.length).toBe(1);
+    const [projectId, docVersion, expiresAtMs, kind, slug, downloadAllowed] = harness.creates[0]!;
+    expect([projectId, docVersion, kind, downloadAllowed]).toEqual(["demo", BASELINE, "public", true]);
+    // 公开页没有到期时刻：给了 TTL 就等于偷偷变成限时页
+    expect(expiresAtMs).toBeNull();
+    expect(slug).not.toBeNull();
+    expect((slug as string).length).toBe(26);
+    // slug 只能用字母数字：出现在 URL 路径/查询里，不能带需要转义的字符
+    expect(slug as string).toMatch(/^[0-9a-z]{26}$/);
+
+    expect(prompts.length).toBe(1);
+    expect(prompts[0]).toContain("/?p=" + (slug as string));
+    expect(prompts[0]).not.toContain("?s=");
+    expect(note()).toContain("v3");
+    expect(note()).not.toContain("有效期至");
+  });
+
+  it("⑥ 取消「允许下载」：create 收到的 downloadAllowed 必须是 false", async () => {
+    const harness = makeTarget({ withShare: true, version: BASELINE });
+    mountApp(harness.target);
+    await settle();
+
+    await toggleDownload(false);
+    await clickShare();
+    await settle();
+
+    expect(harness.creates.length).toBe(1);
+    expect(harness.creates[0]![5]).toBe(false);
+    // 关掉下载这件事必须出现在反馈里：分享者得知道自己关了什么
+    expect(note()).toContain("下载");
+  });
+
+  it("⑦ 已有生效分享时，档位与下载开关消失（它们只对下一条生效）", async () => {
+    const LIVE = "live-" + "b".repeat(60);
+    const harness = makeTarget({ withShare: true, version: BASELINE, liveToken: LIVE });
+    mountApp(harness.target);
+    await settle();
+
+    expect(shareButton().getAttribute("data-share-mode")).toBe("revoke");
+    expect(container.querySelector('[data-role="share-tier"]')).toBeNull();
+    expect(container.querySelector('[data-role="share-download"]')).toBeNull();
   });
 });

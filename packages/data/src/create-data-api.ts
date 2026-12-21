@@ -32,7 +32,7 @@ import type {
   ShareTokenRecord,
   TrashedProjectSummary,
 } from "./api";
-import { EXPORT_MAX_DURATION_MS, TRASH_RETENTION_MS, assetThumbPath } from "./api";
+import { EXPORT_MAX_DURATION_MS, TRASH_RETENTION_MS, assetThumbPath, validateShareDraft } from "./api";
 import type { DataResult } from "./errors";
 import { exportJobInsertRow, exportJobPatchRow, toExportJobRecord } from "./rows";
 import { shareTokenInsertRow, toShareTokenRecord } from "./rows";
@@ -505,6 +505,19 @@ export const createDataApi: CreateDataApi = (deps) => {
 
     async createShareToken(input) {
       try {
+        const kind = input.kind ?? "link";
+        const slug = input.slug ?? null;
+        const downloadAllowed = input.downloadAllowed ?? true;
+        // 两层校验里的"人能看懂"那一层：库里还有 share_tokens_tier_shape 兜底，
+        // 但它的报错是 23514 一大段英文，界面上要显示的是能照做的一句话
+        const invalid = validateShareDraft({
+          kind,
+          slug,
+          expiresAtMs: input.expiresAtMs ?? null,
+        });
+        if (invalid !== null) {
+          return fail<ShareTokenRecord>({ code: "VALIDATION", message: invalid });
+        }
         const timestamp = input.nowMs ?? now();
         // 先把现有有效令牌全部撤掉：一项目同时只有一条有效（迁移的 partial unique 兜底）。
         // 这也是 EXP-07「撤回后原链接立即失效」的实现——旧令牌变失效行，新令牌是新行。
@@ -527,6 +540,9 @@ export const createDataApi: CreateDataApi = (deps) => {
               docVersion: input.docVersion,
               nowMs: timestamp,
               expiresAtMs: input.expiresAtMs ?? null,
+              kind,
+              slug,
+              downloadAllowed,
             }),
           )
           .select("*")

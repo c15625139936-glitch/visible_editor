@@ -70,3 +70,32 @@ describe("readExportIntent（EXP-08）", () => {
     }
   });
 });
+
+describe("T61 = P-04：`?p=` 公开页入口", () => {
+  const SLUG = "abcdefghjkmnpqrstvwxyz0123";
+
+  it("只有 ?p=：走 public（无 TTL 的公开页）", () => {
+    expect(resolvePlayerSource(`?p=${SLUG}`)).toEqual({
+      kind: "public",
+      slug: SLUG,
+      ignoredDocParam: false,
+    });
+  });
+
+  it("?s= 与 ?p= 同现：令牌胜出（可撤、有 TTL 的更紧），并上报忽略了 doc", () => {
+    const source = resolvePlayerSource(`?s=${TOKEN}&p=${SLUG}&doc=${DOC}`);
+    expect(source).toEqual({ kind: "share", token: TOKEN, ignoredDocParam: true });
+  });
+
+  it("?p= 与 ?doc= 同现：公开页胜出，并如实上报忽略了 doc", () => {
+    expect(resolvePlayerSource(`?p=${SLUG}&doc=${DOC}`)).toEqual({
+      kind: "public",
+      slug: SLUG,
+      ignoredDocParam: true,
+    });
+  });
+
+  it("空白 ?p= 当没写：笔误不该把一条 doc 链接判成公开页", () => {
+    expect(resolvePlayerSource(`?p=%20&doc=${DOC}`)).toEqual({ kind: "doc" });
+  });
+});

@@ -19,12 +19,27 @@
 import { parseDoc } from "@repo/schema";
 import type { Doc } from "@repo/schema";
 
+/** 档位（`T61`）：`link` = `?s=<token>`，`public` = `?p=<slug>`。服务端回什么就是什么 */
+export type ShareTier = "link" | "public";
+
 export type ShareDocResult =
-  | { readonly ok: true; readonly doc: Doc; readonly version: number }
+  | {
+      readonly ok: true;
+      readonly doc: Doc;
+      readonly version: number;
+      readonly tier: ShareTier;
+      /**
+       * 下载开关。服务端没给这个字段（旧版本函数）按 **true** 处理：
+       * 老行为是"都能导出"，缺字段时收紧会让既有链接突然不能导出。
+       */
+      readonly downloadAllowed: boolean;
+    }
   | { readonly ok: false; readonly message: string };
 
 const TOKEN_MIN = 32;
 const TOKEN_MAX = 128;
+const SLUG_MIN = 22;
+const SLUG_MAX = 64;
 
 /**
  * 分享接口的调用配置。
@@ -62,6 +77,14 @@ async function readErrorCode(response: Response): Promise<string | null> {
   }
 }
 
+/** `?p=` 公开页 slug；没有或空白一律 null（与 `?s=` 同一口径） */
+export function readPublicSlug(search: string): string | null {
+  const raw = new URLSearchParams(search).get("p");
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
 /** `?s=` 令牌；没有或空白一律 null（空白当没写，不当「长度非法的令牌」） */
 export function readShareToken(search: string): string | null {
   const raw = new URLSearchParams(search).get("s");
@@ -74,10 +97,20 @@ export function shareDocEndpoint(baseUrl: string, token: string): string {
   return `${baseUrl.replace(/\/+$/, "")}/functions/v1/share-resolve?token=${encodeURIComponent(token)}`;
 }
 
-export async function fetchSharedDoc(
-  token: string,
+/** 公开页入口（`T61`）：`?p=<slug>` 走同一个函数，只是把凭据换成 slug */
+export function publicDocEndpoint(baseUrl: string, slug: string): string {
+  return `${baseUrl.replace(/\/+$/, "")}/functions/v1/share-resolve?slug=${encodeURIComponent(slug)}`;
+}
+
+/** 一次解析的输入：要么令牌，要么公开页 slug（两者互斥，与 `doc-route` 的裁决同源） */
+type ShareRequest =
+  | { readonly kind: "link"; readonly token: string }
+  | { readonly kind: "public"; readonly slug: string };
+
+async function fetchShared(
+  request: ShareRequest,
   config: ShareDocConfig,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch,
 ): Promise<ShareDocResult> {
   if (config.url === "") {
     return { ok: false, message: "缺少 VITE_SUPABASE_URL：播放页无法解析分享令牌" };
@@ -88,16 +121,32 @@ export async function fetchSharedDoc(
       message: "缺少 VITE_SUPABASE_ANON_KEY：Edge Function 网关校验 API key，裸请求会 401",
     };
   }
-  if (token.length < TOKEN_MIN || token.length > TOKEN_MAX) {
-    return {
-      ok: false,
-      message: `?s= 长度不合法（${String(token.length)}，应为 ${String(TOKEN_MIN)}..${String(TOKEN_MAX)}）`,
-    };
+  if (request.kind === "link") {
+    const { token } = request;
+    if (token.length < TOKEN_MIN || token.length > TOKEN_MAX) {
+      return {
+        ok: false,
+        message: `?s= 长度不合法（${String(token.length)}，应为 ${String(TOKEN_MIN)}..${String(TOKEN_MAX)}）`,
+      };
+    }
+  } else {
+    const { slug } = request;
+    if (slug.length < SLUG_MIN || slug.length > SLUG_MAX) {
+      return {
+        ok: false,
+        message: `?p= 长度不合法（${String(slug.length)}，应为 ${String(SLUG_MIN)}..${String(SLUG_MAX)}）`,
+      };
+    }
   }
+
+  const endpoint =
+    request.kind === "link"
+      ? shareDocEndpoint(config.url, request.token)
+      : publicDocEndpoint(config.url, request.slug);
 
   let response: Response;
   try {
-    response = await fetchImpl(shareDocEndpoint(config.url, token), {
+    response = await fetchImpl(endpoint, {
       // 两个头都带：网关接受 `apikey` 或 `Authorization`，而 supabase-js 自己也是这么发的
       headers: {
         accept: "application/json",
@@ -110,7 +159,12 @@ export async function fetchSharedDoc(
   }
 
   if (response.status === 404) return { ok: false, message: SHARE_NOT_FOUND_MESSAGE };
-  if (response.status === 400) return { ok: false, message: "?s= 不是合法的分享令牌" };
+  if (response.status === 400) {
+    return {
+      ok: false,
+      message: request.kind === "link" ? "?s= 不是合法的分享令牌" : "?p= 不是合法的公开页地址",
+    };
+  }
   if (response.status === 401 || response.status === 403) {
     return { ok: false, message: SHARE_GATEWAY_REJECTED_MESSAGE };
   }
@@ -139,14 +193,35 @@ export async function fetchSharedDoc(
     };
   }
 
-  const body = payload as { doc?: unknown; version?: unknown };
+  const body = payload as { doc?: unknown; version?: unknown; tier?: unknown; download?: unknown };
   const version = typeof body.version === "number" ? body.version : 0;
+  const tier: ShareTier = body.tier === "public" ? "public" : "link";
+  // 只有明确 `false` 才关；缺字段 = 老版本函数 = 保持"可下载"
+  const downloadAllowed = body.download !== false;
   try {
-    return { ok: true, doc: parseDoc(body.doc), version };
+    return { ok: true, doc: parseDoc(body.doc), version, tier, downloadAllowed };
   } catch (error) {
     return {
       ok: false,
       message: `分享返回的文档不合法：${error instanceof Error ? error.message : String(error)}`,
     };
   }
+}
+
+/** `?s=<token>`：钉版本、可撤回、有 TTL */
+export function fetchSharedDoc(
+  token: string,
+  config: ShareDocConfig,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ShareDocResult> {
+  return fetchShared({ kind: "link", token }, config, fetchImpl);
+}
+
+/** `?p=<slug>`：公开页（`T61`），无 TTL、钉版本、带下载开关 */
+export function fetchPublicDoc(
+  slug: string,
+  config: ShareDocConfig,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ShareDocResult> {
+  return fetchShared({ kind: "public", slug }, config, fetchImpl);
 }

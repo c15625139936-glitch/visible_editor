@@ -13,6 +13,7 @@ import type {
   DocRecord,
   DocVersionSummary,
   Project,
+  ShareTier,
   ShareTokenRecord,
   StorageLike,
   TrashedProjectSummary,
@@ -41,16 +42,24 @@ export interface VersionHistoryOps {
  * 所以界面不需要"列表管理"，只需要"当前那一条"——`list` 拿到最近几条后由 provider
  * 按 `isShareTokenLive` 挑出唯一的那条，`revoke` 拿到的就是这条的 token。
  */
+/**
+ * 一条要发布的分享（`T61`）。两档的形状差异全部在这里显式写出来，不靠调用点自觉：
+ * 链接档有 TTL、无 slug；公开页无 TTL、必有 slug。
+ */
+export interface ShareDraft {
+  readonly docVersion: number;
+  readonly expiresAtMs: number | null;
+  readonly kind: ShareTier;
+  readonly slug: string | null;
+  readonly downloadAllowed: boolean;
+}
+
 export interface ShareOps {
   /**
-   * T36-g：`expiresAtMs` 由调用方给（新链接 = 现在 + 7 天）。
+   * T36-g / T61：`expiresAtMs` 与 `slug` 由调用方按档位给（链接 = 现在 + 7 天；公开页 = null + slug）。
    * 数据层的默认仍然是 null，界面对老链接照样显示「不限期」。
    */
-  readonly create: (
-    projectId: string,
-    docVersion: number,
-    expiresAtMs: number | null,
-  ) => Promise<DataResult<ShareTokenRecord>>;
+  readonly create: (projectId: string, draft: ShareDraft) => Promise<DataResult<ShareTokenRecord>>;
   readonly list: (projectId: string, limit?: number) => Promise<DataResult<ShareTokenRecord[]>>;
   readonly revoke: (token: string) => Promise<DataResult<ShareTokenRecord>>;
 }

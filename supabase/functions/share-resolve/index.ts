@@ -23,6 +23,9 @@ const CORS: Record<string, string> = {
 };
 const TOKEN_MIN = 32;
 const TOKEN_MAX = 128;
+/** 与 `0009_share_tiers.sql` 的 `share_tokens_slug_len` 同界：先在函数里拦，省一次数据库往返 */
+const SLUG_MIN = 22;
+const SLUG_MAX = 64;
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -53,31 +56,49 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "GET" && req.method !== "POST") return json(405, { error: "method_not_allowed" });
 
-  let token = new URL(req.url).searchParams.get("token") ?? "";
+  const params = new URL(req.url).searchParams;
+  let token = params.get("token") ?? "";
+  let slug = params.get("slug") ?? "";
   if (req.method === "POST") {
     try {
-      const body = (await req.json()) as { token?: unknown };
+      const body = (await req.json()) as { token?: unknown; slug?: unknown };
       if (typeof body.token === "string") token = body.token;
+      if (typeof body.slug === "string") slug = body.slug;
     } catch {
-      // body 不是 JSON：继续用 query 里的 token
+      // body 不是 JSON：继续用 query 里的参数
     }
   }
-  if (token.length < TOKEN_MIN || token.length > TOKEN_MAX) return json(400, { error: "invalid_token" });
+  // 两条入口互斥：一条链接要么是令牌（`?s=`），要么是公开页（`?p=`），没有"两者都要成立"的语义。
+  // 都给了就按令牌走（与播放页 doc-route 的裁决同一顺序），不做"任一匹配即可"——那会让
+  // 一条被撤的公开页靠一个旧令牌续命。
+  const bySlug = token === "" && slug !== "";
+  if (bySlug) {
+    if (slug.length < SLUG_MIN || slug.length > SLUG_MAX) return json(400, { error: "invalid_slug" });
+  } else {
+    if (token.length < TOKEN_MIN || token.length > TOKEN_MAX) return json(400, { error: "invalid_token" });
+  }
 
   const url = Deno.env.get("SUPABASE_URL");
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (url === undefined || serviceKey === undefined) return json(500, { error: "misconfigured" });
   const baseUrl = url.replace(/\/+$/, "");
 
+  // 公开页只认 `kind=public`：同表里还有链接档的行，靠 `kind` 把两条路分开，
+  // 否则一个 32 字符的令牌恰好被当成 slug 查时会命中别的行
+  const lookup = bySlug
+    ? `slug=eq.${encodeURIComponent(slug)}&kind=eq.public`
+    : `token=eq.${encodeURIComponent(token)}`;
   const tokenRows = await restRows<{
     project_id: string;
     doc_version: number;
     revoked_at_ms: number | null;
     expires_at_ms: number | null;
+    download_allowed: boolean | null;
+    kind: string | null;
   }>(
     baseUrl,
     serviceKey,
-    `share_tokens?select=project_id,doc_version,revoked_at_ms,expires_at_ms&token=eq.${encodeURIComponent(token)}`,
+    `share_tokens?select=project_id,doc_version,revoked_at_ms,expires_at_ms,download_allowed,kind&${lookup}`,
   );
   if (tokenRows === null) return json(500, { error: "lookup_failed" });
   const row = tokenRows[0];
@@ -107,5 +128,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const snapshot = snapshotRows[0];
   if (snapshot === undefined) return notFound();
 
-  return json(200, { doc: snapshot.payload, version: row.doc_version });
+  // `download` 是给播放页用的下载开关：false 时播放页既不显示导出按钮，也不接受 `?export=1`。
+  // 它只是**产品承诺**（素材直链、录屏都拦不住），要真强制只能把转码分发搬到服务端——不做。
+  return json(200, {
+    doc: snapshot.payload,
+    version: row.doc_version,
+    tier: row.kind === "public" ? "public" : "link",
+    download: row.download_allowed !== false,
+  });
 });

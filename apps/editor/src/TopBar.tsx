@@ -13,13 +13,17 @@ import { readStoredTheme, storeTheme } from "./theme-pref.ts";
 import { encodeDocToUrlParam } from "./share-link.ts";
 import { planExportLink } from "./export-link.ts";
 import { PLAYER_BASE } from "./player-base.ts";
+import type { ShareTier } from "@repo/data";
 import {
   SHARE_REVOKED_NOTE,
   liveTokenNote,
+  livePublicNote,
+  publicShareUrl,
+  shareCreatedNoteFor,
+  SHARE_TIERS,
   localPreviewUrl,
   shareBlocker,
   shareButtonLabel,
-  shareCreatedNote,
   shareModeOf,
   shareUrl,
 } from "./share-flow.ts";
@@ -102,7 +106,16 @@ export function TopBar(props: TopBarProps): ReactNode {
     token: string;
     docVersion: number;
     expiresAtMs: number | null;
+    kind: ShareTier;
+    slug: string | null;
+    downloadAllowed: boolean;
   } | null>(null);
+  /**
+   * 下一次发布要用的档位与下载开关（`T61`）。只影响"下一次生成"：
+   * 已发布的那条不会因为我们切了下拉就变档——换档必须显式撤回再发（撤回的语义只有一个入口）。
+   */
+  const [tier, setTier] = useState<ShareTier>("link");
+  const [downloadAllowed, setDownloadAllowed] = useState(true);
   const [revoking, setRevoking] = useState(false);
   // 主题是「界面偏好」不是「作品数据」：只落 localStorage，不进 doc、不进撤销栈
   const [theme, setTheme] = useState<ThemeName>(() => readStoredTheme(window.localStorage));
@@ -154,10 +167,14 @@ export function TopBar(props: TopBarProps): ReactNode {
     void share.live().then((result) => {
       if (cancelled || !result.ok) return;
       setLiveToken(result.data);
-      if (result.data !== null)
+      if (result.data !== null) {
+        // 公开页说的是"地址"，链接档说的是"令牌 + 到期"，两句话不能互换（`T61`）
         setShareNote(
-          liveTokenNote(result.data.token, result.data.docVersion, result.data.expiresAtMs),
+          result.data.kind === "public" && result.data.slug !== null
+            ? livePublicNote(PLAYER_BASE, result.data.slug, result.data.docVersion)
+            : liveTokenNote(result.data.token, result.data.docVersion, result.data.expiresAtMs),
         );
+      }
     });
     return () => {
       cancelled = true;
@@ -183,7 +200,7 @@ export function TopBar(props: TopBarProps): ReactNode {
     }
     setSharing(true);
     setShareNote(null);
-    const result = await share.create();
+    const result = await share.create({ kind: tier, downloadAllowed });
     setSharing(false);
     if (!result.ok) {
       setShareNote(`生成分享链接失败：${result.error.message}`);
@@ -193,9 +210,25 @@ export function TopBar(props: TopBarProps): ReactNode {
       token: result.data.token,
       docVersion: result.data.version,
       expiresAtMs: result.data.expiresAtMs,
+      kind: result.data.kind,
+      slug: result.data.slug,
+      downloadAllowed: result.data.downloadAllowed,
     });
-    copyText(shareUrl(PLAYER_BASE, result.data.token));
-    setShareNote(shareCreatedNote(result.data.version, result.data.expiresAtMs));
+    // 两档给的是两种地址：链接 `?s=`，公开页 `?p=`
+    copyText(
+      result.data.kind === "public" && result.data.slug !== null
+        ? publicShareUrl(PLAYER_BASE, result.data.slug)
+        : shareUrl(PLAYER_BASE, result.data.token),
+    );
+    setShareNote(
+      shareCreatedNoteFor({
+        tier: result.data.kind,
+        docVersion: result.data.version,
+        expiresAtMs: result.data.expiresAtMs,
+        slug: result.data.slug,
+        downloadAllowed: result.data.downloadAllowed,
+      }),
+    );
   };
 
   /**
@@ -403,6 +436,48 @@ export function TopBar(props: TopBarProps): ReactNode {
           />
           吸附
         </label>
+      )}
+      {/*
+        T61：档位与下载开关只在"要发布一条新的"时出现（没有 share 注入 = 本地预览，
+        根本没有档位这回事，那时显示选择器就是骗人）。
+        已有生效分享时不显示——那时改这两个开关不会影响已发布的那条，
+        显示了反而让人以为能改（真要换档必须撤回再发，撤回只有一个入口）。
+      */}
+      {share === null || shareMode !== "token" ? null : (
+        <>
+          <select
+            data-role="share-tier"
+            aria-label="分享档位"
+            title={SHARE_TIERS.find((item) => item.value === tier)?.note ?? ""}
+            value={tier}
+            style={{ ...MUTED_STYLE, cursor: "pointer" }}
+            onChange={(event) => {
+              const next = event.target.value === "public" ? "public" : "link";
+              setTier(next);
+            }}
+          >
+            {SHARE_TIERS.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+          <label
+            data-role="share-download-label"
+            style={{ ...MUTED_STYLE, display: "flex", alignItems: "center", gap: "4px" }}
+            title="只控制播放页的导出入口（按钮与 ?export=1）；拦不住录屏与抓包"
+          >
+            <input
+              type="checkbox"
+              data-role="share-download"
+              checked={downloadAllowed}
+              onChange={(event) => {
+                setDownloadAllowed(event.target.checked);
+              }}
+            />
+            允许下载
+          </label>
+        </>
       )}
       <button
         type="button"
