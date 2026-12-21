@@ -5,6 +5,7 @@ import { readExportIntent, resolvePlayerSource } from "./doc-route.ts";
 import { readDocResult, readStartMs, type DocResult } from "./doc-source.ts";
 import { fetchPublicDoc, fetchSharedDoc } from "./share-doc.ts";
 import { applyRobotsMeta } from "./noindex.ts";
+import { readStillIntent } from "./still.ts";
 
 const container = document.getElementById("root");
 if (container === null) throw new Error("index.html 缺少 #root 容器");
@@ -16,6 +17,8 @@ const hash = window.location.hash;
 const startMs = readStartMs(search);
 /** `?export=1`：从编辑器「导出视频」进来，文档就绪后自动开导一次（`EXP-08`） */
 const autoExport = readExportIntent(search);
+/** `?still=1`：从编辑器「导出静帧」进来，文档就绪后拍一张 PNG（`P-06`） */
+const autoStill = readStillIntent(search);
 
 const rawEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
 const SUPABASE_URL = rawEnv["VITE_SUPABASE_URL"] ?? "";
@@ -33,6 +36,7 @@ function render(docResult: DocResult, downloadAllowed = true): void {
         docResult={docResult}
         startMs={startMs}
         autoExport={autoExport}
+        autoStill={autoStill}
         downloadAllowed={downloadAllowed}
       />
     </StrictMode>,

@@ -36,9 +36,10 @@ import {
   SceneRenderer,
   TransitionStage,
 } from "@repo/renderer";
-import type { TransitionInput } from "@repo/renderer";
+import type { FrameTarget, TransitionInput } from "@repo/renderer";
 import type { DocResult } from "./doc-source.ts";
 import { exportProgressText } from "./export-status.ts";
+import { renderStillBlob, saveBlob, stillFileName, stillLineText } from "./still.ts";
 
 type Mode = "present" | "film";
 
@@ -85,6 +86,11 @@ interface AppProps {
    */
   readonly autoExport?: boolean | undefined;
   /**
+   * `?still=1`（`P-06`）：文档就绪后**导出当前这一幕的 PNG** 并下载。
+   * 与 `?export=1` 同一套口径：不带这个参数永远不导，下载开关关掉时一并拦。
+   */
+  readonly autoStill?: boolean | undefined;
+  /**
    * 下载开关（`T61 = P-04`）：分享/公开页的解析结果带过来，`false` 时
    * **两处出口都要关**——导出按钮 + `?export=1` 自动导出。
    * 默认 `true`：`?doc=` 本地预览没有服务端，用户自己的文件没有"作者关了下载"这回事。
@@ -96,6 +102,7 @@ export function App({
   docResult,
   startMs = 0,
   autoExport = false,
+  autoStill = false,
   downloadAllowed = true,
 }: AppProps): ReactNode {
   if (!docResult.ok) {
@@ -111,6 +118,7 @@ export function App({
       doc={docResult.doc}
       startMs={startMs}
       autoExport={autoExport}
+      autoStill={autoStill}
       downloadAllowed={downloadAllowed}
     />
   );
@@ -120,11 +128,13 @@ function Player({
   doc,
   startMs,
   autoExport,
+  autoStill,
   downloadAllowed,
 }: {
   readonly doc: Doc;
   readonly startMs: number;
   readonly autoExport: boolean;
+  readonly autoStill: boolean;
   readonly downloadAllowed: boolean;
 }): ReactNode {
   const totalMs = doc.scenes.reduce((sum, scene) => sum + scene.duration, 0);
@@ -184,6 +194,7 @@ function Player({
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [exportLine, setExportLine] = useState("");
+  const [stillLine, setStillLine] = useState("");
   const [rate, setRate] = useState(1);
   const [volume, setVolume] = useState(1);
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -313,6 +324,24 @@ function Player({
   /** 作者关掉下载时的那句话：按钮上是 tooltip，`?export=1` 被拦时是导出行原文 */
   const DOWNLOAD_DISABLED_NOTE = "作者关闭了这份作品的下载（导出/下载开关在分享设置里）";
 
+  /**
+   * 某个时刻该画成什么样。导出视频（每一帧）与导出静帧（一张）共用这一份换算——
+   * 两条出口各写一遍，转场边界上就会给出两张不同的画面，而 P5 判据正是拿它比对的。
+   */
+  const resolveExportFrame = (ms: number): FrameTarget | null => {
+    const located = locateFrame(doc, ms);
+    if (located === null) return null;
+    const target = doc.scenes[located.sceneIndex];
+    if (target === undefined) return null;
+    const cut = buildTransitionInput(doc, located.sceneIndex, located.localT);
+    return {
+      scene: target,
+      snapshot: resolveScene(target, located.localT),
+      // 与播放页同一个函数：导出帧与播放帧在转场上也走同一条求值（P5）
+      ...(cut === null ? {} : { transition: cut }),
+    };
+  };
+
   const runExport = async (): Promise<void> => {
     if (exporting) return;
     // 出口一：按钮。`disabled` 已经挡了一层，但按钮可能被键盘/脚本触发，函数自己也要判
@@ -334,19 +363,7 @@ function Player({
         width: doc.canvas.width,
         height: doc.canvas.height,
         bitrate: EXPORT_BITRATE,
-        resolveFrame: (ms) => {
-          const located = locateFrame(doc, ms);
-          if (located === null) return null;
-          const target = doc.scenes[located.sceneIndex];
-          if (target === undefined) return null;
-          const cut = buildTransitionInput(doc, located.sceneIndex, located.localT);
-          return {
-            scene: target,
-            snapshot: resolveScene(target, located.localT),
-            // 与播放页同一个函数：导出帧与播放帧在转场上也走同一条求值（P5）
-            ...(cut === null ? {} : { transition: cut }),
-          };
-        },
+        resolveFrame: resolveExportFrame,
         /**
          * 视频层接线（E-04）。
          *
@@ -405,6 +422,28 @@ function Player({
    * 已知边界：浏览器可能在没有用户手势时拦下载。这里不做任何"再试一次"的花招，
    * 页面上「导出视频」按钮始终在，用户点一下就能拿到同一个产物。
    */
+  /**
+   * 导出静帧（`P-06`）：拍「当前这一幕」的一张 PNG，下载开关照样管。
+   *
+   * 定格时刻取 `startMs`（`?t=`，缺省 0）：页面一进来还没有任何用户操作，
+   * "当前"只能是 URL 指定的那一刻；等渲染几帧再取 `t` 反而会漂。
+   */
+  const runStill = async (): Promise<void> => {
+    if (!downloadAllowed) {
+      setStillLine(DOWNLOAD_DISABLED_NOTE);
+      return;
+    }
+    const tMs = Math.max(0, Math.round(startMs));
+    try {
+      const result = await renderStillBlob({ doc, tMs, resolveFrame: resolveExportFrame });
+      const fileName = stillFileName(tMs, result);
+      saveBlob(result.blob, fileName);
+      setStillLine(stillLineText({ ...result, tMs, fileName }));
+    } catch (error) {
+      setStillLine(`导出静帧失败：${String(error)}`);
+    }
+  };
+
   const didAutoExportRef = useRef(false);
   useEffect(() => {
     if (!autoExport || didAutoExportRef.current) return;
@@ -417,6 +456,24 @@ function Player({
     }
     void runExport();
   }, [autoExport, downloadAllowed]);
+
+  /**
+   * `?still=1` 的自动导出（`P-06`）。与 `?export=1` 同样只跑一次：
+   * `didAutoStillRef` 挡 StrictMode 双跑；下载开关关掉时保留一行说明，不静默。
+   */
+  const didAutoStillRef = useRef(false);
+  useEffect(() => {
+    if (!autoStill || didAutoStillRef.current) return;
+    // 两个开关同时出现（有人手工拼 URL）时只导视频：一条链接同时下两个文件，
+    // 用户根本分不清哪个是哪个；视频那份更贵，优先它
+    if (autoExport) return;
+    didAutoStillRef.current = true;
+    if (!downloadAllowed) {
+      setStillLine(DOWNLOAD_DISABLED_NOTE);
+      return;
+    }
+    void runStill();
+  }, [autoStill, downloadAllowed]);
 
   return (
     <div data-role="player-shell" ref={shellRef} style={SHELL_STYLE}>
@@ -450,6 +507,7 @@ function Player({
         {exportProgressText(progress, exporting)}
       </div>
       {exportLine === "" ? null : <div data-role="player-export-line" style={BAR_STYLE}>{exportLine}</div>}
+      {stillLine === "" ? null : <div data-role="player-still" style={BAR_STYLE}>{stillLine}</div>}
       <div data-role="player-stage" style={STAGE_STYLE}>
         {transition === null ? (
           <SceneRenderer scene={scene} snapshot={snapshot} canvas={doc.canvas} />

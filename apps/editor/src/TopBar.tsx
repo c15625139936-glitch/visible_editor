@@ -11,7 +11,7 @@ import { applyTheme, readTheme, themeNames, type ThemeName } from "@repo/ui";
 import { useEditor } from "./app-provider.tsx";
 import { readStoredTheme, storeTheme } from "./theme-pref.ts";
 import { encodeDocToUrlParam } from "./share-link.ts";
-import { planExportLink } from "./export-link.ts";
+import { planExportLink, planStillLink } from "./export-link.ts";
 import { PLAYER_BASE } from "./player-base.ts";
 import type { ShareTier } from "@repo/data";
 import {
@@ -122,6 +122,7 @@ export function TopBar(props: TopBarProps): ReactNode {
   const [theme, setTheme] = useState<ThemeName>(() => readStoredTheme(window.localStorage));
   /** 「导出视频」的即时反馈：被拒的原因，或"已打开播放页"（`EXP-08`） */
   const [exportNote, setExportNote] = useState<string | null>(null);
+  const [stillNote, setStillNote] = useState<string | null>(null);
   /** 画布尺寸的气泡：默认收起，点一下展开理由（不靠 hover 提示，触屏上 title 根本出不来） */
   const [canvasNote, setCanvasNote] = useState(false);
 
@@ -281,6 +282,30 @@ export function TopBar(props: TopBarProps): ReactNode {
         : liveToken === null
           ? "已在新标签页开始导出（用的是本地快照，撤回不了）"
           : "已在新标签页开始导出（用的是分享令牌钉住的版本）",
+    );
+  };
+
+  /**
+   * 导出静帧（`P-06`）：与导出视频同一条路——把"用哪份文档"编进链接，播放页负责
+   * 按画布原始分辨率拍一张 PNG。参数是 `still=1`，其余（令牌/本地快照、弹窗策略、失败回话）
+   * 全部复用上面那套，不另起一套"要不要分享"的判断。
+   */
+  const handleExportStill = (): void => {
+    const plan = planStillLink(
+      PLAYER_BASE,
+      liveToken === null
+        ? { kind: "local", docParam: encodeDocToUrlParam(doc) }
+        : { kind: "share", token: liveToken.token },
+    );
+    if (!plan.ok) {
+      setStillNote(plan.reason);
+      return;
+    }
+    const opened = window.open(plan.url, "_blank", "noopener,noreferrer");
+    setStillNote(
+      opened === null
+        ? "浏览器拦了新标签页：允许弹窗后重试，或复制分享链接自己加 &still=1"
+        : "已在新标签页导出当前场景的 PNG（画布原始分辨率）",
     );
   };
 
@@ -558,6 +583,20 @@ export function TopBar(props: TopBarProps): ReactNode {
       {exportNote === null ? null : (
         <span data-role="export-note" style={MUTED_STYLE}>
           {exportNote}
+        </span>
+      )}
+      {/* 静帧：同样常驻。当前场景的一张图，与视频导出互不替代（评审要图、演示要片） */}
+      <button
+        type="button"
+        data-role="editor-export-still"
+        style={{ ...MUTED_STYLE, cursor: "pointer" }}
+        onClick={handleExportStill}
+      >
+        导出静帧
+      </button>
+      {stillNote === null ? null : (
+        <span data-role="still-note" style={MUTED_STYLE}>
+          {stillNote}
         </span>
       )}
       {/*
