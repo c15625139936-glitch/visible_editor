@@ -5,13 +5,15 @@
  * 明确不做：接 T24 自动保存、显示假的"已保存 HH:MM"——保存链路还没开工，
  * 这里出现任何"看起来已保存"的信息都是骗人。
  */
-import { useEffect, useMemo, useState } from "react";
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ChangeEvent, CSSProperties, ReactNode } from "react";
 import { applyTheme, readTheme, themeNames, type ThemeName } from "@repo/ui";
 import { useEditor } from "./app-provider.tsx";
 import { readStoredTheme, storeTheme } from "./theme-pref.ts";
 import { encodeDocToUrlParam } from "./share-link.ts";
 import { planExportLink, planStillLink } from "./export-link.ts";
+import { buildProjectFile, parseProjectFile, projectFileName, serializeProjectFile } from "./project-file.ts";
+import { readTextFile, saveJsonFile } from "./project-file-io.ts";
 import { PLAYER_BASE } from "./player-base.ts";
 import type { ShareTier } from "@repo/data";
 import {
@@ -96,6 +98,7 @@ export function TopBar(props: TopBarProps): ReactNode {
     share,
     assets,
     saveStatus,
+    replaceDoc,
   } = useEditor();
   const [copied, setCopied] = useState(false);
   const [sharing, setSharing] = useState(false);
@@ -123,6 +126,9 @@ export function TopBar(props: TopBarProps): ReactNode {
   /** 「导出视频」的即时反馈：被拒的原因，或"已打开播放页"（`EXP-08`） */
   const [exportNote, setExportNote] = useState<string | null>(null);
   const [stillNote, setStillNote] = useState<string | null>(null);
+  /** 「导出/导入工程」的即时反馈（`P-07`）：成功文件名、或拒绝的具体原因 */
+  const [projectNote, setProjectNote] = useState<string | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   /** 画布尺寸的气泡：默认收起，点一下展开理由（不靠 hover 提示，触屏上 title 根本出不来） */
   const [canvasNote, setCanvasNote] = useState(false);
 
@@ -307,6 +313,48 @@ export function TopBar(props: TopBarProps): ReactNode {
         ? "浏览器拦了新标签页：允许弹窗后重试，或复制分享链接自己加 &still=1"
         : "已在新标签页导出当前场景的 PNG（画布原始分辨率）",
     );
+  };
+
+  /**
+   * 导出工程（`P-07`）：把整份 doc 写成一个 JSON 文件直接下载。
+   *
+   * 不经过播放页、不经过服务端：这是一份"作品数据"的拷贝，与渲染无关。
+   * 素材仍以 URL 引用——跨账号导入后素材会断，这条限制写在 `project-file.ts` 的文件头。
+   */
+  const handleExportProject = (): void => {
+    const nowMs = Date.now();
+    const name = projectFileName(doc.title, nowMs);
+    saveJsonFile(serializeProjectFile(buildProjectFile(doc, nowMs)), name);
+    setProjectNote(`已导出 ${name}`);
+  };
+
+  /**
+   * 导入工程（`P-07`）：读文件 → 解析校验 → 整份替换。
+   *
+   * 三步都留痕：读失败、格式不对、成功各说一句人话。**不做"部分导入"**——
+   * 校验不过就一个字段都不动，避免半新半旧的文档（那种状态比导入失败难收拾得多）。
+   */
+  const handleImportFile = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    // 清掉 value：同一个文件连选两次也要能触发 change
+    input.value = "";
+    if (file === undefined) return;
+
+    let text: string;
+    try {
+      text = await readTextFile(file);
+    } catch (error) {
+      setProjectNote(`读取文件失败：${String(error)}`);
+      return;
+    }
+    const parsed = parseProjectFile(text);
+    if (!parsed.ok) {
+      setProjectNote(parsed.reason);
+      return;
+    }
+    replaceDoc(parsed.file.doc, `导入工程 ${file.name}`);
+    setProjectNote(`已导入 ${file.name}：${parsed.file.doc.title}（可撤销）`);
   };
 
   /** 按钮此刻是哪一态：无注入=local、有注入无活令牌=token、有活令牌=revoke（见 shareModeOf） */
@@ -597,6 +645,44 @@ export function TopBar(props: TopBarProps): ReactNode {
       {stillNote === null ? null : (
         <span data-role="still-note" style={MUTED_STYLE}>
           {stillNote}
+        </span>
+      )}
+      {/*
+        工程文件（`P-07`）：与导出视频/静帧并列但性质不同——那两个产出"给人看的东西"，
+        这两个进出的是"作品数据本身"。所以它不依赖分享态，也不依赖播放页。
+      */}
+      <button
+        type="button"
+        data-role="editor-export-project"
+        style={{ ...MUTED_STYLE, cursor: "pointer" }}
+        onClick={handleExportProject}
+      >
+        导出工程
+      </button>
+      <button
+        type="button"
+        data-role="editor-import-project"
+        style={{ ...MUTED_STYLE, cursor: "pointer" }}
+        onClick={() => {
+          importInputRef.current?.click();
+        }}
+      >
+        导入工程
+      </button>
+      {/* 真正的文件选择框藏起来：原生控件在顶栏里既丑又不可控，按钮负责外观 */}
+      <input
+        ref={importInputRef}
+        data-role="import-project-input"
+        type="file"
+        accept=".json,application/json"
+        style={{ display: "none" }}
+        onChange={(event) => {
+          void handleImportFile(event);
+        }}
+      />
+      {projectNote === null ? null : (
+        <span data-role="project-note" style={MUTED_STYLE}>
+          {projectNote}
         </span>
       )}
       {/*

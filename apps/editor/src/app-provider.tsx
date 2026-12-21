@@ -153,6 +153,11 @@ export interface EditorContextValue {
   canRedo: boolean;
   /** 依次应用命令序列；任一条失败即整体放弃（不 commit），成功时合并成**一次**历史 */
   applyDocCommands: (commands: readonly DocCommand[], label: string) => boolean;
+  /**
+   * 整份文档替换（`P-07` 工程导入）。压一条历史，`Cmd+Z` 能退回导入前——
+   * 导入是"换掉整份作品"，按错一次的代价最大，必须可撤。
+   */
+  replaceDoc: (doc: Doc, label: string) => void;
   /** 最近一次命令失败的原因；任何一次成功提交都会清空 */
   commandError: CommandErrorInfo | null;
   dismissCommandError: () => void;
@@ -669,6 +674,20 @@ export function EditorProvider({
     [applyChanges],
   );
 
+  /**
+   * 整份替换（`P-07` 导入工程）：走 `commit` 而不是 `replace`。
+   *
+   * `replace` 会清空 redo 但不入栈，导入就成了不可撤销的操作；而导入恰恰是最需要
+   * 撤销的一个动作（选错文件 = 整份作品被换掉）。历史栈存 doc 引用快照，
+   * 导入来的新 doc 本来就是新对象，不会与旧快照共享结构。
+   */
+  const replaceDoc = useCallback(
+    (next: Doc, label: string): void => {
+      store.commit({ doc: next, label });
+    },
+    [store],
+  );
+
   const undo = useCallback((): void => {
     store.undo();
   }, [store]);
@@ -889,6 +908,7 @@ export function EditorProvider({
       patchFields,
       undo,
       redo,
+      replaceDoc,
       canUndo: depth.undo > 0,
       canRedo: depth.redo > 0,
       applyDocCommands,
