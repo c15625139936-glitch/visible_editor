@@ -11,21 +11,24 @@ import type { Root } from "react-dom/client";
 
 vi.mock("./project-file-io.ts", () => ({
   saveJsonFile: vi.fn(),
-  readTextFile: vi.fn(),
+  saveBinaryFile: vi.fn(),
+  readFileBytes: vi.fn(),
 }));
 
-import { readTextFile, saveJsonFile } from "./project-file-io.ts";
+import { readFileBytes, saveBinaryFile, saveJsonFile } from "./project-file-io.ts";
 import { App } from "./App.tsx";
 import { INITIAL_DOC } from "./fixture.ts";
 
 const saveMock = vi.mocked(saveJsonFile);
-const readMock = vi.mocked(readTextFile);
+const saveBinaryMock = vi.mocked(saveBinaryFile);
+const readMock = vi.mocked(readFileBytes);
 
 let container: HTMLDivElement;
 let root: Root | null = null;
 
 beforeEach(() => {
   saveMock.mockReset();
+  saveBinaryMock.mockReset();
   readMock.mockReset();
   container = document.createElement("div");
   document.body.append(container);
@@ -62,7 +65,7 @@ async function pickFile(text: string, name = "project.json"): Promise<void> {
   const input = button("import-project-input") as HTMLInputElement;
   const file = new File([text], name, { type: "application/json" });
   Object.defineProperty(input, "files", { configurable: true, value: [file] });
-  readMock.mockResolvedValue(text);
+  readMock.mockResolvedValue(new TextEncoder().encode(text));
   await act(async () => {
     input.dispatchEvent(new Event("change", { bubbles: true }));
     await Promise.resolve();
@@ -155,5 +158,25 @@ describe("P-07 导入工程", () => {
     });
     expect(note()).toContain("读取文件失败");
     expect(note()).toContain("权限不足");
+  });
+});
+
+describe("P-07b 导出工程包", () => {
+  it("素材取不到也照样出包，并如实报「几个取不到」", async () => {
+    const buttonEl = button("editor-export-bundle");
+    expect(buttonEl.textContent).toBe("导出工程包");
+    await act(async () => {
+      buttonEl.click();
+      // 让 buildProjectBundle 的 fetch 走到失败分支（jsdom 里没有真网络）
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(saveBinaryMock).toHaveBeenCalledTimes(1);
+    const [bytes, name, mime] = saveBinaryMock.mock.calls[0] as [Uint8Array, string, string];
+    expect(name).toMatch(/^project-.+-\d{8}-\d{4}\.zip$/);
+    expect(mime).toBe("application/zip");
+    // zip 本地头魔数
+    expect([...bytes.subarray(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    expect(note()).toContain("已导出");
+    expect(note()).toContain("取不到");
   });
 });

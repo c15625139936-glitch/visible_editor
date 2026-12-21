@@ -96,6 +96,27 @@ test.describe("P-07 工程文件导出 / 导入", () => {
     await expect(page.locator('[data-role="editor-topbar-title"]')).toHaveText(before);
   });
 
+  test("④ 导出工程包：落一个真 zip，包里有 project.json 清单", async ({ page }) => {
+    test.setTimeout(60_000);
+    const downloaded = page.waitForEvent("download", { timeout: 45_000 });
+    await page.locator('[data-role="editor-export-bundle"]').click();
+    const download = await downloaded;
+
+    expect(download.suggestedFilename()).toMatch(/^project-.+-\d{8}-\d{4}\.zip$/);
+    const path = await download.path();
+    expect(path, "下载没有落到临时文件").not.toBeNull();
+    const bytes = await readFile(path as string);
+
+    // 真 zip：本地头 PK\x03\x04
+    expect([...bytes.subarray(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    // 清单文件名以明文存在于包里（store 不压缩，可直接在字节里找到）
+    expect(bytes.includes(Buffer.from("project.json", "utf8"))).toBe(true);
+    // 素材名也进包（fixture 的音频）或在提示里如实说明取不到
+    const note = page.locator('[data-role="project-note"]');
+    await expect(note).toContainText("已导出");
+    await expect(note).toContainText(".zip");
+  });
+
   test("③ 拒绝：v2 的工程文件不导入，文档一个字都不动", async ({ page }, testInfo) => {
     const before = await page.locator('[data-role="editor-topbar-title"]').innerText();
     const file = testInfo.outputPath("project-v2.json");

@@ -8,8 +8,15 @@
  * 两个 app 之间互相 import 会把播放页的依赖拖进编辑器（反之亦然），
  * 为十来行代码换一个跨 app 依赖不划算。
  */
+import { toArrayBuffer } from "./project-zip.ts";
+
 export function saveJsonFile(text: string, fileName: string): void {
-  const blob = new Blob([text], { type: "application/json" });
+  saveBinaryFile(new TextEncoder().encode(text), fileName, "application/json");
+}
+
+/** 下载一段二进制（工程包用）。与 `saveJsonFile` 共用同一套 anchor 流程 */
+export function saveBinaryFile(bytes: Uint8Array, fileName: string, mime: string): void {
+  const blob = new Blob([toArrayBuffer(bytes)], { type: mime });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
@@ -24,17 +31,25 @@ export function saveJsonFile(text: string, fileName: string): void {
   }, 5000);
 }
 
-/** 读用户选中的文件文本。`Blob.text()` 不在老 jsdom 里，退到 FileReader */
-export function readTextFile(file: File): Promise<string> {
-  if (typeof file.text === "function") return file.text();
-  return new Promise<string>((resolve, reject) => {
+/**
+ * 读用户选中的文件字节。`Blob.arrayBuffer()` 在 jsdom 里不存在，退到 FileReader。
+ *
+ * 一律按字节读：导入要先用**魔数**判断这是 zip 包还是单份 JSON，先当文本读会破坏二进制
+ * （而且是那种"看起来能跑、遇到非 UTF-8 就乱"的坏）。
+ */
+export function readFileBytes(file: File): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === "function") {
+    return file.arrayBuffer().then((buffer) => new Uint8Array(buffer));
+  }
+  return new Promise<Uint8Array>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
-      resolve(typeof reader.result === "string" ? reader.result : "");
+      const result = reader.result;
+      resolve(result instanceof ArrayBuffer ? new Uint8Array(result) : new Uint8Array());
     };
     reader.onerror = () => {
       reject(reader.error ?? new Error("读取文件失败"));
     };
-    reader.readAsText(file);
+    reader.readAsArrayBuffer(file);
   });
 }

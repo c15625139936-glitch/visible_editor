@@ -89,6 +89,11 @@ function issueText(doc: unknown): string {
   return `${path}：${issue.message}`;
 }
 
+/** 给外部（工程包导入）复用的结构校验：返回空串表示合法，否则是"路径：原因" */
+export function docIssue(doc: unknown): string {
+  return issueText(doc);
+}
+
 /**
  * 解析一份工程文件。**所有**失败都给一句能照做的中文，不抛异常：
  * 这条路径的失败是常态（选错文件、拖进来一段 JSON），调用方只负责把 `reason` 显示出来。

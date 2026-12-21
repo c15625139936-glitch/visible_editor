@@ -12,8 +12,19 @@ import { useEditor } from "./app-provider.tsx";
 import { readStoredTheme, storeTheme } from "./theme-pref.ts";
 import { encodeDocToUrlParam } from "./share-link.ts";
 import { planExportLink, planStillLink } from "./export-link.ts";
-import { buildProjectFile, parseProjectFile, projectFileName, serializeProjectFile } from "./project-file.ts";
-import { readTextFile, saveJsonFile } from "./project-file-io.ts";
+import {
+  buildProjectFile,
+  parseProjectFile,
+  projectFileStamp,
+  projectFileStem,
+  projectFileName,
+  serializeProjectFile,
+} from "./project-file.ts";
+import { readFileBytes, saveBinaryFile, saveJsonFile } from "./project-file-io.ts";
+import { bundleFileName, isZipBytes } from "./project-bundle.ts";
+import { buildProjectBundle } from "./project-bundle-io.ts";
+import { importProjectBundle } from "./project-bundle-import.ts";
+import type { AssetSink } from "./project-bundle-import.ts";
 import { PLAYER_BASE } from "./player-base.ts";
 import type { ShareTier } from "@repo/data";
 import {
@@ -329,6 +340,35 @@ export function TopBar(props: TopBarProps): ReactNode {
   };
 
   /**
+   * 导出工程包（`P-07b`）：素材一起打进 zip，用于跨账号迁移。
+   *
+   * 素材取不到的**不阻断**导出，只在提示里如实报数量——用户要的是"把作品带走"，
+   * 一张跨域图拿不到不该让整次备份失败；但也不能悄悄漏，所以必须说。
+   */
+  const [bundling, setBundling] = useState(false);
+  const handleExportBundle = async (): Promise<void> => {
+    if (bundling) return;
+    setBundling(true);
+    setProjectNote("正在打包素材…");
+    try {
+      const nowMs = Date.now();
+      const result = await buildProjectBundle(doc, nowMs);
+      saveBinaryFile(result.bytes, result.fileName, "application/zip");
+      const skipped =
+        result.skipped.length === 0
+          ? ""
+          : `；${String(result.skipped.length)} 个素材取不到（跨域/失效），包里只有 JSON 引用`;
+      setProjectNote(
+        `已导出 ${result.fileName}（含 ${String(result.included)} 个素材${skipped}）`,
+      );
+    } catch (error) {
+      setProjectNote(`打包失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setBundling(false);
+    }
+  };
+
+  /**
    * 导入工程（`P-07`）：读文件 → 解析校验 → 整份替换。
    *
    * 三步都留痕：读失败、格式不对、成功各说一句人话。**不做"部分导入"**——
@@ -341,13 +381,37 @@ export function TopBar(props: TopBarProps): ReactNode {
     input.value = "";
     if (file === undefined) return;
 
-    let text: string;
+    let bytes: Uint8Array;
     try {
-      text = await readTextFile(file);
+      bytes = await readFileBytes(file);
     } catch (error) {
       setProjectNote(`读取文件失败：${String(error)}`);
       return;
     }
+
+    // 工程包：按魔数判断，不看扩展名（用户可能改了名，也可能直接选 .zip）
+    if (isZipBytes(bytes)) {
+      const sink: AssetSink | null =
+        assets === null
+          ? null
+          : {
+              upload: (assetFile) => assets.upload(assetFile),
+              urlFor: (assetId) => assets.url(assetId),
+              remove: (assetId) => assets.remove(assetId),
+            };
+      const result = await importProjectBundle(bytes, sink);
+      if (!result.ok) {
+        setProjectNote(result.reason);
+        return;
+      }
+      replaceDoc(result.doc, `导入工程包 ${file.name}`);
+      setProjectNote(
+        `已导入 ${file.name}：${result.doc.title}（含 ${String(result.assetCount)} 个素材，可撤销）`,
+      );
+      return;
+    }
+
+    const text = new TextDecoder().decode(bytes);
     const parsed = parseProjectFile(text);
     if (!parsed.ok) {
       setProjectNote(parsed.reason);
@@ -661,6 +725,16 @@ export function TopBar(props: TopBarProps): ReactNode {
       </button>
       <button
         type="button"
+        data-role="editor-export-bundle"
+        style={{ ...MUTED_STYLE, cursor: "pointer" }}
+        onClick={() => {
+          void handleExportBundle();
+        }}
+      >
+        {bundling ? "打包中…" : "导出工程包"}
+      </button>
+      <button
+        type="button"
         data-role="editor-import-project"
         style={{ ...MUTED_STYLE, cursor: "pointer" }}
         onClick={() => {
@@ -674,7 +748,7 @@ export function TopBar(props: TopBarProps): ReactNode {
         ref={importInputRef}
         data-role="import-project-input"
         type="file"
-        accept=".json,application/json"
+        accept=".json,.zip,application/json,application/zip"
         style={{ display: "none" }}
         onChange={(event) => {
           void handleImportFile(event);
