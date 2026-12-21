@@ -349,14 +349,50 @@ describe("T36-c 顶栏分享入口", () => {
     expect(note()).toContain("下载");
   });
 
-  it("⑦ 已有生效分享时，档位与下载开关消失（它们只对下一条生效）", async () => {
+  it("⑦ 已有生效分享时控件仍在，且默认对齐那一条：按钮还是「撤回分享链接」", async () => {
     const LIVE = "live-" + "b".repeat(60);
     const harness = makeTarget({ withShare: true, version: BASELINE, liveToken: LIVE });
     mountApp(harness.target);
     await settle();
 
     expect(shareButton().getAttribute("data-share-mode")).toBe("revoke");
-    expect(container.querySelector('[data-role="share-tier"]')).toBeNull();
-    expect(container.querySelector('[data-role="share-download"]')).toBeNull();
+    expect(shareButton().textContent).toBe("撤回分享链接");
+    // 上一版把控件藏起来了（"只对下一条生效"），实测用户找不到发公开页的入口。
+    // 正确做法是常驻 + 默认对齐正在生效的那条：没改任何东西时按钮语义不许变。
+    expect(tierSelect()).toBeTruthy();
+    expect(downloadBox()).toBeTruthy();
+    expect(tierSelect().value).toBe("link");
+    expect(downloadBox().checked).toBe(true);
+    expect(container.querySelector('[data-role="share-republish-hint"]')).toBeNull();
+  });
+
+  it("⑧ 已是链接档时切到公开页：按钮变「撤回并重新发布」，点一下 = 撤回旧 + 建新", async () => {
+    const LIVE = "live-" + "c".repeat(60);
+    const harness = makeTarget({ withShare: true, version: BASELINE, liveToken: LIVE });
+    mountApp(harness.target);
+    await settle();
+
+    await chooseTier("public");
+
+    // 库里一项目只能有一条有效分享：不发一个"会悄悄撤掉旧链接"的请求，而是显式化成一个动作
+    expect(shareButton().textContent).toBe("撤回并重新发布");
+    const hint = container.querySelector('[data-role="share-republish-hint"]')?.textContent ?? "";
+    expect(hint).toContain("一项目同时只能有一条有效分享");
+    expect(hint).toContain("旧链接会立刻失效");
+
+    await clickShare();
+    await settle();
+
+    expect(harness.revokes).toEqual([LIVE]);
+    expect(harness.creates.length).toBe(1);
+    const [projectId, docVersion, expiresAtMs, kind, slug] = harness.creates[0]!;
+    expect([projectId, docVersion, kind]).toEqual(["demo", BASELINE, "public"]);
+    expect(expiresAtMs).toBeNull();
+    expect((slug as string).length).toBe(26);
+    // 反馈必须说清"旧的那条已经撤了"，否则用户以为两条都在
+    expect(note()).toContain("旧分享已撤回");
+    expect(note()).toContain("?p=");
+    expect(note()).not.toContain("有效期至");
+    expect(prompts[0]).toContain("/?p=");
   });
 });

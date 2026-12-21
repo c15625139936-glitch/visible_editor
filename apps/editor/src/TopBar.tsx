@@ -16,8 +16,9 @@ import { PLAYER_BASE } from "./player-base.ts";
 import type { ShareTier } from "@repo/data";
 import {
   SHARE_REVOKED_NOTE,
-  liveTokenNote,
-  livePublicNote,
+  SHARE_REPUBLISH_HINT,
+  SHARE_REPUBLISH_LABEL,
+  liveShareNote,
   publicShareUrl,
   shareCreatedNoteFor,
   SHARE_TIERS,
@@ -168,12 +169,13 @@ export function TopBar(props: TopBarProps): ReactNode {
       if (cancelled || !result.ok) return;
       setLiveToken(result.data);
       if (result.data !== null) {
-        // 公开页说的是"地址"，链接档说的是"令牌 + 到期"，两句话不能互换（`T61`）
-        setShareNote(
-          result.data.kind === "public" && result.data.slug !== null
-            ? livePublicNote(PLAYER_BASE, result.data.slug, result.data.docVersion)
-            : liveTokenNote(result.data.token, result.data.docVersion, result.data.expiresAtMs),
-        );
+        // 生效中这条要说全：档位、地址/令牌、钉的版本、有效期、下载开关（`T61-b`）。
+        // 只报令牌不报"允许下载"的话，用户改完开关会以为改成功了。
+        setShareNote(liveShareNote(PLAYER_BASE, result.data));
+        // 档位与开关默认对齐"正在生效的那条"：不这样的话，一进页面按钮就显示
+        // 「撤回并重新发布」——用户没改任何东西，界面却说他改了。
+        setTier(result.data.kind);
+        setDownloadAllowed(result.data.downloadAllowed);
       }
     });
     return () => {
@@ -191,7 +193,7 @@ export function TopBar(props: TopBarProps): ReactNode {
     setShareNote("本地预览链接：整份文档塞在 URL 里，仅本机可开、不能撤回");
   };
 
-  const handleShareToken = async (): Promise<void> => {
+  const handleShareToken = async (prefix = ""): Promise<void> => {
     if (share === null || sharing) return;
     const blocked = shareBlocker(saveStatus, share.currentVersion());
     if (blocked !== null) {
@@ -221,13 +223,15 @@ export function TopBar(props: TopBarProps): ReactNode {
         : shareUrl(PLAYER_BASE, result.data.token),
     );
     setShareNote(
-      shareCreatedNoteFor({
-        tier: result.data.kind,
-        docVersion: result.data.version,
-        expiresAtMs: result.data.expiresAtMs,
-        slug: result.data.slug,
-        downloadAllowed: result.data.downloadAllowed,
-      }),
+      prefix +
+        shareCreatedNoteFor({
+          tier: result.data.kind,
+          docVersion: result.data.version,
+          expiresAtMs: result.data.expiresAtMs,
+          slug: result.data.slug,
+          downloadAllowed: result.data.downloadAllowed,
+          playerBase: PLAYER_BASE,
+        }),
     );
   };
 
@@ -282,6 +286,34 @@ export function TopBar(props: TopBarProps): ReactNode {
 
   /** 按钮此刻是哪一态：无注入=local、有注入无活令牌=token、有活令牌=revoke（见 shareModeOf） */
   const shareMode = shareModeOf(share !== null, liveToken !== null);
+
+  /**
+   * 已有生效分享，而当前选的档位/下载开关与它不同 = "想换一条"。
+   *
+   * 这一态必须单独识别：库里一项目只能有一条有效分享（`share_tokens_one_live_idx`），
+   * 直接再发一次会**悄悄撤掉**旧的那条，用户会以为是"多发了一条"。所以把它显式化成
+   * 一个动作（撤回 + 发布），并在按钮上写清楚，而不是藏成副作用。
+   *
+   * 上一版把这些控件在"已有生效分享"时整个藏起来，实测直接踩坑：用户想发公开页，
+   * 却找不到入口（必须先撤回，而撤回这一步没有任何提示）——藏起来不是"更干净"，是"更不可达"。
+   */
+  const draftDirty =
+    liveToken !== null && (liveToken.kind !== tier || liveToken.downloadAllowed !== downloadAllowed);
+
+  /** 换档 = 先撤回旧的、再按当前档位发一条新的。撤回成功但新发失败时要说清"现在什么都没有"，别让用户以为旧链接还活着 */
+  const handleRepublish = async (): Promise<void> => {
+    if (share === null || liveToken === null || revoking) return;
+    setRevoking(true);
+    setShareNote(null);
+    const revoked = await share.revoke(liveToken.token);
+    setRevoking(false);
+    if (!revoked.ok) {
+      setShareNote(`撤回旧分享失败，未重新发布：${revoked.error.message}`);
+      return;
+    }
+    setLiveToken(null);
+    await handleShareToken("旧分享已撤回，新链接已生成：");
+  };
 
   /**
    * 对齐与层级两条链（`UI-01`）已整体搬到右栏 `ArrangeBar.tsx`：
@@ -443,7 +475,7 @@ export function TopBar(props: TopBarProps): ReactNode {
         已有生效分享时不显示——那时改这两个开关不会影响已发布的那条，
         显示了反而让人以为能改（真要换档必须撤回再发，撤回只有一个入口）。
       */}
-      {share === null || shareMode !== "token" ? null : (
+      {share === null ? null : (
         <>
           <select
             data-role="share-tier"
@@ -479,6 +511,11 @@ export function TopBar(props: TopBarProps): ReactNode {
           </label>
         </>
       )}
+      {draftDirty ? (
+        <span data-role="share-republish-hint" style={{ ...MUTED_STYLE, maxWidth: "32em" }}>
+          {SHARE_REPUBLISH_HINT}
+        </span>
+      ) : null}
       <button
         type="button"
         data-role="editor-topbar-share"
@@ -486,6 +523,7 @@ export function TopBar(props: TopBarProps): ReactNode {
         style={{ ...MUTED_STYLE, cursor: "pointer" }}
         onClick={() => {
           if (shareMode === "local") handleShareLocal();
+          else if (draftDirty) void handleRepublish();
           else if (shareMode === "revoke") void handleShareRevoke();
           else void handleShareToken();
         }}
@@ -496,7 +534,9 @@ export function TopBar(props: TopBarProps): ReactNode {
             ? "生成中…"
             : revoking
               ? "撤回中…"
-              : shareButtonLabel(shareMode)}
+              : draftDirty
+                ? SHARE_REPUBLISH_LABEL
+                : shareButtonLabel(shareMode)}
       </button>
       {shareNote === null ? null : (
         <span data-role="share-note" style={MUTED_STYLE}>

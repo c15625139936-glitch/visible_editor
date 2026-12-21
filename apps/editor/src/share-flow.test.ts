@@ -203,6 +203,19 @@ describe("shareCreatedNoteFor", () => {
     expect(note).toContain("允许下载");
   });
 
+  it("公开页反馈里必须带地址（给了 playerBase 时）：地址才是这一档的交付物", () => {
+    const note = shareCreatedNoteFor({
+      tier: "public",
+      docVersion: 7,
+      expiresAtMs: null,
+      slug: "abcdefghjkmnpqrstvwxyz0123",
+      downloadAllowed: true,
+      playerBase: "http://localhost:5274/",
+    });
+    expect(note).toContain("http://localhost:5274/?p=abcdefghjkmnpqrstvwxyz0123");
+    expect(note).toContain("v7");
+  });
+
   it("链接档带到期时刻，并写明关掉下载的后果", () => {
     const expiresAtMs = Date.UTC(2026, 11, 28, 10, 0, 0);
     const note = shareCreatedNoteFor({

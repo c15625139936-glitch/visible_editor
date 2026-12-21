@@ -195,10 +195,16 @@ export function shareCreatedNoteFor(input: {
   readonly expiresAtMs: number | null;
   readonly slug: string | null;
   readonly downloadAllowed: boolean;
+  /** 给了就把公开页地址写进反馈：地址本身就是这一档的交付物，剪贴板失败时它是唯一退路 */
+  readonly playerBase?: string;
 }): string {
   const download = input.downloadAllowed ? "允许下载" : "已关闭下载（播放页的导出按钮会变灰）";
   if (input.tier === "public") {
-    return `已生成公开页（钉在 v${String(input.docVersion)}，不限期、不被搜索引擎收录；${download}）；按钮会变成「撤回分享链接」，点它公开页立即失效`;
+    const address =
+      input.playerBase !== undefined && input.slug !== null
+        ? `地址 ${publicShareUrl(input.playerBase, input.slug)}，`
+        : "";
+    return `已生成公开页（${address}钉在 v${String(input.docVersion)}，不限期、不被搜索引擎收录；${download}）；按钮会变成「撤回分享链接」，点它公开页立即失效`;
   }
   const expiry = input.expiresAtMs === null ? "不限期" : `有效期至 ${formatExpiresAt(input.expiresAtMs)}`;
   return `已生成分享链接（钉在 v${String(input.docVersion)}，${expiry}；${download}）；按钮会变成「撤回分享链接」，点它旧链接立即失效`;
@@ -207,4 +213,42 @@ export function shareCreatedNoteFor(input: {
 /** 生效中的公开页说明：地址才是可操作的信息，"钉在哪一版"是它为什么稳定的解释 */
 export function livePublicNote(playerBase: string, slug: string, docVersion: number): string {
   return `当前在生效：公开页 ${publicShareUrl(playerBase, slug)}（钉在 v${String(docVersion)}，不限期）`;
+}
+
+/* -------------------------------------------------------------------
+   T61-b：一项目只能有一条有效分享 → 换档/改开关必须"撤回再发"
+   ------------------------------------------------------------------- */
+
+/**
+ * 已经有生效分享、而当前选的档位或下载开关与它不同时，主按钮说的那句话。
+ *
+ * 为什么不是"直接改那一条"：`share_tokens_one_live_idx` 是 (project_id) WHERE revoked_at_ms IS NULL
+ * 的部分唯一索引，同一条记录改 kind 在语义上等于"把公开地址改成私域令牌"，
+ * 而地址本身（slug）是已经发出去的——改它等于旧地址失效、新地址没人知道，
+ * 比"撤回再发"更容易让人误解成链接坏了。所以显式两步，但合成一个按钮。
+ */
+export const SHARE_REPUBLISH_LABEL = "撤回并重新发布";
+
+/** 主按钮旁边那句解释：必须说清"旧链接会立刻失效"，否则用户以为是在改配置 */
+export const SHARE_REPUBLISH_HINT =
+  "一项目同时只能有一条有效分享：换档或改下载开关后点「撤回并重新发布」，旧链接会立刻失效";
+
+/** 生效中那一条的完整口径：档位 + 地址/令牌 + 钉的版本 + 有效期 + 下载开关 */
+export function liveShareNote(
+  playerBase: string,
+  input: {
+    readonly kind: ShareTier;
+    readonly token: string;
+    readonly slug: string | null;
+    readonly docVersion: number;
+    readonly expiresAtMs: number | null;
+    readonly downloadAllowed: boolean;
+  },
+): string {
+  const download = input.downloadAllowed ? "允许下载" : "已关闭下载";
+  if (input.kind === "public" && input.slug !== null) {
+    return `当前在生效：公开页 ${publicShareUrl(playerBase, input.slug)}（钉在 v${String(input.docVersion)}，不限期；${download}）`;
+  }
+  const expiry = input.expiresAtMs === null ? "不限期" : `有效期至 ${formatExpiresAt(input.expiresAtMs)}`;
+  return `当前在生效：链接 ${shortToken(input.token)}（钉在 v${String(input.docVersion)}，${expiry}；${download}）`;
 }
