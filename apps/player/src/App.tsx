@@ -344,11 +344,17 @@ function Player({
       const audioNote = result.audio.included
         ? `audio=on:${String(result.audio.chunks)}`
         : `audio=off:${result.audio.reason ?? "unknown"}`;
-      setExportLine(`${audioNote} P6 dur=${String(result.durationMs)} frames=${String(result.framesTotal)}/${String(planned)} closed=${String(result.counters.bitmapsClosed)} warns=${String(result.counters.encodeFailures + result.counters.missed)} dropped=${String(result.progress.framesDropped)} reason=${result.progress.reason ?? "none"} urlLen=${String(location.search.length)}`);
+      // 容器必须照实报（`T60`）：降级不说明，用户会以为拿到的是 MP4。
+      // `fallback` 只在真降级时出现，e2e 就靠它断言"降级为 WebM"这件事发生过。
+      const formatNote =
+        result.formatReason === null ? `container=${result.container}` : `container=${result.container} fallback=${result.formatReason}`;
+      setExportLine(`${audioNote} ${formatNote} codec=${result.videoCodec} P6 dur=${String(result.durationMs)} frames=${String(result.framesTotal)}/${String(planned)} closed=${String(result.counters.bitmapsClosed)} warns=${String(result.counters.encodeFailures + result.counters.missed)} dropped=${String(result.progress.framesDropped)} reason=${result.progress.reason ?? "none"} urlLen=${String(location.search.length)}`);
       const objectUrl = URL.createObjectURL(result.blob);
       const link = document.createElement("a");
       link.href = objectUrl;
-      link.download = `player-export-${String(result.durationMs)}ms-${String(EXPORT_FPS)}fps.webm`;
+      // 后缀跟着真容器走：写死 .webm 会让一份 MP4 被系统按扩展名当成 WebM 打开
+      const extension = result.container === "mp4" ? "mp4" : "webm";
+      link.download = `player-export-${String(result.durationMs)}ms-${String(EXPORT_FPS)}fps.${extension}`;
       link.click();
       setTimeout(() => { URL.revokeObjectURL(objectUrl); }, 5000);
     } catch (error) {

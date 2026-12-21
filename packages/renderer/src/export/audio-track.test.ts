@@ -299,6 +299,26 @@ describe("encodeTimeline", () => {
     expect(closeCalls).toHaveLength(10);
   });
 
+  it("codec:'aac' 时编码器收到 mp4a.40.2；不传则是 opus（T60 容器决定音频编码）", async () => {
+    const seen: string[] = [];
+    const capture: EncodedCapture = { chunks: [], data: [] };
+    const base = makeEncoder(capture);
+    const spy = (init: AudioEncoderInitLike): AudioEncoderLike => {
+      seen.push(init.config.codec);
+      return base(init);
+    };
+    await encodeTimeline(makePcm(960, 1), {
+      createEncoder: spy,
+      createAudioData: (init) => ({ ...init, close: () => undefined }) as unknown as AudioDataLike,
+    });
+    await encodeTimeline(makePcm(960, 1), {
+      codec: "aac",
+      createEncoder: spy,
+      createAudioData: (init) => ({ ...init, close: () => undefined }) as unknown as AudioDataLike,
+    });
+    expect(seen).toEqual(["opus", "mp4a.40.2"]);
+  });
+
   it("末尾不足一块时按实际帧数编", async () => {
     const capture: EncodedCapture = { chunks: [], data: [] };
     const frames = 1000; // 960 + 40

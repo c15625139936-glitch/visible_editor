@@ -15,10 +15,14 @@
  * - **位图恰好 close 一次**（B11）。所有权在 `onFrame` 交到本函数手上，
  *   无论这一帧编码成功、拒收还是取消，都要在 `finally` 里关掉并计数。
  *
- * 编码走 A 案：WebCodecs `VideoEncoder` + `vp8`，`webm-muxer` 封装（§13.5 实测
- * `avc1.42E01E` 在内嵌 Chromium 148 上 `supported:false`）。`MediaRecorder` 那条退路
+ * 编码走 A 案：WebCodecs `VideoEncoder`，容器由运行时探测决定（`T60 = P-05`）：
+ * **MP4（`avc1` + AAC + `mp4-muxer`）优先，探测不过就降级 WebM（`vp8` + Opus + `webm-muxer`）**
+ * 并在 `ExportResult.formatReason` 里写明为什么。理由是 `avc1.42E01E` 在内嵌 Chromium 148
+ * 上 `supported:false`（开源构建无专有编解码器），而用户真实 Chrome/Safari 支持——
+ * 所以"能不能出 MP4"只能问运行时，不能写死在代码里。`MediaRecorder` 那条退路
  * 没实现——它的帧时间戳由浏览器按墙钟给，慢机器上时长会漂。
- * 封装那一层还得替库补一处元数据（容器总时长，见 `writeWebmDuration`）。
+ * WebM 那一侧还得替库补一处元数据（容器总时长，见 `writeWebmDuration`）；MP4 不需要，
+ * 理由见 `mp4.ts` 文件头。
  *
  * 浏览器 API 只在本文件出现，且全部收在三个可注入的工厂后面
  * （`createEncoder` / `createMuxer` / `createVideoFrame`），所以 node 里能用替身跑全流程。
@@ -34,6 +38,10 @@ import type {
   ResolveFrame,
 } from "../renderToCanvas";
 import { AudioTrackUnavailableError, renderAudioTrack } from "./audio-track";
+import type { AudioCodec } from "./audio-track";
+import { chooseContainer, probeExportFormat } from "./formats";
+import type { ExportContainer, ExportFormatRequest, ExportFormatSupport } from "./formats";
+import { createMp4Muxer } from "./mp4";
 import type {
   AudioDataFactory,
   AudioEncoderFactory,
@@ -58,19 +66,30 @@ import {
   EXPORT_BACKPRESSURE_POLL_MS as BACKPRESSURE_POLL_MS,
   EXPORT_BACKPRESSURE_QUEUE_LIMIT as BACKPRESSURE_QUEUE_LIMIT,
 } from "./export-budget.ts";
-const EXPORT_MIME_TYPE = "video/webm";
+export const EXPORT_MIME_TYPE = "video/webm";
+/** 探测用的音频默认参数：与 `audio-track.ts` 的默认值一致（不改音轨，只用来问"能不能编"） */
+const AUDIO_SAMPLE_RATE = 48_000;
+const AUDIO_CHANNELS = 2;
+export const EXPORT_MP4_MIME_TYPE = "video/mp4";
 /** WebM 里 Duration 元素的字节头：ID 0x4489 + size 0x88（8 字节 VINT） */
 const DURATION_ELEMENT_PREFIX: readonly number[] = [0x44, 0x89, 0x88];
 /** Duration 的值的宽度（float64） */
 const FLOAT64_BYTES = 8;
 
-/** 编码器配置。本轮固定 vp8（§13.5 实测），码率固定不做自适应（§10 偏离 5） */
+/**
+ * 编码器配置。`codec` 是 WebCodecs 编码串：WebM 走 `"vp8"`，MP4 走探测出来的 `"avc1.xxxxxx"`。
+ * 码率固定不做自适应（§10 偏离 5）。
+ *
+ * `avc` 只在 H.264 时出现，且必须是 `{ format: "avc" }`：默认的 `annexb` 出的是带起始码的
+ * 裸流，MP4 里要长度前缀样本 + `avcC`，两种形状不能混。
+ */
 export interface ExportEncoderConfig {
-  readonly codec: "vp8";
+  readonly codec: "vp8" | `avc1.${string}`;
   readonly width: number;
   readonly height: number;
   readonly bitrate: number;
   readonly framerate: number;
+  readonly avc?: { readonly format: "avc" } | undefined;
 }
 
 /**
@@ -93,13 +112,17 @@ export interface ExportEncoderInit {
 export type ExportEncoderFactory = (init: ExportEncoderInit) => ExportEncoder;
 
 export interface ExportMuxerInit {
-  readonly codec: "V_VP8";
+  /** 容器。省略 = `"webm"`（`T60` 之前的所有调用点都不用改） */
+  readonly container?: ExportContainer | undefined;
+  /** 视频轨编码标识：WebM 是 `V_VP8`，MP4 是 `AVC` */
+  readonly codec: "V_VP8" | "AVC";
   readonly width: number;
   readonly height: number;
   readonly frameRate: number;
   /**
    * 时间轴总长（整数毫秒）。封装器有责任让容器报出的时长等于它——
-   * webm-muxer 自己算不出来，见 `writeWebmDuration`。
+   * webm-muxer 自己算不出来，见 `writeWebmDuration`；mp4-muxer 用逐帧 duration 自算，
+   * 读这个字段只为让两个适配器的入参形状一致。
    */
   readonly durationMs: number;
   /**
@@ -108,7 +131,7 @@ export interface ExportMuxerInit {
    */
   readonly audio?:
     | {
-        readonly codec: "A_OPUS";
+        readonly codec: "A_OPUS" | "AAC";
         readonly sampleRate: number;
         readonly numberOfChannels: number;
       }
@@ -156,6 +179,23 @@ export interface ExportVideoOptions {
   readonly createMuxer?: ExportMuxerFactory | undefined;
   readonly createVideoFrame?: ExportVideoFrameFactory | undefined;
   /**
+   * 容器选择（`T60`）：`"auto"` 或省略 = 探测（MP4 能出就出 MP4，否则降级 WebM）。
+   * 强指 `"webm"` / `"mp4"` 是给诊断与 e2e 用的——后者不做支持性否决，编不出来就让
+   * 编码器在 `configure()` 或第一帧上直接报错，别在这里替它猜。
+   */
+  readonly format?: ExportFormatRequest | undefined;
+  /** 探测注入（node 里用替身把三条分支跑全）；省略 = 问 `globalThis.VideoEncoder` / `AudioEncoder` */
+  readonly probeFormat?:
+    | ((input: {
+        readonly width: number;
+        readonly height: number;
+        readonly framerate: number;
+        readonly bitrate: number;
+        readonly sampleRate: number;
+        readonly numberOfChannels: number;
+      }) => Promise<ExportFormatSupport>)
+    | undefined;
+  /**
    * 音轨输入（`T46`）。省略 = 纯视频导出（历史行为）。
    * `clips` 由宿主从 `doc.scenes[].audio` 累加场景起点得出（与播放页 `buildAudioClips` 同源）。
    */
@@ -202,6 +242,15 @@ export interface ExportCounters {
 export interface ExportResult {
   readonly blob: Blob;
   readonly mimeType: string;
+  /** 容器（`T60`）。`mp4` 时文件名后缀必须是 `.mp4`，宿主不许再写死 `.webm` */
+  readonly container: ExportContainer;
+  /** 视频编码串（MP4 是 `avc1.*`，WebM 是 `vp8`） */
+  readonly videoCodec: string;
+  /**
+   * 降级原因（`T60`）。`null` = 一次就成了。
+   * 非 `null` 时**必须显示给用户**：静默降级会让人以为拿到的是 MP4。
+   */
+  readonly formatReason: string | null;
   readonly framesTotal: number;
   readonly framesEncoded: number;
   /**
@@ -241,6 +290,8 @@ const createWebCodecsEncoder: ExportEncoderFactory = ({ config, output, error })
     height: config.height,
     bitrate: config.bitrate,
     framerate: config.framerate,
+    // 只有 H.264 才带：vp8 给了这个键在部分实现上会被判成非法配置
+    ...(config.avc === undefined ? {} : { avc: config.avc }),
   });
   return {
     encode(frame, options) {
@@ -427,6 +478,28 @@ export async function exportVideo(doc: Doc, options: ExportVideoOptions): Promis
   // 关键帧间隔：每 fps*2 帧一次（§5 A 案）
   const keyFrameInterval = Math.max(1, Math.floor(fps * 2));
 
+  // 容器先定：它决定音轨编什么（Opus / AAC）、封装器是谁、视频编码串是什么。
+  // 放在一切之前，是因为音轨要按容器选编码器——先把音频做完再发现"其实是 MP4"就得重编一遍。
+  const requestedFormat: ExportFormatRequest = options.format ?? "auto";
+  const probe = options.probeFormat ?? probeExportFormat;
+  // 只在 auto 时问运行时：强指容器是诊断/e2e 的口子，探测结果对它没有话语权，
+  // 那就别去问——问了还会让"钉死容器"的用例看起来像在赌探测结果
+  const support: ExportFormatSupport =
+    requestedFormat === "auto"
+      ? await probe({
+          width,
+          height,
+          framerate: fps,
+          bitrate,
+          sampleRate: AUDIO_SAMPLE_RATE,
+          numberOfChannels: AUDIO_CHANNELS,
+        })
+      : { codec: null, aac: false };
+  const choice = chooseContainer(support, requestedFormat);
+  const container: ExportContainer = choice.container;
+  const videoCodec = container === "mp4" ? (choice.codec ?? "avc1.42E01E") : "vp8";
+  const audioCodec: AudioCodec = container === "mp4" ? "aac" : "opus";
+
   const scheduler = createExportScheduler(options.scheduler);
   const controller = new AbortController();
   const forwardAbort = (): void => {
@@ -455,6 +528,8 @@ export async function exportVideo(doc: Doc, options: ExportVideoOptions): Promis
         ...(options.audio.createAudioData === undefined
           ? {}
           : { createAudioData: options.audio.createAudioData }),
+        // 容器决定音频编码：MP4 里放 AAC，WebM 里放 Opus
+        codec: audioCodec,
       });
     } catch (reason) {
       // 整条放弃并记原因：跳过一个 cue 继续会产出音画错位却看不出来的片子
@@ -466,8 +541,10 @@ export async function exportVideo(doc: Doc, options: ExportVideoOptions): Promis
     }
   }
 
-  const muxer = (options.createMuxer ?? createWebmMuxer)({
-    codec: "V_VP8",
+  const muxerFactory = options.createMuxer ?? (container === "mp4" ? createMp4Muxer : createWebmMuxer);
+  const muxer = muxerFactory({
+    container,
+    codec: container === "mp4" ? "AVC" : "V_VP8",
     width,
     height,
     frameRate: fps,
@@ -476,7 +553,7 @@ export async function exportVideo(doc: Doc, options: ExportVideoOptions): Promis
       ? {}
       : {
           audio: {
-            codec: "A_OPUS" as const,
+            codec: (container === "mp4" ? "AAC" : "A_OPUS") as "AAC" | "A_OPUS",
             sampleRate: audioTrack.sampleRate,
             numberOfChannels: audioTrack.numberOfChannels,
           },
@@ -509,7 +586,14 @@ export async function exportVideo(doc: Doc, options: ExportVideoOptions): Promis
   const encoderErrors: Error[] = [];
   const reportedCounters: OffscreenVideoCounters[] = [];
   const encoder = (options.createEncoder ?? createWebCodecsEncoder)({
-    config: { codec: "vp8", width, height, bitrate, framerate: fps },
+    config: {
+      codec: videoCodec as "vp8" | `avc1.${string}`,
+      width,
+      height,
+      bitrate,
+      framerate: fps,
+      ...(container === "mp4" ? { avc: { format: "avc" as const } } : {}),
+    },
     output: (chunk, meta) => {
       muxer.addVideoChunk(chunk, meta);
     },
@@ -628,9 +712,13 @@ export async function exportVideo(doc: Doc, options: ExportVideoOptions): Promis
     }
 
     const videoCounters = reportedCounters[0];
+    const mimeType = container === "mp4" ? EXPORT_MP4_MIME_TYPE : EXPORT_MIME_TYPE;
     return {
-      blob: new Blob([buffer], { type: EXPORT_MIME_TYPE }),
-      mimeType: EXPORT_MIME_TYPE,
+      blob: new Blob([buffer], { type: mimeType }),
+      mimeType,
+      container,
+      videoCodec,
+      formatReason: choice.reason,
       framesTotal: frames.length,
       framesEncoded: progress.framesEncoded,
       durationMs: duration,

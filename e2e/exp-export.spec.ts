@@ -28,6 +28,7 @@
  * 这条以后别再踩：**往 `?doc=` 里塞素材一定会在 16KB 处撞墙**，要喂二进制就走拦截或存储。
  */
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 const WIDTH = 1920;
@@ -297,6 +298,20 @@ test("EXP-01 导出 12s 含音频作品：分辨率 / 帧率 / 时长 + 音画�
   expect(exportLine).toContain("dur=");
   expect(exportLine).not.toContain("导出失败");
   expect(exportLine).toMatch(/audio=on:\d+/);
+
+  // `T60 = P-05`：容器必须照实报，且**与文件魔数对得上**——文本说 mp4、文件是 webm
+  // 这种自相矛盾比只说错一次更坏，所以这里两头都读
+  expect(exportLine).toMatch(/container=(?:mp4|webm)/u);
+  const head = readFileSync(file).subarray(0, 12);
+  const isMp4 = head.subarray(4, 8).toString("latin1") === "ftyp";
+  const isWebm = head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3;
+  expect(isMp4 !== isWebm, "产物既不是 MP4 也不是 WebM").toBe(true);
+  expect(exportLine).toContain(isMp4 ? "container=mp4" : "container=webm");
+  // 内嵌 Chromium 148 是开源构建，没有 H.264/AAC：这里必须走降级，且原因必须写出来。
+  // 换句话说，这条同时守"降级路径真的被走了"，不是只守"文本里有 fallback 字样"
+  expect(isWebm, "这份 Chromium 应该编不了 H.264").toBe(true);
+  expect(exportLine).toContain("fallback=");
+  expect(exportLine).toContain("WebM");
   const audioChunks = Number(/audio=on:(\d+)/.exec(exportLine)?.[1] ?? "0");
   // 12s / 20ms = 600 块；末块不足一个窗口时会少一两块，给一点余量
   expect(audioChunks).toBeGreaterThanOrEqual(595);

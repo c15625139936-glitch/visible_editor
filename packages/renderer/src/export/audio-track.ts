@@ -102,9 +102,13 @@ export interface EncodedAudioChunkMetadataLike {
   readonly decoderConfig?: unknown;
 }
 
+/** 音轨编码：WebM 容器要 Opus，MP4 容器要 AAC（`T60 = P-05`） */
+export type AudioCodec = "opus" | "aac";
+
 export interface AudioEncoderInitLike {
   readonly config: {
-    readonly codec: "opus";
+    /** WebCodecs 编码串：`opus` 或 `mp4a.40.2`（AAC-LC） */
+    readonly codec: "opus" | "mp4a.40.2";
     readonly sampleRate: number;
     readonly numberOfChannels: number;
     readonly bitrate: number;
@@ -144,6 +148,12 @@ export interface AudioTrackDeps {
   readonly numberOfChannels?: number | undefined;
   /** 编码分块粒度，默认 20ms（Opus 帧长的整数倍） */
   readonly chunkMs?: number | undefined;
+  /**
+   * 音频编码，默认 `"opus"`（WebM 容器）。
+   * MP4 容器必须传 `"aac"`：MP4 里放不了 Opus（能放，但播放器支持面窄到没法当默认），
+   * 我们只出 `avc1 + mp4a.40.2` 这一种标准组合。
+   */
+  readonly codec?: AudioCodec | undefined;
 }
 
 export interface EncodedAudioChunkWithMeta {
@@ -325,6 +335,7 @@ export async function encodeTimeline(
   const frameCount = pcm.length;
   const chunkMs = deps.chunkMs ?? DEFAULT_CHUNK_MS;
   const chunkFrames = Math.max(1, Math.round((chunkMs * sampleRate) / 1000));
+  const audioCodec: AudioCodec = deps.codec ?? "opus";
   const createEncoder = deps.createEncoder ?? createWebCodecsAudioEncoder;
   const createAudioData = deps.createAudioData ?? createWebCodecsAudioData;
 
@@ -332,7 +343,7 @@ export async function encodeTimeline(
   const failures: Error[] = [];
   const encoder = createEncoder({
     config: {
-      codec: "opus",
+      codec: audioCodec === "aac" ? "mp4a.40.2" : "opus",
       sampleRate,
       numberOfChannels: channels,
       bitrate: AUDIO_BITRATE,

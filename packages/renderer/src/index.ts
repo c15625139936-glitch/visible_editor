@@ -70,7 +70,7 @@ export type {
 } from "./renderToCanvas";
 // T32 阶段 B：导出与层清单换算都必须从入口拿得到（§15.1 / §15.6）。只按源码路径
 // 可用等于没有——消费方（播放页、app）找不到就会在自家再写一遍，正是要防的东西。
-export { exportVideo, ExportCancelledError } from "./export/exporter";
+export { exportVideo, ExportCancelledError, EXPORT_MIME_TYPE, EXPORT_MP4_MIME_TYPE } from "./export/exporter";
 export type {
   ExportAudioOptions,
   ExportAudioStatus,
@@ -78,6 +78,10 @@ export type {
   ExportResult,
   ExportVideoOptions,
 } from "./export/exporter";
+// T60 = P-05：容器决策必须能从入口拿到，否则播放页会自己再写一套"能不能出 MP4"的判断
+export { chooseContainer, probeExportFormat, H264_CODEC_CANDIDATES, AAC_CODEC } from "./export/formats";
+export type { ExportContainer, ExportFormatRequest, ExportFormatSupport } from "./export/formats";
+export { createMp4Muxer } from "./export/mp4";
 export {
   AudioTrackUnavailableError,
   encodeTimeline,
