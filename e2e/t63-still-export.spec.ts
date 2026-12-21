@@ -146,27 +146,39 @@ function makeDoc(): unknown {
 const DOC_PARAM = encodeDoc(makeDoc());
 
 test.describe("T63 导出静帧 PNG", () => {
+  /**
+   * **为什么每次 goto 都带 `waitUntil: "commit"`、且下载监听必须提前挂**：
+   *
+   * 这一页在文档加载过程中就触发下载（`?still=1` 的 effect 在首帧渲染后立刻跑）。
+   * Chromium 遇到"加载中就下载"会把这次导航当成下载而取消文档加载，
+   * 于是 `goto` 默认的 `load` 永远等不到，最终报 `net::ERR_ABORTED`——
+   * 在 Mac 上三个用例就是这么整组挂掉的，而页面本身完全正常（VM 里
+   * headless shell 上同样代码能拿到 `still-t0-640x360.png`）。
+   *
+   * 同理，`waitForEvent("download")` 必须在 `goto` **之前**开始等：
+   * 事件在毫秒级就发完了，等页面可见再去等，等的是一个已经过去的事件。
+   */
   test("① ?still=1 无手势落一张真 PNG：文件名带 t 与尺寸，文件魔数是 PNG", async ({ page }) => {
     test.setTimeout(120_000);
-    await page.goto(`${PLAYER_URL}/?doc=${DOC_PARAM}&still=1`);
+    const downloaded = page.waitForEvent("download", { timeout: 60_000 });
+    await page.goto(`${PLAYER_URL}/?doc=${DOC_PARAM}&still=1`, { waitUntil: "commit" });
+    const download = await downloaded;
+    expect(download.suggestedFilename()).toBe("still-t0-640x360.png");
+
     await expect(page.locator('[data-role="player-error"]')).toHaveCount(0);
     await expect(page.locator('[data-role="player-stage"]')).toBeVisible({ timeout: 20_000 });
-
-    const download = await page.waitForEvent("download", { timeout: 60_000 });
-    expect(download.suggestedFilename()).toBe("still-t0-640x360.png");
 
     // 扩展名是页面自己拼的，不当证据：读产物头 8 字节
     const path = await download.path();
     expect(path, "下载没有落到临时文件").not.toBeNull();
-    const head = (await readFile(path as string)).subarray(0, 8);
-    expect(head.equals(PNG_MAGIC)).toBe(true);
+    const bytes = await readFile(path as string);
+    expect(bytes.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
 
     // 状态行：尺寸 / t / 字节数 / 文件名 四件都在，且字节数与真文件一致
     const line = page.locator('[data-role="player-still"]');
     await expect(line).toContainText("still=640x360 t=0 bytes=");
     await expect(line).toContainText("file=still-t0-640x360.png");
-    const size = (await readFile(path as string)).byteLength;
-    await expect(line).toContainText(`bytes=${String(size)}`);
+    await expect(line).toContainText(`bytes=${String(bytes.byteLength)}`);
   });
 
   test("② `?still=`（值空）不拍：只认 1，不是「有这个参数就拍」", async ({ page }) => {
@@ -175,7 +187,7 @@ test.describe("T63 导出静帧 PNG", () => {
     page.on("download", () => {
       downloads += 1;
     });
-    await page.goto(`${PLAYER_URL}/?doc=${DOC_PARAM}&still=`);
+    await page.goto(`${PLAYER_URL}/?doc=${DOC_PARAM}&still=`, { waitUntil: "commit" });
     await expect(page.locator('[data-role="player-stage"]')).toBeVisible({ timeout: 20_000 });
     await page.waitForTimeout(5_000);
     expect(downloads).toBe(0);
@@ -196,7 +208,7 @@ test.describe("T63 导出静帧 PNG", () => {
       downloads += 1;
     });
 
-    await page.goto(`${PLAYER_URL}/?s=${token}&still=1`);
+    await page.goto(`${PLAYER_URL}/?s=${token}&still=1`, { waitUntil: "commit" });
     await expect(page.locator('[data-role="player-error"]')).toHaveCount(0);
     await expect(page.locator('[data-role="player-stage"]')).toBeVisible({ timeout: 20_000 });
     await expect(page.locator('[data-role="player-still"]')).toContainText(DOWNLOAD_DISABLED);
