@@ -484,6 +484,31 @@ export function EditorProvider({
           downloadAllowed: draft.downloadAllowed,
         });
         if (!res.ok) return res;
+        // 库里回来的形状必须与**请求**一致。缺列 / 旧函数 / 迁移没上时，插入可能"成功"但落到
+        // 另一档（kind 走列默认值 'link'、slug 被丢掉），界面就会首发一条"看着成功、
+        // 其实是另一种分享"的链接。这里不猜也不兜底：把不一致原样报到界面上，
+        // 因为下一步动作完全取决于缺的是哪一列。
+        if (res.data.kind !== draft.kind) {
+          return {
+            ok: false as const,
+            error: {
+              code: "VALIDATION" as const,
+              message:
+                `档位没落库：请求 ${draft.kind}，库里回 ${String(res.data.kind)}` +
+                `（slug=${String(res.data.slug)}、download=${String(res.data.downloadAllowed)}）。` +
+                "多半是本地库没跑 0009 迁移，或 PostgREST 的 schema 缓存没刷新",
+            },
+          };
+        }
+        if (draft.kind === "public" && res.data.slug === null) {
+          return {
+            ok: false as const,
+            error: {
+              code: "VALIDATION" as const,
+              message: "公开页建出来了但库里没有 slug：地址无法拼出，已拒绝把它当成成功",
+            },
+          };
+        }
         return {
           ok: true as const,
           data: {

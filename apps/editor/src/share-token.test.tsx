@@ -74,6 +74,8 @@ function makeTarget(options: {
   readonly version: number;
   /** 库里已存在的生效令牌（`null` = 没有） */
   readonly liveToken?: string | null;
+  /** 让 create 回来的档位与请求不同（模拟 0009 没上：kind 走列默认值 'link'） */
+  readonly forceReturnedKind?: ShareTier;
 }): Harness {
   /** `T61`：建分享现在带档位，这里把 draft 的五个字段全记下来，断言才有依据 */
   const creates: Array<readonly [string, number, number | null, ShareTier, string | null, boolean]> = [];
@@ -97,6 +99,7 @@ function makeTarget(options: {
         draft.slug,
         draft.downloadAllowed,
       ] as const);
+      const returnedKind = options.forceReturnedKind ?? draft.kind;
       return {
         ok: true,
         data: {
@@ -107,8 +110,9 @@ function makeTarget(options: {
           revokedAtMs: null,
           // 回传建令牌时给的到期时刻：界面据此说"有效期至 X"，不是自己另算一遍
           expiresAtMs: draft.expiresAtMs,
-          kind: draft.kind,
-          slug: draft.slug,
+          kind: returnedKind,
+          // 模拟"kind 落到默认值 link"时 slug 也被丢掉
+          slug: returnedKind === "public" ? draft.slug : null,
           downloadAllowed: draft.downloadAllowed,
         },
       };
@@ -394,5 +398,29 @@ describe("T36-c 顶栏分享入口", () => {
     expect(note()).toContain("?p=");
     expect(note()).not.toContain("有效期至");
     expect(prompts[0]).toContain("/?p=");
+  });
+
+  it("⑨ 库里回来的档位与请求不一致：必须报错，不许把另一档当成成功", async () => {
+    // 复现线上现象：请求 public，库里落下的是 link（典型原因：本地库没跑 0009，
+    // kind 列默认值兜住，slug 被丢掉）。这时界面若照常恭喜，用户拿到的是 ?s= 链接，
+    // 却在界面上看到"公开页已生成"。
+    const harness = makeTarget({
+      withShare: true,
+      version: BASELINE,
+      forceReturnedKind: "link",
+    });
+    mountApp(harness.target);
+    await settle();
+
+    await chooseTier("public");
+    await clickShare();
+    await settle();
+
+    expect(note()).toContain("档位没落库");
+    expect(note()).toContain("请求 public");
+    expect(note()).toContain("库里回 link");
+    // 不许把一个 ?s= 链接冒充成公开页地址发出去
+    expect(prompts).toEqual([]);
+    expect(note()).not.toContain("已生成公开页");
   });
 });
