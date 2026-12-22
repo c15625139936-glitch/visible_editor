@@ -38,6 +38,8 @@ import {
 import { L1_ROW_KEY, L3_ROW_KEY, buildTracks, placeBlocks } from "./tracks";
 import type { BlockKind, TimelineBlock, TimelineRow } from "./tracks";
 import { applyDrag } from "./interaction";
+import { marqueeHitIds } from "./batch";
+import type { MarqueeRect } from "./batch";
 import type { BlockMoveIntent, BlockSplitIntent, DragResult } from "./interaction";
 import { collectSnapPoints, splitTimingAt } from "./snap";
 import type { DragMode } from "./snap";
@@ -72,6 +74,13 @@ export interface TimelineProps {
   readonly onAudioRemove?: ((target: AudioRemoveTarget) => void) | undefined;
   /** 单击音频条选中它（TML-10b2 右栏改属性）；不给回调则单击仍是空操作 */
   readonly onAudioSelect?: ((target: AudioRemoveTarget) => void) | undefined;
+  /**
+   * 条块多选（`T-09`）：受控的选中集合（块 id，即 `element` 块用元素 id）。
+   * 不传则组件内部自管（自己框选、自己显示），宿主拿不到。
+   */
+  readonly selectedBlockIds?: readonly string[] | undefined;
+  /** 框选结果变化时回传；不给回调则内部自管 */
+  readonly onBlockSelectionChange?: ((ids: readonly string[]) => void) | undefined;
 }
 
 const LANE_COLUMN_PX = 120;
@@ -322,6 +331,26 @@ export function Timeline(props: TimelineProps): ReactNode {
   const [scrollLeftPx, setScrollLeftPx] = useState(0);
   const [measuredPx, setMeasuredPx] = useState(0);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+
+  /**
+   * 条块多选（`T-09`）。两种模式：
+   * - 宿主给了 `selectedBlockIds`：受控，选中集合在宿主（方框工具条要用它发批量命令）；
+   * - 没给：内部自管，只为"能看到框选结果"，不影响任何既有行为。
+   *
+   * 框选只在**元素块**上生效（`kind === "element"`）：批量平移/对齐改的是
+   * `element.timing`，把场景块、音频块混进同一个选中集合，命中后没命令可发，
+   * 用户只会觉得"选上了但什么都没动"。
+   */
+  const [internalSelected, setInternalSelected] = useState<readonly string[]>([]);
+  const selectedIds = props.selectedBlockIds ?? internalSelected;
+  const selectedSet = new Set(selectedIds);
+  const [marquee, setMarquee] = useState<{ startX: number; startY: number; x: number; y: number } | null>(null);
+
+  const applySelection = (ids: readonly string[]): void => {
+    if (props.onBlockSelectionChange === undefined) setInternalSelected(ids);
+    else props.onBlockSelectionChange(ids);
+  };
 
   useEffect(() => {
     const el = scrollerRef.current;
@@ -604,6 +633,26 @@ export function Timeline(props: TimelineProps): ReactNode {
     });
   };
 
+  /** 内容坐标系里的指针位置（只跟滚动容器内部坐标有关，与页面滚动无关） */
+  const contentPoint = (event: ReactPointerEvent<HTMLDivElement>): { x: number; y: number } => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  };
+
+  /** 参与框选的矩形：只有元素块有批量命令可发 */
+  const marqueeCandidates = (): { id: string; leftPx: number; widthPx: number; topPx: number; heightPx: number }[] =>
+    placed
+      .filter((entry) => entry.block.kind === "element")
+      .map((entry) => ({
+        id: entry.block.id,
+        leftPx: entry.leftPx,
+        widthPx: entry.widthPx,
+        topPx: rowTop(rowIndex.get(entry.block.rowKey) ?? 0) + (ROW_HEIGHT_PX - BLOCK_HEIGHT_PX) / 2,
+        heightPx: BLOCK_HEIGHT_PX,
+      }));
+
+  const hitsOf = (rect: MarqueeRect): string[] => marqueeHitIds(marqueeCandidates(), rect);
+
   return (
     <footer data-role="timeline" style={ROOT_STYLE}>
       <div data-role="timeline-lanes" style={LANE_COLUMN_STYLE}>
@@ -628,11 +677,56 @@ export function Timeline(props: TimelineProps): ReactNode {
         onScroll={handleScroll}
       >
         <div
+          ref={contentRef}
           data-role="timeline-content"
+          data-marquee-active={marquee === null ? undefined : "true"}
           style={{
             position: "relative",
             width: Math.max(msToPx(totalMs, pxPerMs), viewportPx),
             height: rowTop(tracks.rows.length),
+          }}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            const target = event.target as HTMLElement;
+            // 条块与刻度尺各自有指针语义（拖块 / 拖播放头），框选只从空白处开始
+            if (target.closest('[data-role="timeline-block"]') !== null) return;
+            if (target.closest('[data-role="timeline-ruler"]') !== null) return;
+            const point = contentPoint(event);
+            event.currentTarget.setPointerCapture(event.pointerId);
+            setMarquee({ startX: point.x, startY: point.y, x: point.x, y: point.y });
+            applySelection([]);
+          }}
+          onPointerMove={(event) => {
+            if (marquee === null) return;
+            const point = contentPoint(event);
+            const rect: MarqueeRect = {
+              leftPx: marquee.startX,
+              topPx: marquee.startY,
+              rightPx: point.x,
+              bottomPx: point.y,
+            };
+            setMarquee({ startX: marquee.startX, startY: marquee.startY, x: point.x, y: point.y });
+            // 边拖边更新：用户要知道"这一下圈到了哪几个"
+            applySelection(hitsOf(rect));
+          }}
+          onPointerUp={(event) => {
+            if (marquee === null) return;
+            const point = contentPoint(event);
+            applySelection(
+              hitsOf({
+                leftPx: marquee.startX,
+                topPx: marquee.startY,
+                rightPx: point.x,
+                bottomPx: point.y,
+              }),
+            );
+            setMarquee(null);
+            if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+              event.currentTarget.releasePointerCapture(event.pointerId);
+            }
+          }}
+          onPointerCancel={() => {
+            setMarquee(null);
           }}
         >
           <div
@@ -717,6 +811,7 @@ export function Timeline(props: TimelineProps): ReactNode {
                 data-kind={entry.block.kind}
                 data-lane={entry.block.lane}
                 data-audio-id={entry.block.audioId}
+                data-selected={selectedSet.has(entry.block.id) ? "true" : undefined}
                 title={entry.block.label}
                 onClick={() => {
                   // TML-10b2：音频块单击 → 右栏属性（先于场景选中，音频不属于任何元素）
@@ -728,6 +823,10 @@ export function Timeline(props: TimelineProps): ReactNode {
                   ) {
                     onAudioSelect({ sceneId: entry.block.sceneId, audioId: entry.block.audioId });
                     return;
+                  }
+                  // 点到没被框中的块 = 放弃框选（否则选中集合会一直挂着，看不懂它是哪来的）
+                  if (entry.block.kind === "element" && !selectedSet.has(entry.block.id)) {
+                    applySelection([]);
                   }
                   const picked = keyframeRemoveTargetOf(entry.block);
                   if (picked !== null && props.onKeyframeSelect !== undefined) {
@@ -808,6 +907,9 @@ export function Timeline(props: TimelineProps): ReactNode {
                   width: widthPx,
                   cursor: draggable || sceneDraggable ? "grab" : tone.cursor,
                   touchAction: draggable || sceneDraggable ? "none" : undefined,
+                  ...(selectedSet.has(entry.block.id)
+                    ? { outline: "2px solid var(--color-accent)", outlineOffset: "-2px" }
+                    : {}),
                 }}
               >
                 {widthPx >= LABEL_MIN_WIDTH_PX ? entry.block.label : null}
@@ -844,6 +946,22 @@ export function Timeline(props: TimelineProps): ReactNode {
               </div>
             );
           })}
+          {marquee === null ? null : (
+            <div
+              data-role="timeline-marquee"
+              style={{
+                position: "absolute",
+                left: Math.min(marquee.startX, marquee.x),
+                top: Math.min(marquee.startY, marquee.y),
+                width: Math.abs(marquee.x - marquee.startX),
+                height: Math.abs(marquee.y - marquee.startY),
+                border: "1px dashed var(--color-accent)",
+                backgroundColor: "rgba(37, 99, 235, 0.08)",
+                pointerEvents: "none",
+                zIndex: 6,
+              }}
+            />
+          )}
           {dragPreview === null || dragPreview.snappedToMs === null ? null : (
             <div
               data-role="timeline-snap-line"

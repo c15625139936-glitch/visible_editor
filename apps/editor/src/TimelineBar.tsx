@@ -17,7 +17,7 @@
  * 外层保留 `data-role="editor-timelinebar"`：T30 装配冒烟断的是「这个区在不在」，
  * 换内部组件不该顺手把区的标识也换掉——区的存在与组件内部结构是两件事。
  */
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
   Timeline,
@@ -25,6 +25,8 @@ import {
   keyframeAddCommand,
   keyframeRemoveCommand,
   moveIntentToCommands,
+  planAlignTiming,
+  planShiftTiming,
 } from "@repo/editor-ui";
 import type {
   AudioRemoveTarget,
@@ -35,6 +37,8 @@ import type {
 import { uniqueSceneId } from "@repo/editor-core";
 import { useEditor } from "./app-provider.tsx";
 import { planSceneSplit } from "./scene-split.ts";
+import { planElementRemoveMany } from "./element-manage.ts";
+import { planGroupPrune } from "./grouping.ts";
 
 const WRAP_STYLE: CSSProperties = { width: "100%", height: "100%", minWidth: 0 };
 
@@ -119,6 +123,67 @@ export function TimelineBar(): ReactNode {
   );
 
   /**
+   * 条块多选（`T-09`）。选中集合元素是**块 id**（`element:<id>`），批量命令要的是
+   * 元素 id，转换只在这一层做一次；非元素块（场景/音频/关键帧）即使被框到也没有
+   * 对应的批量命令，直接滤掉，而不是让"选上了却没反应"。
+   */
+  const [selectedBlockIds, setSelectedBlockIds] = useState<readonly string[]>([]);
+  const selectedElementIds = selectedBlockIds
+    .filter((id) => id.startsWith("element:"))
+    .map((id) => id.slice("element:".length));
+
+  const onBatchShift = useCallback(
+    (deltaMs: number): void => {
+      if (sceneId === null) return;
+      const plan = planShiftTiming({ doc, sceneId, elementIds: selectedElementIds, deltaMs });
+      if (!plan.ok) {
+        reportCommandError("批量平移条块", plan.reason);
+        return;
+      }
+      // 全部顶在边界时不发命令：这条路径不该往撤销栈里压空步
+      if (plan.commands.length === 0) return;
+      applyDocCommands(plan.commands, "timeline.shift");
+    },
+    [doc, sceneId, selectedElementIds, applyDocCommands, reportCommandError],
+  );
+
+  const onBatchAlign = useCallback(
+    (edge: "start" | "end"): void => {
+      if (sceneId === null) return;
+      const plan = planAlignTiming({ doc, sceneId, elementIds: selectedElementIds, edge });
+      if (!plan.ok) {
+        reportCommandError(edge === "start" ? "起点对齐" : "终点对齐", plan.reason);
+        return;
+      }
+      if (plan.commands.length === 0) return;
+      applyDocCommands(plan.commands, "timeline.align");
+    },
+    [doc, sceneId, selectedElementIds, applyDocCommands, reportCommandError],
+  );
+
+  /**
+   * 批量删除。走的是右栏同一个 `planElementRemoveMany`（锁定判据不漂移），
+   * 并且**先修剪成组名册再删元素**——顺序反了中间态是"组指向已删元素"，schema 直接拒。
+   */
+  const onBatchDelete = useCallback((): void => {
+    if (sceneId === null) return;
+    const scene = doc.scenes.find((item) => item.id === sceneId);
+    if (scene === undefined) return;
+    const plan = planElementRemoveMany({
+      sceneId,
+      elements: scene.elements,
+      elementIds: selectedElementIds,
+    });
+    if (!plan.ok) {
+      reportCommandError("删除选中条块", plan.reason);
+      return;
+    }
+    const prune = planGroupPrune({ scene, removedElementIds: selectedElementIds });
+    const commands = prune === null ? plan.commands : [prune, ...plan.commands];
+    if (applyDocCommands(commands, "timeline.delete")) setSelectedBlockIds([]);
+  }, [doc, sceneId, selectedElementIds, applyDocCommands, reportCommandError]);
+
+  /**
    * 按播放头切当前场景（`SCN-03`）。切点换算、边界拒绝都在 `planSceneSplit`；
    * 跨切点的元素/音频由 `scene.split` 命令自己 点名报出来（它点名更细）。
    *
@@ -153,6 +218,35 @@ export function TimelineBar(): ReactNode {
         <span style={{ fontSize: "var(--font-size-xs, 11px)", opacity: 0.6 }}>
           播放头 {String(playheadMs)}ms
         </span>
+        {selectedElementIds.length === 0 ? (
+          <span data-role="timeline-selection-hint" style={{ fontSize: "var(--font-size-xs, 11px)", opacity: 0.6 }}>
+            在 L2 空白处拖一个框可批量选条块
+          </span>
+        ) : (
+          <span data-role="timeline-selection-bar" style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+            <span style={{ fontSize: "var(--font-size-xs, 11px)", opacity: 0.7 }}>
+              选中 {String(selectedElementIds.length)} 段
+            </span>
+            <button type="button" data-role="timeline-shift-back" title="选中条块整体左移 100ms（逐块夹在场景内）" style={TOOL_BUTTON_STYLE} onClick={() => { onBatchShift(-100); }}>
+              前移 100
+            </button>
+            <button type="button" data-role="timeline-shift-forward" title="选中条块整体右移 100ms（逐块夹在场景内）" style={TOOL_BUTTON_STYLE} onClick={() => { onBatchShift(100); }}>
+              后移 100
+            </button>
+            <button type="button" data-role="timeline-align-start" title="全部起点对齐到最早那个" style={TOOL_BUTTON_STYLE} onClick={() => { onBatchAlign("start"); }}>
+              起点对齐
+            </button>
+            <button type="button" data-role="timeline-align-end" title="全部终点对齐到最晚那个" style={TOOL_BUTTON_STYLE} onClick={() => { onBatchAlign("end"); }}>
+              终点对齐
+            </button>
+            <button type="button" data-role="timeline-delete-selected" title="删除选中的元素（与右栏删除同一条路，含成组名册修剪）" style={TOOL_BUTTON_STYLE} onClick={onBatchDelete}>
+              删除 {String(selectedElementIds.length)}
+            </button>
+            <button type="button" data-role="timeline-clear-selection" title="只清掉框选，不删任何东西" style={TOOL_BUTTON_STYLE} onClick={() => { setSelectedBlockIds([]); }}>
+              取消框选
+            </button>
+          </span>
+        )}
       </div>
       <div style={{ flex: 1, minHeight: 0 }}>
       <Timeline playheadMs={playheadMs} onSeekMs={seekTo}
@@ -164,6 +258,8 @@ export function TimelineBar(): ReactNode {
         onKeyframeSelect={selectKeyframe}
         onAudioRemove={onAudioRemove}
         onAudioSelect={selectAudio}
+        selectedBlockIds={selectedBlockIds}
+        onBlockSelectionChange={setSelectedBlockIds}
       />
       </div>
     </div>

@@ -81,6 +81,14 @@ export {
 } from "./timeline/tracks";
 export { Timeline, type TimelineProps } from "./timeline/Timeline";
 export {
+  marqueeHitIds,
+  planAlignTiming,
+  planShiftTiming,
+  type BatchPlan,
+  type MarqueeCandidate,
+  type MarqueeRect,
+} from "./timeline/batch";
+export {
   audioPatchCommand,
   audioRemoveCommand,
   audioTrimStartCommands,
