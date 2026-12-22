@@ -98,6 +98,12 @@ export const Scene = z
     transition: Transition.optional(),
     /** 成组名册（E-08）。缺席 = 这一幕没有任何组，老文档零迁移 */
     groups: z.array(SceneGroup).max(LIMITS.elementsPerScene).optional(),
+    /**
+     * 时长模式（`T-06`）。`auto` = 由内容算出（最晚退场 + 0.3s 尾白），
+     * 缺席或 `manual` = 作者自己定。缺席就是 manual：老文档零迁移，也不改变
+     * "时长是作者说了算"这个既有心智。
+     */
+    durationMode: z.enum(["auto", "manual"]).optional(),
   })
   .superRefine((scene, ctx) => {
     const elementIds = new Set<string>();

@@ -28,12 +28,13 @@ export type Transform = {
   readonly h: number;
 };
 
-/** 29 个命令 kind（E-03 加 `text.runs`，E-08 加 `group.set`），一律 `<域>.<动作>`（§4，逐字）。 */
+/** 30 个命令 kind（E-03 加 `text.runs`，E-08 加 `group.set`，T-06 加 `scene.durationMode`），一律 `<域>.<动作>`（§4，逐字）。 */
 export type CommandKind =
   | "canvas.set"
   | "audio.add" | "audio.move" | "audio.patch" | "audio.remove" | "audio.trim"
   | "scene.add" | "scene.remove" | "scene.move" | "scene.split"
   | "scene.trim" | "scene.rename" | "scene.duplicate" | "scene.transition"
+  | "scene.durationMode"
   | "element.add" | "element.remove" | "element.reorder"
   | "element.transform" | "element.patch" | "element.flags" | "text.runs"
   | "group.set"
@@ -46,7 +47,7 @@ export const COMMAND_KINDS = [
   "canvas.set",
   "audio.add", "audio.move", "audio.patch", "audio.remove", "audio.trim",
   "scene.add", "scene.remove", "scene.move", "scene.split",
-  "scene.trim", "scene.rename", "scene.duplicate", "scene.transition",
+  "scene.trim", "scene.rename", "scene.duplicate", "scene.transition", "scene.durationMode",
   "element.add", "element.remove", "element.reorder",
   "element.transform", "element.patch", "element.flags", "text.runs",
   "group.set",
@@ -402,6 +403,7 @@ export type DocCommand =
   | SceneRenameCommand
   | SceneDuplicateCommand
   | SceneTransitionCommand
+  | SceneDurationModeCommand
   | ElementAddCommand
   | ElementRemoveCommand
   | ElementReorderCommand
@@ -428,6 +430,20 @@ export type CommandResult =
   | { readonly ok: false; readonly error: CommandFailure };
 
 /** 应用命令的形状契约。实现归 T26 / T27：先 validate 再改，不合法返回 `ok:false`。 */
+/**
+ * 改场景时长模式（`T-06`）。`auto` 之后 `duration` 变成派生值：每次命令落地后
+ * 由 app 层的 `planAutoDurations` 追加一条 `scene.trim` 它。
+ *
+ * 为什么单独一条命令而不是塞进 `scene.transition`：两者正交，混在一起会让
+ * "只想换转场"的操作顺带改时长模式，撤销时也分不开。
+ * 逆：`{ ...command, mode: 原 mode }`（原本没有该字段时逆为 "manual"）。
+ */
+export type SceneDurationModeCommand = {
+  readonly kind: "scene.durationMode";
+  readonly sceneId: string;
+  readonly mode: "auto" | "manual";
+};
+
 export type ApplyCommand = (doc: Doc, command: DocCommand) => CommandResult;
 
 /**

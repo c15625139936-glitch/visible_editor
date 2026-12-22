@@ -30,6 +30,7 @@ import { createShareSlug, shareExpiresAt } from "./share-flow.ts";
 import { isEditableTarget, shortcutIntent } from "./shortcuts.ts";
 import { planElementDuplicateMany, planElementRemoveMany } from "./element-manage.ts";
 import { expandGroupSelection, planGroupPrune } from "./grouping.ts";
+import { planAutoDurations } from "./scene-duration.ts";
 import type {
   AssetPublicUrl,
   AssetSummary,
@@ -756,6 +757,26 @@ export function EditorProvider({
       if (next === from) {
         setCommandError(null);
         return true;
+      }
+      // `T-06` 自动时长收尾：本批命令全部落地后，给 `durationMode: "auto"` 的场景
+      // 补一条 `scene.trim`。放在这里而不是每条命令内部，是因为"最晚退场"是整幕
+      // 的结果——一次删三个元素，中间态算出的时长没有意义。
+      // 走同一个 `applyCommand`、同一条 commit：撤销一次，内容与时长一起回来。
+      for (const follow of planAutoDurations(next)) {
+        const result = applyCommand(next, follow);
+        if (!result.ok) {
+          setCommandError({
+            label,
+            message: result.error.message,
+            kind: result.error.kind,
+            commandKind: follow.kind,
+            elementId: null,
+            commandIndex: null,
+            commandCount: commands.length,
+          });
+          return false;
+        }
+        next = result.doc;
       }
       setCommandError(null);
       store.commit({ doc: next, label });

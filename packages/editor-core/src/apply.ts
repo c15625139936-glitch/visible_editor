@@ -1,7 +1,7 @@
 /**
  * 命令执行层（T26-a）：先校验再改，失败返回 ok:false，绝不抛（D8）。
  *
- * 截至 E-08，`COMMAND_KINDS` 与 `IMPLEMENTED_KINDS` 都是 29 条、`default` 收成 `never`；
+ * 截至 T-06，`COMMAND_KINDS` 与 `IMPLEMENTED_KINDS` 都是 30 条、`default` 收成 `never`；
  * `VALIDATION` 只剩「值域/约束不合法」一类，不再有「未实现」这一类。
  *
  * 值域与跨字段约束一律交给 schema 兜底（Scene.safeParse）：元素时间区间不得
@@ -41,6 +41,7 @@ import type {
   SceneRemoveCommand,
   SceneRenameCommand,
   SceneSplitCommand,
+  SceneDurationModeCommand,
   SceneTransitionCommand,
   SceneTrimCommand,
   KeyframeSetEasingCommand,
@@ -86,6 +87,7 @@ export const IMPLEMENTED_KINDS = [
   "scene.split",
   "scene.trim",
   "scene.transition",
+  "scene.durationMode",
   "text.runs",
 ] as const satisfies readonly CommandKind[];
 
@@ -616,6 +618,28 @@ function applySceneRename(doc: Doc, command: SceneRenameCommand): CommandResult 
  * 转场时长超过场景时长不在这里单独拦：`acceptScene` 跑一次 `Scene.safeParse`，
  * `Scene.superRefine` 会把这条拒掉并给出人话错误（两处都写等于两份校验）。
  */
+/**
+ * 改时长模式（`T-06`）。只写这一个字段：`auto` 之后 `duration` 由 app 层的
+ * `planAutoDurations` 按内容重算，不在命令层算——命令层算的话，同一批里
+ * "先改元素时序、再自动算时长"就要排序，而 app 层本来就有"命令全部落地后
+ * 再统一收尾"的位置。
+ *
+ * 切到 `manual` 时原样保留当前 `duration`：作者看到的画面不变，只是接下来
+ * 可以自己拉长压短。
+ */
+function applySceneDurationMode(doc: Doc, command: SceneDurationModeCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const current = scene.durationMode ?? "manual";
+  if (current === command.mode) return { ok: true, doc };
+  if (command.mode === "manual") {
+    if (scene.durationMode === undefined) return { ok: true, doc };
+    const { durationMode: _dropped, ...rest } = scene;
+    return acceptScene(doc, rest as Scene);
+  }
+  return acceptScene(doc, { ...scene, durationMode: "auto" });
+}
+
 function applySceneTransition(doc: Doc, command: SceneTransitionCommand): CommandResult {
   const scene = doc.scenes.find((item) => item.id === command.sceneId);
   if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
@@ -912,6 +936,8 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applyTextRuns(doc, command);
     case "group.set":
       return applyGroupSet(doc, command);
+    case "scene.durationMode":
+      return applySceneDurationMode(doc, command);
     case "scene.move":
       return applySceneMove(doc, command);
     case "scene.rename":
@@ -943,7 +969,7 @@ export const applyCommand: ApplyCommand = (doc, command) => {
     case "keyframe.setEasing":
       return applyKeyframeSetEasing(doc, command);
     default: {
-      // 29 条 kind 全部落地：本分支已不可达，留作编译期兜底——
+      // 30 条 kind 全部落地：本分支已不可达，留作编译期兜底——
       // 将来新增 kind 忘加 case 时，这一行会直接报 TS 错（command 不是 never）
       const unreachable: never = command;
       return fail("VALIDATION", `命令尚未实现（T26-b / T27）：${String(unreachable)}`);
@@ -958,6 +984,11 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
     const element = scene?.elements.find((item) => item.id === command.elementId);
     if (element === undefined || element.type !== "text") return null;
     return { ...command, runs: element.runs === undefined ? null : element.runs.map((run) => ({ ...run })) };
+  }
+  if (command.kind === "scene.durationMode") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    if (scene === undefined) return null;
+    return { ...command, mode: scene.durationMode ?? "manual" };
   }
   if (command.kind === "group.set") {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);

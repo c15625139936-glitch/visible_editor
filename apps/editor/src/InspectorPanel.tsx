@@ -26,6 +26,7 @@ import { TRANSITION_MAX_MS, TRANSITION_MIN_MS } from "@repo/schema";
 import type { Scene, TransitionKind } from "@repo/schema";
 import { getElementSpec } from "@repo/element-spec";
 import { useEditor } from "./app-provider.tsx";
+import { AUTO_TAIL_MS, contentEndMs } from "./scene-duration.ts";
 
 const PANEL_STYLE: CSSProperties = {
   height: "100%",
@@ -400,6 +401,27 @@ export function InspectorPanel(): ReactNode {
   const sceneSettings = (
     <section data-role="scene-settings" style={SECTION_STYLE}>
       <h3 style={TITLE_STYLE}>场景设置 · {scene.name}</h3>
+      <div style={FIELD_STYLE}>
+        <label htmlFor="scene-duration-mode">时长模式</label>
+        <select
+          id="scene-duration-mode"
+          data-role="scene-duration-mode"
+          value={scene.durationMode ?? "manual"}
+          style={INPUT_STYLE}
+          onChange={(event) => {
+            const mode = event.target.value === "auto" ? "auto" : "manual";
+            applyDocCommands([{ kind: "scene.durationMode", sceneId: scene.id, mode }], "scene.durationMode");
+          }}
+        >
+          <option value="manual">手动</option>
+          <option value="auto">自动</option>
+        </select>
+        <span data-role="scene-duration-hint" style={HINT_STYLE}>
+          {(scene.durationMode ?? "manual") === "auto"
+            ? `自动 = 内容最晚退场 ${String(contentEndMs(scene))}ms + 尾白 ${String(AUTO_TAIL_MS)}ms，当前 ${String(scene.duration)}ms`
+            : `当前 ${String(scene.duration)}ms；拖时间轴场景块右缘可拉长压短`}
+        </span>
+      </div>
       <div style={FIELD_STYLE}>
         <label htmlFor="scene-transition-kind">转场</label>
         <select

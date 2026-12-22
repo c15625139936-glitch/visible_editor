@@ -37,6 +37,7 @@ import type {
 import { uniqueSceneId } from "@repo/editor-core";
 import { useEditor } from "./app-provider.tsx";
 import { planSceneSplit } from "./scene-split.ts";
+import { AUTO_TAIL_MS, manualTrimConfirmText } from "./scene-duration.ts";
 import { planElementRemoveMany } from "./element-manage.ts";
 import { planGroupPrune } from "./grouping.ts";
 
@@ -78,9 +79,28 @@ export function TimelineBar(): ReactNode {
     (intent: BlockMoveIntent): void => {
       const mapped = moveIntentToCommands(doc, intent);
       if (!mapped.ok || mapped.commands.length === 0) return;
+      if (intent.kind === "scene" && intent.mode === "trim-end") {
+        const scene = doc.scenes.find((item) => item.id === intent.sceneId);
+        if (scene === undefined) return;
+        // 自动模式下时长是派生的：拖完立刻被 `planAutoDurations` 算回去，等于白拖。
+        // 与其让用户看到"拖了没反应"，不如直接说清楚该关哪个开关。
+        if ((scene.durationMode ?? "manual") === "auto") {
+          reportCommandError(
+            "改场景时长",
+            `场景 ${scene.name} 是自动时长（内容结束 + ${String(AUTO_TAIL_MS)}ms），拖右缘会被立刻算回去；要手拉请先把「时长模式」切成手动`,
+          );
+          return;
+        }
+        // 压短且会裁到内容 → 二次确认（`T-06`）。加长不弹。
+        const next = Math.round(intent.durationMs);
+        if (next < scene.duration) {
+          const text = manualTrimConfirmText(scene, next);
+          if (text !== null && !window.confirm(text)) return;
+        }
+      }
       applyDocCommands(mapped.commands, "timeline");
     },
-    [doc, applyDocCommands],
+    [doc, applyDocCommands, reportCommandError],
   );
 
   const onKeyframeAdd = useCallback(
