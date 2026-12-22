@@ -29,6 +29,7 @@ import { uniqueElementId } from "@repo/editor-core";
 import { createShareSlug, shareExpiresAt } from "./share-flow.ts";
 import { isEditableTarget, shortcutIntent } from "./shortcuts.ts";
 import { planElementDuplicateMany, planElementRemoveMany } from "./element-manage.ts";
+import { expandGroupSelection, planGroupPrune } from "./grouping.ts";
 import type {
   AssetPublicUrl,
   AssetSummary,
@@ -586,19 +587,52 @@ export function EditorProvider({
     };
   }, [saveTarget]);
 
-  const select = useCallback((id: string | null): void => {
-    setSelectedElementIds(id === null ? [] : [id]);
-  }, []);
+  /**
+   * 选中一律过一遍 `expandGroupSelection`（E-08）：组员全进全出。
+   *
+   * 只扩张、不收缩——取消选中一个成员时整组一起退出（`selectToggle` 里先判断
+   * "这一组是不是已经全在选里"），因为"半个组被选中"是最难解释的状态：
+   * 用户会以为组坏了。取消单个成员的唯一入口是解散组。
+   */
+  const currentScene = useCallback((): Scene | undefined => {
+    const latest = store.getDoc();
+    return latest.scenes.find((item) => item.id === sceneIdRef.current) ?? latest.scenes[0];
+  }, [store]);
 
-  const selectToggle = useCallback((id: string): void => {
-    setSelectedElementIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
-    );
-  }, []);
+  const select = useCallback(
+    (id: string | null): void => {
+      if (id === null) {
+        setSelectedElementIds([]);
+        return;
+      }
+      const scene = currentScene();
+      setSelectedElementIds(scene === undefined ? [id] : expandGroupSelection(scene, [id]));
+    },
+    [currentScene],
+  );
 
-  const selectMany = useCallback((ids: readonly string[]): void => {
-    setSelectedElementIds(ids.slice());
-  }, []);
+  const selectToggle = useCallback(
+    (id: string): void => {
+      const scene = currentScene();
+      const targets = scene === undefined ? [id] : expandGroupSelection(scene, [id]);
+      setSelectedElementIds((prev) => {
+        // 整组已全在选里（或未成组的单选）→ 取消；否则补齐缺的成员
+        if (targets.every((item) => prev.includes(item))) {
+          return prev.filter((item) => !targets.includes(item));
+        }
+        return [...prev, ...targets.filter((item) => !prev.includes(item))];
+      });
+    },
+    [currentScene],
+  );
+
+  const selectMany = useCallback(
+    (ids: readonly string[]): void => {
+      const scene = currentScene();
+      setSelectedElementIds(scene === undefined ? ids.slice() : expandGroupSelection(scene, ids));
+    },
+    [currentScene],
+  );
 
   const selectScene = useCallback((sceneId: string): void => {
     setSelectedSceneId(sceneId);
@@ -794,7 +828,11 @@ export function EditorProvider({
           reportCommandError("删除选中元素", plan.reason);
           return;
         }
-        if (applyDocCommands(plan.commands, "element.remove")) select(null);
+        // 名册先修剪再删元素：`element.remove` 之后场景里还挂着指向已删元素的组
+        // 会被 schema 判非法，整批命令会在中途失败。顺序是硬要求。
+        const prune = planGroupPrune({ scene, removedElementIds: selectedElementIds });
+        const commands = prune === null ? plan.commands : [prune, ...plan.commands];
+        if (applyDocCommands(commands, "element.remove")) select(null);
         return;
       }
 

@@ -3,7 +3,7 @@
  * 动画指向必须存在的元素）都写成 superRefine，不手写 isValid 函数。
  */
 import { z } from "zod";
-import { HexColor, Id, Milliseconds } from "./common";
+import { HexColor, Id, Milliseconds, Timing } from "./common";
 import { LIMITS } from "./constants";
 import { AnimationTrack, Element } from "./element";
 
@@ -56,6 +56,35 @@ export type Transition = z.infer<typeof Transition>;
   fadeOut: Milliseconds.default(0),
 });
 
+/**
+ * 成组（E-08）：**不是元素类型**（CHG-012 已裁决）。组是场景上的一张名册——
+ * 成员是谁、共用哪段进出场窗口，仅此两件事。
+ *
+ * 为什么不是"给元素加个 groupId"：那要改四种元素的 schema，而且"组的窗口"只能
+ * 存在某一个成员身上（谁是组长？级联删除时组长没了组就散了）。名册放场景上，
+ * 组的生命周期与成员元素解耦。
+ *
+ * 为什么还要存每个成员自己的 `timing`：PRD 明确"解散后恢复各自时序"。这个值
+ * 是**成组那一刻的快照**，成组期间不参与渲染，只在解散时写回元素。
+ */
+export const SceneGroup = z.strictObject({
+  id: Id,
+  name: z.string().min(1).max(120).optional(),
+  /** 组共用的进出场窗口；成组期间每个成员元素的 `timing` 都被写成它 */
+  timing: Timing,
+  /** 成员名册：至少要两个元素才叫"组"，每个带着自己成组前的时序 */
+  members: z
+    .array(
+      z.strictObject({
+        elementId: Id,
+        timing: Timing,
+      }),
+    )
+    .min(2)
+    .max(LIMITS.elementsPerScene),
+});
+export type SceneGroup = z.infer<typeof SceneGroup>;
+
 export const Scene = z
   .strictObject({
     id: Id,
@@ -67,6 +96,8 @@ export const Scene = z
     animations: z.array(AnimationTrack).max(LIMITS.animationsPerScene).default([]),
     /** 缺席 = 不转场（与 `kind: "none"` 等价，老文档零迁移） */
     transition: Transition.optional(),
+    /** 成组名册（E-08）。缺席 = 这一幕没有任何组，老文档零迁移 */
+    groups: z.array(SceneGroup).max(LIMITS.elementsPerScene).optional(),
   })
   .superRefine((scene, ctx) => {
     const elementIds = new Set<string>();
@@ -129,6 +160,50 @@ export const Scene = z
           path: ["animations", index, "targetId"],
         });
       }
+    });
+
+    // 成组名册（E-08）：组 id 唯一、窗口落在场景内、成员必须存在且只能属于一个组。
+    // 最后这条最容易漏：一个元素进了两个组，解散其中任一个都会把它的时序写回旧值，
+    // 而另一个组还以为它归自己——两份记录互相打脸，必须从 schema 就挡住。
+    const groupIds = new Set<string>();
+    const groupOfElement = new Map<string, string>();
+    (scene.groups ?? []).forEach((group, groupIndex) => {
+      if (groupIds.has(group.id)) {
+        ctx.addIssue({
+          code: "custom",
+          message: `组 id 重复：${group.id}`,
+          path: ["groups", groupIndex, "id"],
+        });
+      }
+      groupIds.add(group.id);
+
+      const groupEnd = group.timing.start + group.timing.duration;
+      if (group.timing.start >= scene.duration || groupEnd > scene.duration) {
+        ctx.addIssue({
+          code: "custom",
+          message: `组 ${group.id} 的时间区间 ${group.timing.start}–${groupEnd}ms 超出场景时长 ${scene.duration}ms`,
+          path: ["groups", groupIndex, "timing"],
+        });
+      }
+
+      group.members.forEach((member, memberIndex) => {
+        if (!elementIds.has(member.elementId)) {
+          ctx.addIssue({
+            code: "custom",
+            message: `组 ${group.id} 指向不存在的元素：${member.elementId}`,
+            path: ["groups", groupIndex, "members", memberIndex, "elementId"],
+          });
+        }
+        const owner = groupOfElement.get(member.elementId);
+        if (owner !== undefined) {
+          ctx.addIssue({
+            code: "custom",
+            message: `元素 ${member.elementId} 同时属于组 ${owner} 与组 ${group.id}：解散任一组都会把它的时序写回旧值`,
+            path: ["groups", groupIndex, "members", memberIndex, "elementId"],
+          });
+        }
+        groupOfElement.set(member.elementId, group.id);
+      });
     });
   });
 

@@ -15,7 +15,7 @@
  * - D7 无会话态：命令不含 selection / playhead / 视图缩放。
  * - D8 校验前置：`ApplyCommand` 返回 `CommandResult`，失败 `ok:false`，不抛。
  */
-import type { AnimatableProperty, AudioCue, Doc, Element, Scene, TextElement } from "@repo/schema";
+import type { AnimatableProperty, AudioCue, Doc, Element, Scene, SceneGroup, TextElement } from "@repo/schema";
 
 /** schema 的关键帧类型。不直接写 `Keyframe`——lib.dom 有同名全局接口（T26-c1 首跑撞上） */
 type SchemaKeyframe = Scene["animations"][number]["keyframes"][number];
@@ -28,7 +28,7 @@ export type Transform = {
   readonly h: number;
 };
 
-/** 28 个命令 kind（E-03 加 `text.runs`），一律 `<域>.<动作>`（§4，逐字）。 */
+/** 29 个命令 kind（E-03 加 `text.runs`，E-08 加 `group.set`），一律 `<域>.<动作>`（§4，逐字）。 */
 export type CommandKind =
   | "canvas.set"
   | "audio.add" | "audio.move" | "audio.patch" | "audio.remove" | "audio.trim"
@@ -36,6 +36,7 @@ export type CommandKind =
   | "scene.trim" | "scene.rename" | "scene.duplicate" | "scene.transition"
   | "element.add" | "element.remove" | "element.reorder"
   | "element.transform" | "element.patch" | "element.flags" | "text.runs"
+  | "group.set"
   | "keyframe.add" | "keyframe.remove" | "keyframe.move" | "keyframe.setValue"
   | "keyframe.setEasing"
   | "animation.add" | "animation.remove";
@@ -48,6 +49,7 @@ export const COMMAND_KINDS = [
   "scene.trim", "scene.rename", "scene.duplicate", "scene.transition",
   "element.add", "element.remove", "element.reorder",
   "element.transform", "element.patch", "element.flags", "text.runs",
+  "group.set",
   "keyframe.add", "keyframe.remove", "keyframe.move", "keyframe.setValue",
   "keyframe.setEasing",
   "animation.add", "animation.remove",
@@ -293,6 +295,24 @@ export type ElementFlagsCommand = {
   readonly hidden?: boolean;
 };
 
+/**
+ * 整场成组名册的替换（E-08）。**整数组写**，不做增量：一个场景的组通常只有个位数，
+ * 而增量命令（`group.add` / `group.member.add`…）会让"解散"变成一长串微命令，
+ * 撤销要按十几次才回到成组前。
+ *
+ * 为什么组不单独出现在元素上：见 schema `SceneGroup` 上方注释（CHG-012：`group`
+ * 不是元素类型）。组只解释"这些元素共用一段进出场"，真正的时序仍写在每个元素上，
+ * 所以渲染器、引擎、导出管线全都不认识"组"这个概念。
+ *
+ * 传空数组 = 这一幕没有组（`groups` 键会被删掉，而不是留一个 `[]`）。
+ * 逆：`{ ...command, groups: 原数组 }`（原本没有 `groups` 键时逆为 `[]`）。
+ */
+export type GroupSetCommand = {
+  readonly kind: "group.set";
+  readonly sceneId: string;
+  readonly groups: readonly SceneGroup[];
+};
+
 /* ------------------------------------------------------------------ *
  * 动画轨（2）
  * ------------------------------------------------------------------ */
@@ -389,6 +409,7 @@ export type DocCommand =
   | ElementPatchCommand
   | ElementFlagsCommand
   | TextRunsCommand
+  | GroupSetCommand
   | KeyframeAddCommand
   | KeyframeRemoveCommand
   | KeyframeMoveCommand

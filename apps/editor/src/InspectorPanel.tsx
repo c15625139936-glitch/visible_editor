@@ -45,6 +45,13 @@ import {
   planElementRemoveMany,
   planTextElementAdd,
 } from "./element-manage.ts";
+import {
+  nextGroupId,
+  planGroupCreate,
+  planGroupDissolve,
+  planGroupPrune,
+  planGroupRetime,
+} from "./grouping.ts";
 import { ArrangeBar } from "./ArrangeBar.tsx";
 import { TextRichSection } from "./TextRichSection.tsx";
 import {
@@ -539,11 +546,151 @@ export function InspectorPanel(): ReactNode {
    * 否则 Ctrl+Z 一次只回来一块。
    */
   if (selectedElementIds.length > 1) {
+    /**
+     * 组区块（E-08）。三种状态，各自对应一个真实需求：
+     * - 选中的正好就是某个组 → 显示组窗口（起点/时长）+ 解散；
+     * - 选中的元素互相独立 → 显示"成组"；
+     * - 选中里掺了别的组成员 → 显示"成组"但禁用，并说清是哪个元素挡住了。
+     *
+     * 不做"选中整组 + 多选别的也能改组"：那种情况下改组的语义是"把新元素加进组"，
+     * 加成员要走"解散后重成组"，否则名册里的旧时序快照会被覆盖，解散就回不去了。
+     */
+    const groupOfSelection = (scene.groups ?? []).find((group) =>
+      group.members.some((member) => selectedElementIds.includes(member.elementId)),
+    );
+    const wholeGroup =
+      groupOfSelection !== undefined &&
+      groupOfSelection.members.length === selectedElementIds.length &&
+      groupOfSelection.members.every((member) => selectedElementIds.includes(member.elementId));
+    const blockedByOtherGroup =
+      groupOfSelection !== undefined &&
+      !wholeGroup &&
+      groupOfSelection.members.some((member) => selectedElementIds.includes(member.elementId));
+
+    const groupSection = (
+      <section
+        data-role="element-group-section"
+        style={{ borderBottom: "var(--border-width) solid var(--color-border)", paddingBottom: "var(--space-2)" }}
+      >
+        {wholeGroup && groupOfSelection !== undefined ? (
+          <>
+            <h3 data-role="element-group-title" style={{ fontSize: "var(--font-size-sm)", margin: "0 0 var(--space-2)" }}>
+              组 · {String(groupOfSelection.members.length)} 个元素共用进出场
+            </h3>
+            <div style={FIELD_STYLE}>
+              <label htmlFor="group-start">组起点 ms</label>
+              <input
+                id="group-start"
+                data-role="group-start"
+                key={`gs:${groupOfSelection.id}:${String(groupOfSelection.timing.start)}`}
+                type="number"
+                min="0"
+                step="10"
+                defaultValue={String(groupOfSelection.timing.start)}
+                style={INPUT_STYLE}
+                onBlur={(event) => {
+                  const plan = planGroupRetime({
+                    scene,
+                    groupId: groupOfSelection.id,
+                    timing: { start: Number(event.target.value), duration: groupOfSelection.timing.duration },
+                  });
+                  if (!plan.ok) {
+                    reportCommandError("改组进出场", plan.reason);
+                    return;
+                  }
+                  applyDocCommands(plan.commands, "group.retime");
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.currentTarget.blur();
+                }}
+              />
+            </div>
+            <div style={FIELD_STYLE}>
+              <label htmlFor="group-duration">组时长 ms</label>
+              <input
+                id="group-duration"
+                data-role="group-duration"
+                key={`gd:${groupOfSelection.id}:${String(groupOfSelection.timing.duration)}`}
+                type="number"
+                min="1"
+                step="10"
+                defaultValue={String(groupOfSelection.timing.duration)}
+                style={INPUT_STYLE}
+                onBlur={(event) => {
+                  const plan = planGroupRetime({
+                    scene,
+                    groupId: groupOfSelection.id,
+                    timing: { start: groupOfSelection.timing.start, duration: Number(event.target.value) },
+                  });
+                  if (!plan.ok) {
+                    reportCommandError("改组进出场", plan.reason);
+                    return;
+                  }
+                  applyDocCommands(plan.commands, "group.retime");
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.currentTarget.blur();
+                }}
+              />
+            </div>
+            <button
+              type="button"
+              data-role="group-dissolve"
+              title="解散后每个成员回到成组那一刻的时序"
+              style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+              onClick={() => {
+                const plan = planGroupDissolve({ scene, groupId: groupOfSelection.id });
+                if (!plan.ok) {
+                  reportCommandError("解散组", plan.reason);
+                  return;
+                }
+                applyDocCommands(plan.commands, "group.dissolve");
+              }}
+            >
+              解散组
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              data-role="element-group-create"
+              disabled={blockedByOtherGroup}
+              title={
+                blockedByOtherGroup
+                  ? "选中里有元素已在别的组，先解散那个组"
+                  : "成组后点其中任一成员会选中整组；组内元素共用一段进出场"
+              }
+              style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+              onClick={() => {
+                const plan = planGroupCreate({
+                  scene,
+                  elementIds: selectedElementIds,
+                  groupId: nextGroupId(scene),
+                });
+                if (!plan.ok) {
+                  reportCommandError("成组", plan.reason);
+                  return;
+                }
+                applyDocCommands(plan.commands, "group.create");
+              }}
+            >
+              成组 {String(selectedElementIds.length)} 个
+            </button>
+            <p data-role="element-group-hint" style={EMPTY_STYLE}>
+              成组只改时间：组内元素共用一段进出场，位置仍各自独立（要对齐用上面的对齐按钮）。
+            </p>
+          </>
+        )}
+      </section>
+    );
+
     return (
       <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
         <section style={{ ...SECTION_STYLE, borderBottom: "var(--border-width) solid var(--color-border)" }}>
           <ArrangeBar />
         </section>
+        {groupSection}
         <section
           data-role="element-actions-many"
           style={{ display: "flex", gap: "var(--space-2)", paddingBottom: "var(--space-2)" }}
@@ -563,8 +710,11 @@ export function InspectorPanel(): ReactNode {
                 reportCommandError("批量删除元素", plan.reason);
                 return;
               }
+              // 先把组名册修剪好再删：否则场景里会短暂存在"组指向已删元素"，schema 直接拒绝
+              const prune = planGroupPrune({ scene, removedElementIds: selectedElementIds });
+              const commands = prune === null ? plan.commands : [prune, ...plan.commands];
               // 删完清空选中：右栏还指着已删元素会显示上一次的快照
-              if (applyDocCommands(plan.commands, "element.remove")) select(null);
+              if (applyDocCommands(commands, "element.remove")) select(null);
             }}
           >
             删除 {String(selectedElementIds.length)} 个

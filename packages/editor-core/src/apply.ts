@@ -1,7 +1,7 @@
 /**
  * 命令执行层（T26-a）：先校验再改，失败返回 ok:false，绝不抛（D8）。
  *
- * 截至 E-03，`COMMAND_KINDS` 与 `IMPLEMENTED_KINDS` 都是 28 条、`default` 收成 `never`；
+ * 截至 E-08，`COMMAND_KINDS` 与 `IMPLEMENTED_KINDS` 都是 29 条、`default` 收成 `never`；
  * `VALIDATION` 只剩「值域/约束不合法」一类，不再有「未实现」这一类。
  *
  * 值域与跨字段约束一律交给 schema 兜底（Scene.safeParse）：元素时间区间不得
@@ -9,7 +9,7 @@
  * 本层再写一遍只会形成两套口径。
  */
 import { AudioCue, Canvas, LIMITS, Scene } from "@repo/schema";
-import type { AnimatableProperty, Doc, Element } from "@repo/schema";
+import type { AnimatableProperty, Doc, Element, SceneGroup } from "@repo/schema";
 import type {
   AnimationAddCommand,
   AnimationRemoveCommand,
@@ -29,6 +29,7 @@ import type {
   ElementRemoveCommand,
   ElementReorderCommand,
   ElementTransformCommand,
+  GroupSetCommand,
   InvertCommand,
   KeyframeAddCommand,
   KeyframeMoveCommand,
@@ -71,6 +72,7 @@ export const IMPLEMENTED_KINDS = [
   "element.remove",
   "element.reorder",
   "element.transform",
+  "group.set",
   "keyframe.add",
   "keyframe.move",
   "keyframe.remove",
@@ -402,6 +404,73 @@ function applyTextRuns(doc: Doc, command: TextRunsCommand): CommandResult {
   const elements = scene.elements.slice();
   elements[index] = next;
   return acceptScene(doc, { ...scene, elements });
+}
+
+/**
+ * 换掉整场的组名册（E-08）。三件必须在这里挡住的事：
+ * 1. 成员元素不存在 —— schema 的 superRefine 也查，但那里报"场景校验失败"，
+ *    面板拿不到"是哪个元素"；这里给出一条能直接显示给用户的句子；
+ * 2. 同一元素进两个组 —— 同上，提前挡；
+ * 3. 与现值完全相同 —— 返回同一个 doc，不产生空历史步。
+ */
+function applyGroupSet(doc: Doc, command: GroupSetCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+
+  const elementIds = new Set(scene.elements.map((element) => element.id));
+  const owners = new Map<string, string>();
+  for (const group of command.groups) {
+    for (const member of group.members) {
+      if (!elementIds.has(member.elementId)) {
+        return fail("NOT_FOUND", `组 ${group.id} 的成员元素不存在：${member.elementId}`);
+      }
+      const owner = owners.get(member.elementId);
+      if (owner !== undefined) {
+        return fail("VALIDATION", `元素 ${member.elementId} 同时属于组 ${owner} 与组 ${group.id}`);
+      }
+      owners.set(member.elementId, group.id);
+    }
+  }
+
+  const next = command.groups.map((group) => ({ ...group, members: group.members.map((member) => ({ ...member })) }));
+  const current = scene.groups ?? [];
+  if (sameGroups(current, next)) return { ok: true, doc };
+
+  if (next.length === 0) {
+    const { groups: _dropped, ...rest } = scene;
+    return acceptScene(doc, rest as Scene);
+  }
+  return acceptScene(doc, { ...scene, groups: next });
+}
+
+function sameGroups(a: readonly SceneGroup[], b: readonly SceneGroup[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (left === undefined || right === undefined) return false;
+    if (left.id !== right.id || left.name !== right.name) return false;
+    if (
+      left.timing.start !== right.timing.start ||
+      left.timing.duration !== right.timing.duration
+    ) {
+      return false;
+    }
+    if (left.members.length !== right.members.length) return false;
+    for (let j = 0; j < left.members.length; j += 1) {
+      const lm = left.members[j];
+      const rm = right.members[j];
+      if (lm === undefined || rm === undefined) return false;
+      if (
+        lm.elementId !== rm.elementId ||
+        lm.timing.start !== rm.timing.start ||
+        lm.timing.duration !== rm.timing.duration
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function applyAnimationAdd(doc: Doc, command: AnimationAddCommand): CommandResult {
@@ -841,6 +910,8 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applyElementFlags(doc, command);
     case "text.runs":
       return applyTextRuns(doc, command);
+    case "group.set":
+      return applyGroupSet(doc, command);
     case "scene.move":
       return applySceneMove(doc, command);
     case "scene.rename":
@@ -872,7 +943,7 @@ export const applyCommand: ApplyCommand = (doc, command) => {
     case "keyframe.setEasing":
       return applyKeyframeSetEasing(doc, command);
     default: {
-      // 28 条 kind 全部落地：本分支已不可达，留作编译期兜底——
+      // 29 条 kind 全部落地：本分支已不可达，留作编译期兜底——
       // 将来新增 kind 忘加 case 时，这一行会直接报 TS 错（command 不是 never）
       const unreachable: never = command;
       return fail("VALIDATION", `命令尚未实现（T26-b / T27）：${String(unreachable)}`);
@@ -887,6 +958,11 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
     const element = scene?.elements.find((item) => item.id === command.elementId);
     if (element === undefined || element.type !== "text") return null;
     return { ...command, runs: element.runs === undefined ? null : element.runs.map((run) => ({ ...run })) };
+  }
+  if (command.kind === "group.set") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    if (scene === undefined) return null;
+    return { ...command, groups: scene.groups === undefined ? [] : scene.groups.map((group) => ({ ...group })) };
   }
   if (command.kind === "audio.add") {
     return { kind: "audio.remove", sceneId: command.sceneId, cueId: command.cue.id };
