@@ -36,6 +36,8 @@ const PANEL_STYLE: CSSProperties = {
 };
 
 import {
+  SHAPE_LABELS,
+  planShapeElementAdd,
   planElementDuplicate,
   planElementDuplicateMany,
   planElementLock,
@@ -485,6 +487,45 @@ export function InspectorPanel(): ReactNode {
             >
               新建文本
             </button>
+            {/*
+              形状（E-06）：三个按钮而不是一个"形状"下拉 —— 选项只有三个，
+              少一次点击就少一次"我到底加了个什么"的犹豫。
+              data-role 带上种类，e2e 可以直接点"矩形"。
+            */}
+            <div style={{ display: "flex", gap: "var(--space-2)", marginTop: "var(--space-2)" }}>
+              {(["rect", "ellipse", "line"] as const).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  data-role={`element-add-shape-${kind}`}
+                  style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+                  onClick={() => {
+                    const plan = planShapeElementAdd({
+                      sceneId: scene.id,
+                      elementId: uniqueElementId(scene, kind),
+                      kind,
+                      sceneDurationMs: scene.duration,
+                      elements: scene.elements,
+                    });
+                    if (!plan.ok) {
+                      reportCommandError(`新建${SHAPE_LABELS[kind]}`, plan.reason);
+                      return;
+                    }
+                    // 与新建文本同一条路：加完立刻选中，用户下一步就是调填充/位置
+                    if (
+                      applyDocCommands(
+                        [{ kind: "element.add", sceneId: scene.id, element: plan.element }],
+                        "element.add",
+                      )
+                    ) {
+                      select(plan.element.id);
+                    }
+                  }}
+                >
+                  {SHAPE_LABELS[kind]}
+                </button>
+              ))}
+            </div>
           </div>
         ) : null}
       </aside>

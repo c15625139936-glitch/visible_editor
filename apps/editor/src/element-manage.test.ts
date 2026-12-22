@@ -6,7 +6,7 @@
  * 新元素比场景还长（"新建了却只显示一半"）。
  */
 import { describe, expect, it } from "vitest";
-import { LIMITS } from "@repo/schema";
+import { Element, LIMITS } from "@repo/schema";
 import type { TextElement } from "@repo/schema";
 import {
   ELEMENT_NAME_MAX,
@@ -16,6 +16,7 @@ import {
   planElementLock,
   planElementRemove,
   planElementRemoveMany,
+  planShapeElementAdd,
   planTextElementAdd,
 } from "./element-manage.ts";
 
@@ -247,5 +248,64 @@ describe("多选批量复制（ELM-04）", () => {
 
   it("空选中拒绝", () => {
     expect(planElementDuplicateMany({ elements: two, elementIds: [], nextId: () => "c" }).ok).toBe(false);
+  });
+});
+
+describe("新建形状（E-06）", () => {
+  const base = { sceneId: "s1", elementId: "sh9", sceneDurationMs: 3000, elements: [] as const };
+
+  it("矩形/椭圆是 20%×20% 的居中色块，直线是 60%×2% 的横条", () => {
+    const rect = planShapeElementAdd({ ...base, kind: "rect" });
+    const ellipse = planShapeElementAdd({ ...base, kind: "ellipse" });
+    const line = planShapeElementAdd({ ...base, kind: "line" });
+    expect(rect.ok && ellipse.ok && line.ok).toBe(true);
+    if (!rect.ok || !ellipse.ok || !line.ok) return;
+    expect(rect.element.transform).toEqual({ x: 0.4, y: 0.4, width: 0.2, height: 0.2, rotation: 0 });
+    expect(ellipse.element.transform).toEqual(rect.element.transform);
+    expect(line.element.transform).toEqual({ x: 0.2, y: 0.5, width: 0.6, height: 0.02, rotation: 0 });
+  });
+
+  it("新建出来是纯色，且渐变参数已就位但两端同色（切到渐变那一瞬不跳色）", () => {
+    const plan = planShapeElementAdd({ ...base, kind: "rect" });
+    if (!plan.ok) return;
+    expect(plan.element.fillMode).toBe("solid");
+    expect(plan.element.gradient).toEqual({ type: "linear", angle: 0, from: "#3B82F6", to: "#3B82F6" });
+    expect(plan.element.fill).toBe("#3B82F6");
+    // 名字与形状一一对应，图层面板里一眼认得出
+    expect(plan.element.name).toBe("矩形");
+    expect(plan.element.shape).toBe("rect");
+  });
+
+  it("铺满整幕、落在最上层、默认未锁定未隐藏", () => {
+    const plan = planShapeElementAdd({ ...base, kind: "ellipse", elements: [{ zIndex: 7 }] });
+    if (!plan.ok) return;
+    expect(plan.element).toMatchObject({
+      id: "sh9",
+      type: "shape",
+      timing: { start: 0, duration: 3000 },
+      zIndex: 8,
+      locked: false,
+      hidden: false,
+      radius: 0,
+    });
+  });
+
+  it("元素数到上限拒绝，理由带数字", () => {
+    const many = Array.from({ length: LIMITS.elementsPerScene }, () => ({ zIndex: 0 }));
+    const plan = planShapeElementAdd({ ...base, kind: "rect", elements: many });
+    expect(plan.ok).toBe(false);
+    if (!plan.ok) expect(plan.reason).toContain(String(LIMITS.elementsPerScene));
+  });
+
+  it("场景时长为 0 也给 1ms（Timing.duration 有下限）", () => {
+    const plan = planShapeElementAdd({ ...base, kind: "line", sceneDurationMs: 0 });
+    if (!plan.ok) return;
+    expect(plan.element.timing.duration).toBe(1);
+  });
+
+  it("造出来的元素能过 schema（radius 这类 default 不靠解析时补）", () => {
+    const plan = planShapeElementAdd({ ...base, kind: "rect" });
+    if (!plan.ok) return;
+    expect(Element.safeParse(plan.element).success).toBe(true);
   });
 });

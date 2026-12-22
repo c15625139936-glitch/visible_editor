@@ -354,6 +354,7 @@ describe("when 过滤", () => {
       "shape",
       "opacity",
       "radius",
+      "fillMode",
       "fill",
       "locked",
       "hidden",
@@ -366,6 +367,7 @@ describe("when 过滤", () => {
       "transform.rotation",
       "shape",
       "opacity",
+      "fillMode",
       "fill",
       "stroke.color",
       "stroke.width",
@@ -453,6 +455,34 @@ describe("when 过滤", () => {
   });
 });
 
+describe("形状渐变（E-06a）", () => {
+  const glyph = (fillMode: "solid" | "gradient") =>
+    createElement(
+      "shape",
+      { shape: "rect", fillMode, gradient: { type: "linear", angle: 45, from: "#3B82F6", to: "#9333EA" } },
+      { id: `el-shape-${fillMode}` },
+    );
+
+  it("纯色模式只露「填充色」，渐变四行全收起来", () => {
+    const markup = markupOf(glyph("solid"), "shape");
+    expect(markup).toContain("填充方式");
+    expect(markup).toContain("填充色");
+    expect(markup).not.toContain("渐变起点色");
+    expect(markup).not.toContain("渐变角度");
+  });
+
+  it("渐变模式换成 from / to / 角度三行，纯色那一行收起", () => {
+    const markup = markupOf(glyph("gradient"), "shape");
+    expect(markup).toContain("渐变类型");
+    expect(markup).toContain("渐变起点色");
+    expect(markup).toContain("渐变终点色");
+    expect(markup).toContain("渐变角度");
+    expect(markup).not.toContain("填充色");
+    // 角度是滑块，0–359 的范围由 schema 说了算，面板不能自己编一对数
+    expect(markup).toContain('max="359"');
+  });
+});
+
 describe("控件映射", () => {
   it("七种原语 + asset 降级各按 control 出现，asset 是只读 Input", () => {
     const expectedCounts: Record<(typeof TYPES)[number], Record<FieldControl, number>> = {
@@ -460,7 +490,8 @@ describe("控件映射", () => {
       video: { number: 5, slider: 5, text: 0, textarea: 0, color: 0, select: 1, switch: 4, asset: 2 },
       image: { number: 8, slider: 3, text: 0, textarea: 1, color: 1, select: 1, switch: 2, asset: 1 },
       text: { number: 6, slider: 3, text: 1, textarea: 1, color: 1, select: 2, switch: 4, asset: 0 },
-      shape: { number: 4, slider: 4, text: 0, textarea: 0, color: 2, select: 1, switch: 2, asset: 0 },
+      // E-06a：「填充方式」是第二个下拉；SHAPE_FULL 是纯色模式，渐变四行被 when 藏掉
+      shape: { number: 4, slider: 4, text: 0, textarea: 0, color: 2, select: 2, switch: 2, asset: 0 },
     };
     const seen = new Set<FieldControl>();
     for (const type of TYPES) {
@@ -672,6 +703,6 @@ describe("未注册类型", () => {
     // 反向：注册过的类型不抛，且真的画出东西来（不是抛习惯了连正常路径一起红）
     const markup = markupOf(SHAPE, "shape");
     expect(markup).toContain('data-role="ui-inspector"');
-    expect(countOccurrences(markup, 'data-role="ui-inspector-field"')).toBe(11);
+    expect(countOccurrences(markup, 'data-role="ui-inspector-field"')).toBe(12);
   });
 });

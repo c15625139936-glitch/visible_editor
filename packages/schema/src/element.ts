@@ -191,11 +191,45 @@ const VideoElement = z.strictObject({
   mediaOut: Milliseconds.optional(),
 });
 
+/**
+ * 线性渐变（E-06a）。**只有两个停靠点，且是 `from` / `to` 两个字段而不是数组**。
+ *
+ * 为什么不是 `stops: [{offset, color}]`：`element-spec` 的 G1 一致性门禁
+ * （`consistency.ts` / CHG-018）要把 schema 递归展开成"面板字段点分路径"，
+ * 遇到数组或"字符串 | 对象"的混合 union 一律 fail-closed 抛错——它无法把
+ * "数组第 0 项"映射成面板上的一行。两色已经覆盖 E-06 的三类用法
+ * （色块、分隔、遮罩）；多色停靠点要连带改门禁的展开规则，另起一刀。
+ *
+ * `angle` 是**人能讲清楚的角度**：0 = 从左到右，顺时针增大，取值 0–359。
+ * CSS 的 `0deg` 是"朝上"，所以 `linear-gradient` 里要 +90——这个换算只发生在
+ * 渲染器一处（`shape.tsx` 的 `gradientPaint`），schema 里不存 CSS 的实现细节。
+ */
+export const LinearGradient = z.strictObject({
+  // 只有线性一种也用 enum：面板的"渐变类型"下拉要与 schema 的有穷值集合对齐（G2），
+  // 而 z.literal 不是有穷值集合；将来加径向只需扩这一个数组
+  type: z.enum(["linear"]),
+  angle: z.number().int().min(0).max(359).default(0),
+  from: HexColor,
+  to: HexColor,
+});
+
 const ShapeElement = z.strictObject({
   ...baseFields,
   type: z.literal("shape"),
   shape: z.enum(["rect", "ellipse", "line"]),
+  /**
+   * 填充方式（E-06a）。**缺席 = 纯色**，老文档照旧渲染，不需要迁移。
+   *
+   * 为什么要有这个开关，而不是"有 `gradient` 就当渐变"：
+   * 面板需要一个能表达"关掉渐变"的字段。靠删掉 `gradient` 表达的话，
+   * 用户切回纯色再切回来，辛苦调好的角度和两端颜色全丢；撤销栈里也只会留下
+   * "删了哪个键"这种说不清楚的记录。
+   */
+  fillMode: z.enum(["solid", "gradient"]).optional(),
+  /** 纯色填充。`fillMode` 为 `gradient` 时留着，好让切回纯色时颜色还在 */
   fill: HexColor.optional(),
+  /** 渐变填充；只有 `fillMode === "gradient"` 时才参与绘制 */
+  gradient: LinearGradient.optional(),
   stroke: z
     .strictObject({
       color: HexColor,
@@ -203,6 +237,16 @@ const ShapeElement = z.strictObject({
     })
     .optional(),
   radius: z.number().min(0).max(1).default(0),
+}).superRefine((element, ctx) => {
+  // fail-closed：说了要渐变却没有渐变参数，画出来就是一块空白——宁可拒绝写入，
+  // 也不留一份"存得进库、显示不出来"的文档。
+  if (element.fillMode === "gradient" && element.gradient === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["gradient"],
+      message: "填充方式选了渐变，但缺少 gradient（from / to 两个颜色）",
+    });
+  }
 });
 
 export const Element = z.discriminatedUnion("type", [
@@ -219,6 +263,7 @@ export type TextRun = z.infer<typeof TextRun>;
 export type ImageElement = z.infer<typeof ImageElement>;
 export type VideoElement = z.infer<typeof VideoElement>;
 export type ShapeElement = z.infer<typeof ShapeElement>;
+export type LinearGradient = z.infer<typeof LinearGradient>;
 
 /** 关键帧：t 为相对元素起点的毫秒偏移 */
 export const Keyframe = z.strictObject({

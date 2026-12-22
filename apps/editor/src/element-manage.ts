@@ -12,7 +12,7 @@
  *    默认给「新文本」，用户直接往上打字就行。
  */
 import { LIMITS } from "@repo/schema";
-import type { Element, TextElement } from "@repo/schema";
+import type { Element, ShapeElement, TextElement } from "@repo/schema";
 import type { ElementRemoveCommand } from "@repo/editor-core";
 
 export type RemovePlan = { readonly ok: true } | { readonly ok: false; readonly reason: string };
@@ -78,6 +78,84 @@ export function planTextElementAdd(input: NewTextInput): AddPlan {
         lineHeight: 1.4,
         letterSpacing: 0,
       },
+    },
+  };
+}
+
+/** 可新建的三种形状。名字就是面板上的按钮文案，选项少于一屏，不做下拉 */
+export type ShapeKind = "rect" | "ellipse" | "line";
+
+export const SHAPE_LABELS: Record<ShapeKind, string> = {
+  rect: "矩形",
+  ellipse: "椭圆",
+  line: "直线",
+};
+
+/**
+ * 形状的初始几何。三种形状各自一套，理由是"新建出来就该像那个东西"：
+ * 矩形/椭圆是 20%×20% 的色块，落在画布中间偏左（右栏面板常驻，靠左不挡视线）；
+ * 直线是 60% 宽的一条，高度只留 2%（线本身用 border-top 画，元素高度只是命中区）。
+ *
+ * 颜色取一个中性的蓝：纯黑在深色画布上像"缺省值"，蓝一眼能看出是"我刚加的东西"，
+ * 也方便用户在渐变里先看到一条明显的分界。
+ */
+const SHAPE_GEOMETRY: Record<ShapeKind, { x: number; y: number; width: number; height: number }> = {
+  rect: { x: 0.4, y: 0.4, width: 0.2, height: 0.2 },
+  ellipse: { x: 0.4, y: 0.4, width: 0.2, height: 0.2 },
+  line: { x: 0.2, y: 0.5, width: 0.6, height: 0.02 },
+};
+
+export const SHAPE_FILL = "#3B82F6";
+
+export interface NewShapeInput {
+  readonly sceneId: string;
+  readonly elementId: string;
+  readonly kind: ShapeKind;
+  readonly sceneDurationMs: number;
+  readonly elements: readonly { readonly zIndex: number }[];
+}
+
+export type AddShapePlan =
+  | { readonly ok: true; readonly element: ShapeElement }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * 新建形状（`E-06`）。与 `planTextElementAdd` 同一套口径：铺满整幕的 timing、
+ * `zIndex` 取场景最大值 +1、上限到了就拒绝而不是写出界值。
+ *
+ * `fillMode` 写死 `solid`、同时带一份渐变参数：用户切到"渐变"那一刻画面不该跳色，
+ * 所以渐变的 from/to 先与纯色同色，改颜色才看见渐变。
+ */
+export function planShapeElementAdd(input: NewShapeInput): AddShapePlan {
+  if (input.elements.length >= LIMITS.elementsPerScene) {
+    return {
+      ok: false,
+      reason: `本场景元素已到上限 ${String(LIMITS.elementsPerScene)}，先删一个再新建`,
+    };
+  }
+  let maxZ = 0;
+  for (const element of input.elements) {
+    if (element.zIndex > maxZ) maxZ = element.zIndex;
+  }
+  const geometry = SHAPE_GEOMETRY[input.kind];
+  return {
+    ok: true,
+    element: {
+      id: input.elementId,
+      name: SHAPE_LABELS[input.kind],
+      type: "shape",
+      shape: input.kind,
+      transform: { ...geometry, rotation: 0 },
+      fillMode: "solid",
+      fill: SHAPE_FILL,
+      gradient: { type: "linear", angle: 0, from: SHAPE_FILL, to: SHAPE_FILL },
+      // schema 的 default 只在解析时补，这里写全：新建的元素不该靠"解析时被补"才对
+      radius: 0,
+      opacity: 1,
+      hidden: false,
+      zIndex: Math.min(10000, maxZ + 1),
+      locked: false,
+      timing: { start: 0, duration: Math.max(1, input.sceneDurationMs) },
     },
   };
 }

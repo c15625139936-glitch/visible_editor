@@ -276,4 +276,72 @@ describe("元素渲染器输出", () => {
     // 无 stroke 的 line 回落 fill
     expect(renderContent(lineNoStroke)).toContain("border-top:1px solid #654321");
   });
+
+  it("shape 渐变：语义角度 0（从左到右）→ CSS 90deg，且不再输出背景纯色", () => {
+    const element = createElement(
+      "shape",
+      {
+        shape: "rect",
+        fill: "#FF0000",
+        fillMode: "gradient",
+        gradient: { type: "linear", angle: 0, from: "#3B82F6", to: "#9333EA" },
+        transform: { x: 0, y: 0, width: 0.5, height: 0.25, rotation: 0 },
+      },
+      { id: "s5" },
+    );
+    const markup = renderContent(element);
+    expect(markup).toContain("background-image:linear-gradient(90deg, #3B82F6, #9333EA)");
+    // fill 还在数据里（切回纯色不丢色），但这次绘制不用它
+    expect(markup).not.toContain("background-color:#FF0000");
+  });
+
+  it("shape 渐变：90° 是自上而下，359° 落到 449deg 仍合法", () => {
+    const paint = (angle: number) =>
+      renderContent(
+        createElement(
+          "shape",
+          {
+            shape: "rect",
+            fillMode: "gradient",
+            gradient: { type: "linear", angle, from: "#000000", to: "#FFFFFF" },
+          },
+          { id: `s-a${String(angle)}` },
+        ),
+      );
+    expect(paint(90)).toContain("linear-gradient(180deg, #000000, #FFFFFF)");
+    expect(paint(359)).toContain("linear-gradient(449deg, #000000, #FFFFFF)");
+  });
+
+  it("shape 渐变：fillMode 是 solid 时忽略 gradient（切回纯色立刻生效）", () => {
+    const element = createElement(
+      "shape",
+      {
+        shape: "rect",
+        fill: "#00FF00",
+        fillMode: "solid",
+        gradient: { type: "linear", angle: 0, from: "#3B82F6", to: "#9333EA" },
+      },
+      { id: "s6" },
+    );
+    const markup = renderContent(element);
+    expect(markup).toContain("background-color:#00FF00");
+    expect(markup).not.toContain("linear-gradient");
+  });
+
+  it("shape 直线渐变：改用有高度的条 + linear-gradient，不再用 border-top", () => {
+    const element = createElement(
+      "shape",
+      {
+        shape: "line",
+        fillMode: "gradient",
+        gradient: { type: "linear", angle: 45, from: "#FF0000", to: "#0000FF" },
+        stroke: { color: "#123456", width: 4 },
+      },
+      { id: "s7" },
+    );
+    const markup = renderContent(element);
+    expect(markup).toContain("height:4px");
+    expect(markup).toContain("background-image:linear-gradient(135deg, #FF0000, #0000FF)");
+    expect(markup).not.toContain("border-top");
+  });
 });
