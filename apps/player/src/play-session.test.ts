@@ -5,7 +5,7 @@
  * ① 开始时带上凭据、拿回 sessionId；
  * ② `visit` 取最远的一幕，`finish` 与 visit 独立；
  * ③ `stop` 只发一次 end（`pagehide` 与 `visibilitychange` 会同时来）；
- * ④ 切到后台**立刻**结束会话，不再累加前台时长；
+ * ④ 切到后台只**暂停**计时（不发 end），回前台继续累计；会话到 `pagehide` 才结束；
  * ⑤ 开始失败时一切静默：不上报、不抛错（统计不能影响播放）；
  * ⑥ 还没拿到 sessionId 就 `stop()`，要等 start 回来再补一次 end——否则这次观看永远"未结束"。
  */
@@ -125,7 +125,7 @@ describe("play-session", () => {
     expect(calls.filter((call) => call.url.includes("share-play-end"))).toHaveLength(1);
   });
 
-  it("切到后台立刻结束会话，且后台时段不计入 watchedMs", async () => {
+  it("切到后台只暂停计时、不发 end；回前台继续累计；后台时段不计入 watchedMs", async () => {
     const { doc, emit, setVisibility } = fakeDoc();
     let clock = 0;
     const { fetch, calls } = fakeFetch((url) =>
@@ -136,16 +136,24 @@ describe("play-session", () => {
     startPlaySession(config, { fetch, doc, now: () => clock });
     await flush();
 
-    // 前台 4s：心跳两次各 2s（心跳 5s 一次，这里手动推进到 4s 后直接切后台）
+    // 前台 4s 后切后台：这一刻只采样，不发 end
     vi.advanceTimersByTime(4_000);
     clock = 4_000;
     setVisibility("hidden");
     emit("visibilitychange");
+    expect(calls.filter((call) => call.url.includes("share-play-end"))).toHaveLength(0);
+
+    // 后台挂了 6s（完全不累计），回前台再走 2s
+    clock = 10_000;
+    setVisibility("visible");
+    emit("visibilitychange");
+    clock = 12_000;
+    emit("pagehide");
 
     const end = calls.find((call) => call.url.includes("share-play-end"));
     expect(end).toBeDefined();
-    // 心跳只在 5s 触发一次，这里 4s 还没有心跳，所以 watchedMs = 4s 的差值由 stop 补上
-    expect(end?.body["watchedMs"]).toBe(4_000);
+    // 4s（切后台前）+ 2s（回前台后）= 6s；中间 6s 后台不算
+    expect(end?.body["watchedMs"]).toBe(6_000);
   });
 
   it("开始失败（500）：不发 end、不抛错、sessionId 为 null", async () => {

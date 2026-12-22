@@ -7,6 +7,9 @@
  * ② **不做设备指纹**：会话 id 由服务端生成，这里只持有它。
  * ③ **只算前台时间**：标签页切到后台时浏览器会掐定时器，按墙钟算会把
  *    后台挂着的时间也算成"在看"；所以只在 `visibilityState === "visible"` 时累加。
+ * ④ **切到后台 ≠ 离开**：隐藏只是暂停计时，会话到 `pagehide`（真关/真跳走）才结束。
+ *    早先版本在 `hidden` 就发 end，结果是"看一眼→切去终端→回来看完"被切成两条会话，
+ *    播放次数直接虚高；而播放次数是作者唯一会拿去判断的数字，不能按焦点切换切段。
  *
  * 三条实现约束，都是踩过的坑的形状：
  * - **上报失败绝不能影响播放**：所有请求都 `.catch()` 吞掉，函数返回的句柄永远可用。
@@ -141,9 +144,10 @@ export function startPlaySession(config: PlaySessionConfig, deps: PlaySessionDep
     sendEnd();
   };
 
+  // 可见性变化只做一次采样：`tick()` 先把这一段前台时间结掉，再按新状态决定之后是否继续累加。
+  // 不发 end——切后台不是离开，见文件头 ④。
   const onVisibility = (): void => {
-    if (doc !== null && doc.visibilityState === "hidden") flush();
-    else lastTickMs = now();
+    tick();
   };
   const onPageHide = (): void => {
     flush();

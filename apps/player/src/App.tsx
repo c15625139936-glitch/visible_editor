@@ -41,6 +41,7 @@ import type { FrameTarget, TransitionInput } from "@repo/renderer";
 import type { DocResult } from "./doc-source.ts";
 import { exportProgressText } from "./export-status.ts";
 import { renderStillBlob, saveBlob, stillFileName, stillLineText } from "./still.ts";
+import { useSessionLifecycle } from "./use-session-lifecycle.ts";
 
 type Mode = "present" | "film";
 
@@ -287,13 +288,10 @@ function Player({
     playSession.visit(frame.sceneIndex, doc.scenes.length);
     if (t >= totalMs) playSession.finish();
   }, [playSession, frame, doc.scenes.length, t, totalMs]);
-  useEffect(() => {
-    if (playSession === undefined) return;
-    // 卸载/换文档时补一次 end：`pagehide` 在 SPA 内部跳转时不触发
-    return () => {
-      playSession.stop();
-    };
-  }, [playSession]);
+  // 卸载/换文档时补一次 end：`pagehide` 在 SPA 内部跳转时不触发。
+  // 不能直接写 `() => playSession.stop()`：StrictMode 的假卸载会把会话立刻结束掉，
+  // 真机验收就是被它坑的（两条会话各只活 96ms / 99ms）。见 use-session-lifecycle.ts。
+  useSessionLifecycle(playSession);
   if (frame === null || scene === undefined) {
     return (
       <div data-role="player-error" style={ERROR_STYLE}>
