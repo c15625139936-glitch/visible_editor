@@ -560,6 +560,13 @@ export function EditorProvider({
         if (!res.ok) return res;
         return { ok: true as const, data: undefined };
       },
+      /**
+       * `P-08` 统计读口**必须显式转发**：这里是一个逐字段拼出来的对象，
+       * 不是 `...ops`。上一版只在类型上加了这个字段、忘了在这里搬一次，
+       * 结果顶栏永远拿不到 `share.stats`，「访问统计」入口一个都不出现
+       * （照片里顶栏只有「撤回分享链接」，就是这个 bug）。
+       */
+      ...(ops.stats === undefined ? {} : { stats: ops.stats }),
     };
   }, [saveTarget]);
 
