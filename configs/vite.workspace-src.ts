@@ -7,6 +7,11 @@
  * T61 就是这样在 Mac 上出现「源码写着 `kind` 兜底、页面却报 `kind=undefined`」（浏览器里是
  * T61 之前的 `toShareTokenRecord`），而单测/门禁全绿，因为单测直接 import src。
  *
+ * **只别名"直接依赖"是不够的（T65 的返工）**：编辑器只列了 `@repo/editor-ui`，而渲染器是
+ * `editor-ui → @repo/renderer` 的**传递依赖**；于是画布吃的是 renderer 的旧 dist，面板已经
+ * 是新的 src——同一屏里两代代码，表现成"改了渲染器、界面毫无变化"。所以这里做传递闭包：
+ * 从 app 的依赖出发，把 `@repo/*` 的依赖再展开，`packages/<包名>/package.json` 里声明过的都算。
+ *
  * 为什么放在 configs/ 而不是做成 workspace 包：同 vite.lib.ts，它只被各 app 的 vite.config.ts
  * 消费，不产生运行时产物，做成包要多维护一套自身 exports/types。
  *
@@ -25,20 +30,17 @@ import type { Alias, Plugin } from "vite";
 const SCOPE = "@repo/";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PACKAGES_DIR = resolve(REPO_ROOT, "packages");
+/** 依赖图很浅（app → 包 → 包），超过这个层数说明出现了环，直接停手 */
+const MAX_DEPTH = 8;
 
 interface PackageManifest {
   readonly dependencies?: Record<string, string>;
   readonly devDependencies?: Record<string, string>;
 }
 
-/**
- * @param appPackageJsonUrl 调用方传 `new URL("./package.json", import.meta.url)`，
- *   用它列出这个 app 真正依赖的 `@repo/*`，不给全仓包一股脑开别名。
- */
-export function workspaceSrc(appPackageJsonUrl: string | URL): Plugin {
-  const manifestPath = fileURLToPath(appPackageJsonUrl);
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as PackageManifest;
-  const names = [
+/** 一份 package.json 里的 `@repo/*` 依赖，已去掉 scope 前缀并排序 */
+function repoDepsOf(manifest: PackageManifest): string[] {
+  return [
     ...new Set([
       ...Object.keys(manifest.dependencies ?? {}),
       ...Object.keys(manifest.devDependencies ?? {}),
@@ -47,7 +49,51 @@ export function workspaceSrc(appPackageJsonUrl: string | URL): Plugin {
     .filter((name) => name.startsWith(SCOPE))
     .map((name) => name.slice(SCOPE.length))
     .sort();
+}
 
+export interface WorkspaceSrcAliases {
+  readonly alias: Alias[];
+  /** 开了别名的包名（已排序，日志用） */
+  readonly aliased: string[];
+  /** 有依赖但没有 `src/index.ts` 的包（纯 CSS 之类的入口，不造不存在的别名） */
+  readonly skipped: string[];
+  /** 直接写在该 app 的 package.json 里的那些（其余来自传递依赖） */
+  readonly direct: string[];
+}
+
+/**
+ * 把 app 的 `@repo/*` 依赖展开成**传递闭包**，并为每个包生成裸包名与子路径两条别名。
+ *
+ * 纯函数式入口：不碰 vite 的生命周期，便于单测直接喂一个 manifest 路径验结果。
+ */
+export function workspaceSrcAliases(appPackageJsonUrl: string | URL): WorkspaceSrcAliases {
+  // 两种入参都收：vite 侧给 URL（`new URL("./package.json", import.meta.url)`），
+  // 单测侧给普通路径（jsdom 里 `import.meta.url` 是 http://，转不了 file URL）
+  const manifestPath =
+    typeof appPackageJsonUrl === "string" && !appPackageJsonUrl.startsWith("file:")
+      ? resolve(appPackageJsonUrl)
+      : fileURLToPath(appPackageJsonUrl);
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as PackageManifest;
+  const direct = repoDepsOf(manifest);
+
+  const seen = new Set<string>(direct);
+  let frontier = [...direct];
+  for (let depth = 0; depth < MAX_DEPTH && frontier.length > 0; depth += 1) {
+    const next: string[] = [];
+    for (const name of frontier) {
+      const manifestFile = resolve(PACKAGES_DIR, name, "package.json");
+      if (!existsSync(manifestFile)) continue;
+      const child = JSON.parse(readFileSync(manifestFile, "utf8")) as PackageManifest;
+      for (const dep of repoDepsOf(child)) {
+        if (seen.has(dep)) continue;
+        seen.add(dep);
+        next.push(dep);
+      }
+    }
+    frontier = next;
+  }
+
+  const names = [...seen].sort();
   const alias: Alias[] = [];
   const aliased: string[] = [];
   const skipped: string[] = [];
@@ -67,6 +113,15 @@ export function workspaceSrc(appPackageJsonUrl: string | URL): Plugin {
     });
     aliased.push(name);
   }
+  return { alias, aliased, skipped, direct };
+}
+
+/**
+ * @param appPackageJsonUrl 调用方传 `new URL("./package.json", import.meta.url)`，
+ *   用它列出这个 app 的 `@repo/*` 依赖及其传递依赖。
+ */
+export function workspaceSrc(appPackageJsonUrl: string | URL): Plugin {
+  const { alias, aliased, skipped, direct } = workspaceSrcAliases(appPackageJsonUrl);
 
   return {
     name: "ve:workspace-dev-src",
@@ -79,7 +134,7 @@ export function workspaceSrc(appPackageJsonUrl: string | URL): Plugin {
       // 一行数字，dev server 启动时就能确认「这条别名真的生效了」
       // eslint-disable-next-line no-console
       console.log(
-        `[ve] dev 直连源码：${String(aliased.length)} 个 @repo 包（${aliased.join(", ")}）` +
+        `[ve] dev 直连源码：${String(aliased.length)} 个 @repo 包（直接 ${String(direct.length)} + 传递 ${String(aliased.length - direct.length)}）：${aliased.join(", ")}` +
           (skipped.length > 0 ? `；跳过无 src/index.ts 的：${skipped.join(", ")}` : ""),
       );
     },
