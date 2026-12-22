@@ -1,0 +1,193 @@
+/**
+ * `P-08` 播放会话上报（`play-session.ts`）。
+ *
+ * 判据都断言"发了几个请求、带什么 body"，因为这条链路的价值全在"记对了没有"：
+ * ① 开始时带上凭据、拿回 sessionId；
+ * ② `visit` 取最远的一幕，`finish` 与 visit 独立；
+ * ③ `stop` 只发一次 end（`pagehide` 与 `visibilitychange` 会同时来）；
+ * ④ 切到后台**立刻**结束会话，不再累加前台时长；
+ * ⑤ 开始失败时一切静默：不上报、不抛错（统计不能影响播放）；
+ * ⑥ 还没拿到 sessionId 就 `stop()`，要等 start 回来再补一次 end——否则这次观看永远"未结束"。
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { startPlaySession } from "./play-session.ts";
+
+interface Call {
+  readonly url: string;
+  readonly body: Record<string, unknown>;
+  readonly keepalive: boolean | undefined;
+}
+
+function fakeFetch(handler: (url: string) => { status: number; body: unknown }): {
+  fetch: typeof fetch;
+  calls: Call[];
+} {
+  const calls: Call[] = [];
+  const impl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({
+      url,
+      body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      keepalive: init?.keepalive,
+    });
+    const result = handler(url);
+    return new Response(JSON.stringify(result.body), { status: result.status });
+  }) as typeof fetch;
+  return { fetch: impl, calls };
+}
+
+function fakeDoc(visibility: DocumentVisibilityState = "visible"): {
+  doc: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">;
+  emit: (type: string) => void;
+  setVisibility: (next: DocumentVisibilityState) => void;
+} {
+  let state = visibility;
+  const handlers = new Map<string, Set<() => void>>();
+  return {
+    doc: {
+      get visibilityState() {
+        return state;
+      },
+      addEventListener: (type: string, fn: () => void) => {
+        const set = handlers.get(type) ?? new Set();
+        set.add(fn);
+        handlers.set(type, set);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        handlers.get(type)?.delete(fn);
+      },
+    } as unknown as Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">,
+    emit: (type) => {
+      for (const fn of handlers.get(type) ?? []) fn();
+    },
+    setVisibility: (next) => {
+      state = next;
+    },
+  };
+}
+
+/** 把微任务队列抽干：`begin()` 里隔着 fetch + response.json() 两层 await */
+async function flush(): Promise<void> {
+  for (let i = 0; i < 12; i += 1) await Promise.resolve();
+}
+
+const config = { url: "http://localhost:54321", anonKey: "anon", credential: { token: "t".repeat(40) } };
+
+describe("play-session", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("开始：POST 带凭据，拿回 sessionId；end 带最远一幕与是否看完", async () => {
+    const { doc } = fakeDoc();
+    const { fetch, calls } = fakeFetch((url) =>
+      url.endsWith("/share-play-start")
+        ? { status: 200, body: { sessionId: "11111111-1111-1111-1111-111111111111" } }
+        : { status: 200, body: { stored: true } },
+    );
+    const session = startPlaySession(config, { fetch, doc, now: () => 1_000 });
+    await flush();
+    expect(calls[0]?.url).toContain("/share-play-start");
+    expect(calls[0]?.body).toEqual({ token: "t".repeat(40) });
+    expect(session.sessionId()).toBe("11111111-1111-1111-1111-111111111111");
+
+    session.visit(0, 4);
+    session.visit(2, 4);
+    session.visit(1, 4);
+    session.finish();
+    session.stop();
+
+    const end = calls[1];
+    expect(end?.url).toContain("/share-play-end");
+    expect(end?.body["sessionId"]).toBe("11111111-1111-1111-1111-111111111111");
+    expect(end?.body["maxScene"]).toBe(2);
+    expect(end?.body["sceneCount"]).toBe(4);
+    expect(end?.body["finished"]).toBe(true);
+    // 页面卸载路径必须带 keepalive，否则浏览器直接把请求掐掉
+    expect(end?.keepalive).toBe(true);
+  });
+
+  it("stop 两次只发一次 end；随后再来 visibilitychange 也不重复", async () => {
+    const { doc, emit } = fakeDoc();
+    const { fetch, calls } = fakeFetch((url) =>
+      url.endsWith("/share-play-start")
+        ? { status: 200, body: { sessionId: "22222222-2222-2222-2222-222222222222" } }
+        : { status: 200, body: { stored: true } },
+    );
+    const session = startPlaySession(config, { fetch, doc, now: () => 0 });
+    await flush();
+    session.stop();
+    session.stop();
+    emit("pagehide");
+    expect(calls.filter((call) => call.url.includes("share-play-end"))).toHaveLength(1);
+  });
+
+  it("切到后台立刻结束会话，且后台时段不计入 watchedMs", async () => {
+    const { doc, emit, setVisibility } = fakeDoc();
+    let clock = 0;
+    const { fetch, calls } = fakeFetch((url) =>
+      url.endsWith("/share-play-start")
+        ? { status: 200, body: { sessionId: "33333333-3333-3333-3333-333333333333" } }
+        : { status: 200, body: { stored: true } },
+    );
+    startPlaySession(config, { fetch, doc, now: () => clock });
+    await flush();
+
+    // 前台 4s：心跳两次各 2s（心跳 5s 一次，这里手动推进到 4s 后直接切后台）
+    vi.advanceTimersByTime(4_000);
+    clock = 4_000;
+    setVisibility("hidden");
+    emit("visibilitychange");
+
+    const end = calls.find((call) => call.url.includes("share-play-end"));
+    expect(end).toBeDefined();
+    // 心跳只在 5s 触发一次，这里 4s 还没有心跳，所以 watchedMs = 4s 的差值由 stop 补上
+    expect(end?.body["watchedMs"]).toBe(4_000);
+  });
+
+  it("开始失败（500）：不发 end、不抛错、sessionId 为 null", async () => {
+    const { doc } = fakeDoc();
+    const { fetch, calls } = fakeFetch(() => ({ status: 500, body: { error: "insert_failed" } }));
+    const session = startPlaySession(config, { fetch, doc, now: () => 0 });
+    await flush();
+    expect(session.sessionId()).toBeNull();
+    expect(() => {
+      session.visit(3, 5);
+      session.stop();
+    }).not.toThrow();
+    expect(calls.filter((call) => call.url.includes("share-play-end"))).toHaveLength(0);
+  });
+
+  it("还没拿到 sessionId 就 stop：等 start 回来补一次 end", async () => {
+    const { doc } = fakeDoc();
+    const pending: Array<() => void> = [];
+    const calls: string[] = [];
+    const fake = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("share-play-start")) {
+        // 第一次调用时挂起，模拟"网络还在飞"
+        await new Promise<void>((resolve) => {
+          pending.push(resolve);
+        });
+        return new Response(JSON.stringify({ sessionId: "44444444-4444-4444-4444-444444444444" }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ stored: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const session = startPlaySession(config, { fetch: fake, doc, now: () => 0 });
+    session.visit(1, 3);
+    session.stop();
+    expect(calls.filter((url) => url.includes("share-play-end"))).toHaveLength(0);
+
+    for (const resolve of pending) resolve();
+    await flush();
+    await Promise.resolve();
+    expect(calls.filter((url) => url.includes("share-play-end"))).toHaveLength(1);
+  });
+});

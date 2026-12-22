@@ -18,6 +18,7 @@ import type {
   StorageLike,
   TrashedProjectSummary,
 } from "@repo/data";
+import type { PlayStats } from "./play-stats.ts";
 
 /**
  * T41-b 版本历史注入形状：只给「列清单」与「回滚」两个动作，不把整张快照表扔给界面。
@@ -62,6 +63,11 @@ export interface ShareOps {
   readonly create: (projectId: string, draft: ShareDraft) => Promise<DataResult<ShareTokenRecord>>;
   readonly list: (projectId: string, limit?: number) => Promise<DataResult<ShareTokenRecord[]>>;
   readonly revoke: (token: string) => Promise<DataResult<ShareTokenRecord>>;
+  /**
+   * `P-08` 访问统计（可选）。缺省时顶栏不出现「访问统计」入口——
+   * 没配作者令牌的宿主不该看到"点开就报错"的按钮。
+   */
+  readonly stats?: ((token: string) => Promise<DataResult<PlayStats>>) | undefined;
 }
 
 /** T42-b 回收站注入形状。三个动作对应 data 层三个方法，界面不拼 SQL、不猜状态。 */

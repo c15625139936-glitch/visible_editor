@@ -12,6 +12,7 @@ import { PlaybackControls } from "./PlaybackControls";
 import { clampSeekMs } from "./seek";
 import { buildAudioClips } from "./audio-clips";
 import { buildTransitionInput } from "./transition-input.ts";
+import type { PlaySession } from "./play-session.ts";
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
@@ -96,6 +97,11 @@ interface AppProps {
    * 默认 `true`：`?doc=` 本地预览没有服务端，用户自己的文件没有"作者关了下载"这回事。
    */
   readonly downloadAllowed?: boolean | undefined;
+  /**
+   * `P-08` 会话上报句柄。缺省 = 不统计（`?doc=` 本地预览、测试、旧调用方）。
+   * 只在这一层把"播到第几幕"喂给它：App 是唯一知道 `frame.sceneIndex` 的地方。
+   */
+  readonly playSession?: PlaySession | undefined;
 }
 
 export function App({
@@ -104,6 +110,7 @@ export function App({
   autoExport = false,
   autoStill = false,
   downloadAllowed = true,
+  playSession,
 }: AppProps): ReactNode {
   if (!docResult.ok) {
     return (
@@ -120,6 +127,7 @@ export function App({
       autoExport={autoExport}
       autoStill={autoStill}
       downloadAllowed={downloadAllowed}
+      {...(playSession === undefined ? {} : { playSession })}
     />
   );
 }
@@ -130,12 +138,14 @@ function Player({
   autoExport,
   autoStill,
   downloadAllowed,
+  playSession,
 }: {
   readonly doc: Doc;
   readonly startMs: number;
   readonly autoExport: boolean;
   readonly autoStill: boolean;
   readonly downloadAllowed: boolean;
+  readonly playSession?: PlaySession | undefined;
 }): ReactNode {
   const totalMs = doc.scenes.reduce((sum, scene) => sum + scene.duration, 0);
   const maxMs = Math.max(totalMs - 1, 0);
@@ -263,6 +273,27 @@ function Player({
   const clampedT = Math.min(t, totalMs - 1);
   const frame = locateFrame(doc, clampedT);
   const scene = frame === null ? undefined : doc.scenes[frame.sceneIndex];
+  /**
+   * `P-08`：把"播到第几幕"喂给会话。
+   *
+   * - 用 `frame.sceneIndex` 而不是"当前时间 / 总长"自己算：跳场景、拖进度条、
+   *   自动播放三条路径都会走到 `locateFrame`，这里跟着它走就不会与画面不一致。
+   * - 看完的判定是 `t >= totalMs`（播放到结尾），不是"停在最后一幕"：手动拖到
+   *   最后一幕停下来不算看完。
+   * - `playSession` 可能没有（本地预览/测试），整段逻辑对它做可选调用。
+   */
+  useEffect(() => {
+    if (playSession === undefined || frame === null) return;
+    playSession.visit(frame.sceneIndex, doc.scenes.length);
+    if (t >= totalMs) playSession.finish();
+  }, [playSession, frame, doc.scenes.length, t, totalMs]);
+  useEffect(() => {
+    if (playSession === undefined) return;
+    // 卸载/换文档时补一次 end：`pagehide` 在 SPA 内部跳转时不触发
+    return () => {
+      playSession.stop();
+    };
+  }, [playSession]);
   if (frame === null || scene === undefined) {
     return (
       <div data-role="player-error" style={ERROR_STYLE}>

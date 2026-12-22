@@ -44,6 +44,7 @@ import {
 import { CANVAS_LOCK_REASON, canvasAspectLabel, canvasSizeLabel } from "./canvas-info.ts";
 import type { ProjectState } from "./project-state.ts";
 import { ProjectStateChip } from "./project-state-chip.tsx";
+import { PlayStatsPanel } from "./PlayStatsPanel.tsx";
 
 const BAR_STYLE: CSSProperties = {
   position: "relative",
@@ -679,6 +680,10 @@ export function TopBar(props: TopBarProps): ReactNode {
         <span data-role="share-note" style={MUTED_STYLE}>
           {shareNote}
         </span>
+      )}
+      {/* P-08：只有"有生效分享 + 宿主注入了统计读口"才出现入口，否则不画一个点开就报错的按钮 */}
+      {liveToken === null || share?.stats === undefined ? null : (
+        <PlayStatsPanel token={liveToken.token} load={share.stats} />
       )}
       {/*
         导出视频：常驻，不随分享态出现/消失。分享是"发给别人"，导出是"我要一个文件"，

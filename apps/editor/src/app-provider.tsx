@@ -25,6 +25,7 @@ import { applyCommand, createStore } from "@repo/editor-core";
 import type { DocCommand, DocStore, HistoryDepth } from "@repo/editor-core";
 import { createAutosave, isShareTokenLive, readDraft } from "@repo/data";
 import type { ShareTier } from "@repo/data";
+import type { PlayStats } from "./play-stats.ts";
 import { uniqueElementId } from "@repo/editor-core";
 import { createShareSlug, shareExpiresAt } from "./share-flow.ts";
 import { isEditableTarget, shortcutIntent } from "./shortcuts.ts";
@@ -236,6 +237,11 @@ export type ShareSource = {
   readonly live: () => Promise<DataResult<ShareLive | null>>;
   /** 撤回指定令牌；已撤回过的令牌再撤会得到 NOT_FOUND，界面据此换文案而不是报错重试 */
   readonly revoke: (token: string) => Promise<DataResult<void>>;
+  /**
+   * `P-08` 访问统计（可选）。没配 `VITE_SUPABASE_ACCESS_TOKEN` 的宿主可以不注入——
+   * 那时顶栏不出现「访问统计」，而不是出现一个点开就报错的入口。
+   */
+  readonly stats?: ((token: string) => Promise<DataResult<PlayStats>>) | undefined;
 };
 
 const EditorContext = createContext<EditorContextValue | null>(null);

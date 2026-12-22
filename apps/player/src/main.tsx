@@ -5,6 +5,7 @@ import { readExportIntent, resolvePlayerSource } from "./doc-route.ts";
 import { readDocResult, readStartMs, type DocResult } from "./doc-source.ts";
 import { fetchPublicDoc, fetchSharedDoc } from "./share-doc.ts";
 import { applyRobotsMeta } from "./noindex.ts";
+import { startPlaySession, type PlaySession } from "./play-session.ts";
 import { readStillIntent } from "./still.ts";
 
 const container = document.getElementById("root");
@@ -29,7 +30,7 @@ const SUPABASE_ANON_KEY = rawEnv["VITE_SUPABASE_ANON_KEY"] ?? "";
  * `downloadAllowed` 由分享/公开页的解析结果带来；`?doc=` 本地预览没有服务端，
  * 一律可导（那是用户自己的机器、自己的文件，没有"作者关掉下载"这回事）。
  */
-function render(docResult: DocResult, downloadAllowed = true): void {
+function render(docResult: DocResult, downloadAllowed = true, session?: PlaySession): void {
   root.render(
     <StrictMode>
       <App
@@ -38,6 +39,7 @@ function render(docResult: DocResult, downloadAllowed = true): void {
         autoExport={autoExport}
         autoStill={autoStill}
         downloadAllowed={downloadAllowed}
+        {...(session === undefined ? {} : { playSession: session })}
       />
     </StrictMode>,
   );
@@ -68,7 +70,20 @@ if (source.kind === "doc") {
   void pending.then((result) => {
     // 公开页才加 noindex：口径只覆盖"公开页不许被收录"，见 noindex.ts 文件头
     if (result.ok) applyRobotsMeta(result.tier);
+    /**
+     * `P-08` 会话上报：只有解析成功才开会话（打不开的链接没有"观看"可言），
+     * 且统计失败绝不影响播放——`startPlaySession` 内部吞掉所有网络错误。
+     * 凭据按路由给：`?s=` 传 token、`?p=` 传 slug，服务端统一折算到 token。
+     */
+    const session =
+      result.ok && SUPABASE_URL !== "" && SUPABASE_ANON_KEY !== ""
+        ? startPlaySession({
+            url: SUPABASE_URL,
+            anonKey: SUPABASE_ANON_KEY,
+            credential: source.kind === "share" ? { token: source.token } : { slug: source.slug },
+          })
+        : undefined;
     // ShareDocResult 与 DocResult 同构（多 version/tier/downloadAllowed）：App 只吃 doc/message 两态
-    render(result, result.ok ? result.downloadAllowed : true);
+    render(result, result.ok ? result.downloadAllowed : true, session);
   });
 }
