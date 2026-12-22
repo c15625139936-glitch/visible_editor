@@ -7,17 +7,25 @@
 -- -------------------------------------------------------------------
 -- 只插 auth.users 最小行：不发真实登录，用 JWT claims 模拟身份，故不需要 identities / 真实密码。
 -- auth.users 是 Supabase 自带表，其时间列是 timestamptz——D2 只管我们自己的三张业务表。
+--
+-- 但"最小"有个下限：GoTrue 的 `GET /auth/v1/user` 扫描整行时，那七个 token 列若是 NULL 会直接 500
+-- （`converting NULL to string is unsupported`）。P-08 的 `share-play-stats` 靠 `/user` 认人，
+-- 于是"只插必需列"的种法会让访问统计永久返回 401。这七列补成空串，语义上正等于"没有待用的令牌"。
 insert into auth.users (
   id, instance_id, aud, role, email,
   encrypted_password, email_confirmed_at, created_at, updated_at,
-  raw_app_meta_data, raw_user_meta_data
+  raw_app_meta_data, raw_user_meta_data,
+  confirmation_token, recovery_token, email_change, email_change_token_new,
+  email_change_token_current, phone_change, phone_change_token, reauthentication_token
 ) values
   ('11111111-1111-1111-1111-111111111111', '00000000-0000-0000-0000-000000000000',
    'authenticated', 'authenticated', 'a@local.test', 'x', now(), now(), now(),
-   '{"provider":"email","providers":["email"]}', '{"name":"A"}'),
+   '{"provider":"email","providers":["email"]}', '{"name":"A"}',
+   '', '', '', '', '', '', '', ''),
   ('22222222-2222-2222-2222-222222222222', '00000000-0000-0000-0000-000000000000',
    'authenticated', 'authenticated', 'b@local.test', 'x', now(), now(), now(),
-   '{"provider":"email","providers":["email"]}', '{"name":"B"}');
+   '{"provider":"email","providers":["email"]}', '{"name":"B"}',
+   '', '', '', '', '', '', '', '');
 
 -- -------------------------------------------------------------------
 -- A 的项目 / 文档 / 素材
