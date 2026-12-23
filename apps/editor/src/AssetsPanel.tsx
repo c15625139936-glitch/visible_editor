@@ -416,13 +416,13 @@ export function AssetsHost(props: { readonly onClose: () => void }): ReactNode {
   const handleRemove = useCallback(
     (assetId: string): void => {
       if (assets === null) return;
-      // 先查引用：删掉被时间轴用着的素材，作品能打开、块还在，只是没有声音——
-      // 这种"静默损坏"必须在按下确认那一刻拦住，并说明被谁用着
+      // 先查引用：删掉被时间轴/画布用着的素材，作品能打开、位置还在，只是没有声音或图不显示——
+      // 这种"静默损坏"必须在按下确认那一刻拦住，并说明被谁用着（位置说法用人话，不给 uuid）
       const refs = assetReferences(doc, assetId);
       if (refs.length > 0) {
         reportCommandError(
           "删除素材",
-          `有 ${String(refs.length)} 条音频条还在用它（${refs.map((ref) => `${ref.sceneId}/${ref.cueId}`).join("、")}），先删掉那些音频条再删素材`,
+          `有 ${String(refs.length)} 处在用它（${refs.map((ref) => ref.label).join("、")}），先删掉这些位置上的元素再回来删素材`,
         );
         return;
       }

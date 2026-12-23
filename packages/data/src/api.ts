@@ -214,6 +214,20 @@ export function assetThumbUrlFromPublic(publicUrl: string): string {
   return `${publicUrl.slice(0, cut)}/thumb.webp`;
 }
 
+/**
+ * 由原图的对象路径推出同目录缩略图路径（`<project>/<id>/<file>` -> `<project>/<id>/thumb.webp`）。
+ *
+ * 为什么从 `storage_path` 推而不是用 `assetThumbPath(projectId, assetId)` 重算：一条素材在桶里
+ * 是**两个对象**（原图 + 缩略图），删除时必须两个都删，否则库里没有这条素材、桶里却永远躺着
+ * 一个没人认识的 webp。用原图路径的前缀推缩略图，和 `assetThumbUrlFromPublic` 同一套思路——
+ * 目录形状改了就只改这两处。路径里没有 `/` 时返回 null（调用方只删原图）。
+ */
+export function assetThumbPathFromStorage(storagePath: string): string | null {
+  const cut = storagePath.lastIndexOf("/");
+  if (cut <= 0) return null;
+  return `${storagePath.slice(0, cut)}/thumb.webp`;
+}
+
 export type AssetUrl = {
   readonly url: string;
   readonly expiresAtMs: number;

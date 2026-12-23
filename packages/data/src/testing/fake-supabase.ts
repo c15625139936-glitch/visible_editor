@@ -103,6 +103,8 @@ export class FakeSupabaseClient {
   readonly uploadedObjects: { path: string; contentType: string | undefined; upsert: boolean }[] = [];
   /** 置为错误文本后 upload 返回该错误，模拟桶策略拒绝 */
   uploadError: string | null = null;
+  /** 让接下来的 N 次 remove 失败（删素材降级路径用） */
+  removeFailures = 0;
 
   private currentBucket = "";
 
@@ -144,7 +146,11 @@ export class FakeSupabaseClient {
     return Promise.resolve({ data: { path }, error: null });
   }
 
-  remove(paths: string[]): Promise<{ data: { path: string }[] | null; error: null }> {
+  remove(paths: string[]): Promise<{ data: { path: string }[] | null; error: { message: string } | null }> {
+    if (this.removeFailures > 0) {
+      this.removeFailures -= 1;
+      return Promise.resolve({ data: null, error: { message: "remove failed" } });
+    }
     this.removedObjects.push(...paths);
     return Promise.resolve({ data: paths.map((p) => ({ path: p })), error: null });
   }

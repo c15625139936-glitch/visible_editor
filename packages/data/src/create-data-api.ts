@@ -32,7 +32,7 @@ import type {
   ShareTokenRecord,
   TrashedProjectSummary,
 } from "./api";
-import { EXPORT_MAX_DURATION_MS, TRASH_RETENTION_MS, assetThumbPath, validateShareDraft } from "./api";
+import { EXPORT_MAX_DURATION_MS, TRASH_RETENTION_MS, assetThumbPath, assetThumbPathFromStorage, validateShareDraft } from "./api";
 import type { DataResult } from "./errors";
 import { exportJobInsertRow, exportJobPatchRow, toExportJobRecord } from "./rows";
 import { shareTokenInsertRow, toShareTokenRecord } from "./rows";
@@ -477,7 +477,16 @@ export const createDataApi: CreateDataApi = (deps) => {
         if (error) return toResult<void>(error);
         const path = readStoragePath(data as Row);
         // D9：先删对象再删行——反了会在删行成功后删对象失败时留下永久孤儿文件。
-        const removed = await client.storage.from(BUCKET).remove([path]);
+        // 一条素材在桶里是**两个对象**（原图 + 同目录 `thumb.webp`，见 uploadAssetThumb），
+        // 只删原图等于"删了一半"：库里查不到这条素材，桶里却永远躺着一个没人认识的 webp，
+        // 对象计数与素材数从此各说各话（实测就是 assets 8 / objects 9 这种情况）。
+        const thumb = assetThumbPathFromStorage(path);
+        const paths = thumb === null ? [path] : [path, thumb];
+        const both = await client.storage.from(BUCKET).remove(paths);
+        // 退一步：缩略图删不掉（比如它本来就没生成出来）不该让"删素材"整个失败——
+        // 卡住的代价是用户永远删不掉这条素材，而残留一个 thumb 的代价只是桶里多一个孤儿。
+        // 所以只在"带缩略图那一次"失败时才退成只删原图，原图删不掉仍然算失败。
+        const removed = both.error ? await client.storage.from(BUCKET).remove([path]) : both;
         if (removed.error) return toResult<void>(removed.error);
         const { error: delError } = await client.from("assets").delete().eq("id", assetId);
         if (delError) return toResult<void>(delError);

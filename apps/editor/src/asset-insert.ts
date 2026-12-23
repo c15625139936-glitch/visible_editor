@@ -105,27 +105,76 @@ export function assetSizeLabel(byteSize: number): string {
   return `${Math.max(1, Math.round(byteSize / 1024))}KB`;
 }
 
+/** 引用检查只需要的元素形状：任何带 `src` / `poster` 的元素（当前是图片与视频） */
+export interface ElementRefSource {
+  readonly id: string;
+  readonly type: string;
+  readonly src?: string | undefined;
+  /** 视频封面（`poster`）：它也是库里的一条素材，同样要拦住 */
+  readonly poster?: string | undefined;
+}
+
+export interface SceneRefSource {
+  readonly id: string;
+  readonly audio: readonly { readonly id: string; readonly src: string }[];
+  readonly elements: readonly ElementRefSource[];
+}
+
+export interface DocRefSource {
+  readonly scenes: readonly SceneRefSource[];
+}
+
+export interface AssetRef {
+  /** 引用所在的场景 id（定位用，不给人看） */
+  readonly sceneId: string;
+  /** 引用位置的 id：音频条 id 或元素 id */
+  readonly refId: string;
+  /** 人读的位置说法，例如「场景 2 的图片」 */
+  readonly label: string;
+}
+
+const ELEMENT_WORD: Readonly<Record<string, string>> = {
+  image: "图片",
+  video: "视频",
+  text: "文字",
+  shape: "形状",
+};
+
 /**
- * 这条素材被哪些音频条引用（`CAN-01c`）。
+ * 这条素材被文档里哪些地方引用（`CAN-01c`，T38-b 起扩到图片/视频/视频封面）。
  *
  * 为什么必须在 UI 层拦：`deleteAsset` 会把**库行与 Storage 对象一起删**，而 doc 里的 `src`
- * 是公开 URL。删掉之后作品照样能打开、时间轴上照样有那一块，只是播放时没有声音——
+ * 是公开 URL。删掉之后作品照样能打开、时间轴/画布上照样有那一块，只是没有声音、图不显示——
  * 这种"静默损坏"比直接报错恶劣得多，所以删除前要先把引用找出来。
+ *
+ * 为什么从"只扫音频"改成"扫全部元素"：第一版只查 `scene.audio[].src`，于是删一张正在画布上
+ * 用的图不会被拦——而画布图恰恰是最容易被删错的一类（用户按名字认图，名字可能重复）。
  *
  * 匹配方式：URL 里含 `/<assetId>/` 这一段（`…/object/public/assets/<projectId>/<assetId>/<fileName>`）。
  * 不解析完整 URL，是因为 `src` 也可能被用户手填成任意地址——那种引用本来就不属于任何素材。
+ * 不去按 `type` 白名单过滤：直接读每个元素的 `src`/`poster`，将来加入新的媒体元素类型
+ * 只要字段同名就自动被覆盖，不用回头改这里。
  */
-export function assetReferences(
-  doc: { readonly scenes: readonly { readonly id: string; readonly audio: readonly { readonly id: string; readonly src: string }[] }[] },
-  assetId: string,
-): { readonly sceneId: string; readonly cueId: string }[] {
+export function assetReferences(doc: DocRefSource, assetId: string): AssetRef[] {
   const needle = `/${assetId}/`;
-  const hits: { sceneId: string; cueId: string }[] = [];
-  for (const scene of doc.scenes) {
+  const hits: AssetRef[] = [];
+  doc.scenes.forEach((scene, index) => {
+    const at = `场景 ${String(index + 1)}`;
     for (const cue of scene.audio) {
-      if (cue.src.includes(needle)) hits.push({ sceneId: scene.id, cueId: cue.id });
+      if (cue.src.includes(needle)) {
+        hits.push({ sceneId: scene.id, refId: cue.id, label: `${at} 的音频条` });
+      }
     }
-  }
+    for (const element of scene.elements) {
+      const word = ELEMENT_WORD[element.type] ?? "元素";
+      if (element.src?.includes(needle) === true) {
+        hits.push({ sceneId: scene.id, refId: element.id, label: `${at} 的${word}` });
+      }
+      if (element.poster?.includes(needle) === true) {
+        hits.push({ sceneId: scene.id, refId: element.id, label: `${at} 的${word}封面` });
+      }
+    }
+  });
   return hits;
 }
 

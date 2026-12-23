@@ -129,11 +129,48 @@ describe("读数", () => {
             { id: "c2", src: "https://x/storage/v1/object/public/assets/p1/a2/hit.wav" },
             { id: "c3", src: "https://cdn.example.com/noise.wav" },
           ],
+          elements: [],
         },
       ],
     };
-    expect(assetReferences(doc, "a1")).toEqual([{ sceneId: "s1", cueId: "c1" }]);
+    expect(assetReferences(doc, "a1")).toEqual([{ sceneId: "s1", refId: "c1", label: "场景 1 的音频条" }]);
     expect(assetReferences(doc, "zzz")).toEqual([]);
+  });
+
+  /**
+   * 这一组是 CAN-01c 的补洞：第一版只扫 `scene.audio[].src`，于是删一张**正在画布上用的图**
+   * 不会被拦，`deleteAsset` 直接把行与对象一起删掉，作品静默裂图。
+   * 判据落到具体位置（场景序号 + 类型词），因为面板就是照这句话显示给用户的。
+   */
+  it("引用检查覆盖图片 src 与视频 src/poster，并给出人读位置", () => {
+    const doc = {
+      scenes: [
+        {
+          id: "s1",
+          audio: [],
+          elements: [
+            { id: "e1", type: "image", src: "https://x/storage/v1/object/public/assets/p1/a1/cover.png" },
+            { id: "e2", type: "image", src: "https://x/storage/v1/object/public/assets/p1/a2/other.png" },
+            { id: "e3", type: "text" },
+          ],
+        },
+        {
+          id: "s2",
+          audio: [],
+          elements: [
+            { id: "e4", type: "video", src: "https://x/storage/v1/object/public/assets/p1/a1/clip.mp4" },
+            { id: "e5", type: "video", src: "https://x/other.mp4", poster: "https://x/storage/v1/object/public/assets/p1/a1/poster.jpg" },
+          ],
+        },
+      ],
+    };
+    expect(assetReferences(doc, "a1")).toEqual([
+      { sceneId: "s1", refId: "e1", label: "场景 1 的图片" },
+      { sceneId: "s2", refId: "e4", label: "场景 2 的视频" },
+      { sceneId: "s2", refId: "e5", label: "场景 2 的视频封面" },
+    ]);
+    // 不按 type 白名单过滤：没有 src/poster 的元素天然落不进来
+    expect(assetReferences(doc, "a3")).toEqual([]);
   });
 });
 

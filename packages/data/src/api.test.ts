@@ -2,7 +2,7 @@ import type { Doc } from "@repo/schema";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
 import type { DataApi, DocRecord, DocVersionSummary } from "./api";
-import { assetThumbPath, assetThumbUrlFromPublic } from "./api";
+import { assetThumbPath, assetThumbPathFromStorage, assetThumbUrlFromPublic } from "./api";
 import { createDataApi } from "./create-data-api";
 import { createFakeClient } from "./testing/fake-supabase";
 
@@ -228,6 +228,57 @@ describe("T38-a 缩略图（不落库，路径可推导）", () => {
       expect(res.error.code).toBe("UNKNOWN");
       expect((res.error.cause as { message: string }).message).toContain("row-level security");
     }
+  });
+
+  it("assetThumbPathFromStorage：从原图路径推同目录 thumb；没有目录段时返回 null", () => {
+    expect(assetThumbPathFromStorage("p1/a1/pic.png")).toBe("p1/a1/thumb.webp");
+    expect(assetThumbPathFromStorage("pic.png")).toBeNull();
+  });
+
+  /**
+   * 一条素材在桶里是**两个对象**（原图 + thumb.webp）。只删原图时库里查不到这条素材、
+   * 桶里却永远躺着一个 webp，`storage.objects` 计数从此和 `assets` 对不上
+   * （真机实测就是 assets 8 / objects 9 这种差一）。判据落到路径列表本身。
+   */
+  it("deleteAsset：原图与 thumb.webp 一起删，顺序仍是先对象后行", async () => {
+    const { fake, api } = setup();
+    fake.tables.assets?.push({
+      id: "a1",
+      project_id: "p1",
+      file_name: "pic.png",
+      mime: "image/png",
+      size_bytes: 10,
+      width: 1,
+      height: 1,
+      duration_ms: null,
+      storage_path: "p1/a1/pic.png",
+      created_at_ms: 1,
+    });
+    const res = await api.deleteAsset("a1");
+    expect(res.ok).toBe(true);
+    expect(fake.removedObjects).toEqual(["p1/a1/pic.png", "p1/a1/thumb.webp"]);
+    expect(fake.tables.assets?.find((row) => row.id === "a1")).toBeUndefined();
+  });
+
+  it("deleteAsset：带缩略图那一次被拒时退成只删原图，素材仍然删得掉", async () => {
+    const { fake, api } = setup();
+    fake.tables.assets?.push({
+      id: "a1",
+      project_id: "p1",
+      file_name: "pic.png",
+      mime: "image/png",
+      size_bytes: 10,
+      width: 1,
+      height: 1,
+      duration_ms: null,
+      storage_path: "p1/a1/pic.png",
+      created_at_ms: 1,
+    });
+    fake.removeFailures = 1; // 第一次（原图 + thumb）失败
+    const res = await api.deleteAsset("a1");
+    expect(res.ok).toBe(true);
+    expect(fake.removedObjects).toEqual(["p1/a1/pic.png"]);
+    expect(fake.tables.assets?.find((row) => row.id === "a1")).toBeUndefined();
   });
 });
 
