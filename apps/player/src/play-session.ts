@@ -52,8 +52,14 @@ export interface PlaySession {
 
 const ENDPOINT_START = "/functions/v1/share-play-start";
 const ENDPOINT_END = "/functions/v1/share-play-end";
-/** 心跳：每 5s 累加一次前台时长 */
+/** 心跳：每 5s 累加一次前台时长并落库 */
 const HEARTBEAT_MS = 5_000;
+/**
+ * 首次落库比心跳早：短作品最常见的真实行为是"打开看两眼就关"，
+ * 若第一次落库要等 5s，这种观看在库里是 0——"播放次数 1、平均 0.0s"，
+ * 作者会以为统计坏了。2s 够短，又不至于每次都多打一次请求。
+ */
+const FIRST_CHECKPOINT_MS = 2_000;
 
 export function startPlaySession(config: PlaySessionConfig, deps: PlaySessionDeps = {}): PlaySession {
   const doFetch = deps.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
@@ -75,6 +81,7 @@ export function startPlaySession(config: PlaySessionConfig, deps: PlaySessionDep
    */
   let lastVisible = doc === null || doc.visibilityState === "visible";
   let heartbeat: ReturnType<typeof setInterval> | null = null;
+  let firstCheckpoint: ReturnType<typeof setTimeout> | null = null;
   /** 已经封口（发过 final end）了吗 */
   let endSent = false;
 
@@ -146,6 +153,7 @@ export function startPlaySession(config: PlaySessionConfig, deps: PlaySessionDep
     }
     stopped = true;
     if (heartbeat !== null) clearInterval(heartbeat);
+    if (firstCheckpoint !== null) clearTimeout(firstCheckpoint);
     if (doc !== null) {
       doc.removeEventListener("visibilitychange", onVisibility);
       doc.removeEventListener("pagehide", onPageHide);
@@ -167,6 +175,10 @@ export function startPlaySession(config: PlaySessionConfig, deps: PlaySessionDep
     doc.addEventListener("visibilitychange", onVisibility);
     doc.addEventListener("pagehide", onPageHide);
   }
+  firstCheckpoint = setTimeout(() => {
+    tick();
+    sendProgress(false);
+  }, FIRST_CHECKPOINT_MS);
   heartbeat = setInterval(() => {
     tick();
     // 心跳落库：卸载那次请求丢了也不至于把整段观看丢掉

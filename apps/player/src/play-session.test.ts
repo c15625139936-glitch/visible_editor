@@ -137,35 +137,60 @@ describe("play-session", () => {
     startPlaySession(config, { fetch, doc, now: () => clock });
     await flush();
 
-    // 第一个心跳：页面还在看，只落进度，不封口
-    clock = 5_000;
-    vi.advanceTimersByTime(5_000);
-    await flush();
+    // 2s 首落 + 5s 心跳：都是 final=false，都不带 keepalive
     const ends = (): Call[] => calls.filter((call) => call.url.includes("share-play-end"));
-    expect(ends()).toHaveLength(1);
-    expect(ends()[0]?.body["final"]).toBe(false);
-    expect(ends()[0]?.body["watchedMs"]).toBe(5_000);
-    // 心跳不需要 keepalive（页面还活着）
-    expect(ends()[0]?.keepalive).toBe(false);
+    clock = 2_000;
+    vi.advanceTimersByTime(2_000);
+    await flush();
+    expect(ends().map((call) => call.body["watchedMs"])).toEqual([2_000]);
+
+    clock = 5_000;
+    vi.advanceTimersByTime(3_000);
+    await flush();
+    expect(ends().map((call) => call.body["watchedMs"])).toEqual([2_000, 5_000]);
+    expect(ends().every((call) => call.body["final"] === false)).toBe(true);
+    // 心跳在页面还活着时发，不需要 keepalive
+    expect(ends().every((call) => call.keepalive === false)).toBe(true);
 
     // 第二个心跳（10s 处），然后离开：最后一个必须是 final，且带上累计时长
     clock = 10_000;
     vi.advanceTimersByTime(5_000);
     await flush();
-    expect(ends()).toHaveLength(2);
-    expect(ends()[1]?.body["watchedMs"]).toBe(10_000);
+    expect(ends()).toHaveLength(3);
+    expect(ends()[2]?.body["watchedMs"]).toBe(10_000);
 
     clock = 11_000;
     emit("pagehide");
     await flush();
-    expect(ends()).toHaveLength(3);
-    expect(ends()[2]?.body["final"]).toBe(true);
-    expect(ends()[2]?.body["watchedMs"]).toBe(11_000);
+    expect(ends()).toHaveLength(4);
+    expect(ends()[3]?.body["final"]).toBe(true);
+    expect(ends()[3]?.body["watchedMs"]).toBe(11_000);
     // 封口之后再有心跳也不该再发
     clock = 20_000;
     vi.advanceTimersByTime(20_000);
     await flush();
-    expect(ends()).toHaveLength(3);
+    expect(ends()).toHaveLength(4);
+  });
+
+  it("2s 就有第一次落库：看 3 秒就关也不会记成 0", async () => {
+    const { doc } = fakeDoc();
+    let clock = 0;
+    const { fetch, calls } = fakeFetch((url) =>
+      url.endsWith("/share-play-start")
+        ? { status: 200, body: { sessionId: "66666666-6666-6666-6666-666666666666" } }
+        : { status: 200, body: { stored: true } },
+    );
+    startPlaySession(config, { fetch, doc, now: () => clock });
+    await flush();
+
+    // 2s 处首次落库（不是等 5s 心跳）
+    clock = 2_000;
+    vi.advanceTimersByTime(2_000);
+    await flush();
+    const ends = calls.filter((call) => call.url.includes("share-play-end"));
+    expect(ends).toHaveLength(1);
+    expect(ends[0]?.body["watchedMs"]).toBe(2_000);
+    expect(ends[0]?.body["final"]).toBe(false);
   });
 
   it("切到后台只暂停计时、不发 end；回前台继续累计；后台时段不计入 watchedMs", async () => {
@@ -179,12 +204,16 @@ describe("play-session", () => {
     startPlaySession(config, { fetch, doc, now: () => clock });
     await flush();
 
-    // 前台 4s 后切后台：这一刻只采样，不发 end
-    vi.advanceTimersByTime(4_000);
+    // 走满 2s 首落，再到 4s 切后台：这一刻只采样，不发封口
+    clock = 2_000;
+    vi.advanceTimersByTime(2_000);
+    await flush();
     clock = 4_000;
+    vi.advanceTimersByTime(2_000);
     setVisibility("hidden");
     emit("visibilitychange");
-    expect(calls.filter((call) => call.url.includes("share-play-end"))).toHaveLength(0);
+    // 期间只有 final=false 的进度落库，一次封口都没有
+    expect(calls.some((call) => call.url.includes("share-play-end") && call.body["final"] === true)).toBe(false);
 
     // 后台挂了 6s（完全不累计），回前台再走 2s
     clock = 10_000;
@@ -193,7 +222,7 @@ describe("play-session", () => {
     clock = 12_000;
     emit("pagehide");
 
-    const end = calls.find((call) => call.url.includes("share-play-end"));
+    const end = calls.filter((call) => call.url.includes("share-play-end")).at(-1);
     expect(end).toBeDefined();
     // 4s（切后台前）+ 2s（回前台后）= 6s；中间 6s 后台不算
     expect(end?.body["watchedMs"]).toBe(6_000);
