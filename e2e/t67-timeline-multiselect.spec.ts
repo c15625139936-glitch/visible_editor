@@ -116,4 +116,56 @@ test.describe("T-09 时间轴条块多选", () => {
     // 删完清空选中：工具条回到提示语，删除按钮不再挂着已删的 id
     await expect(page.locator('[data-role="timeline-selection-hint"]')).toBeVisible();
   });
+  test("④ 拖选中集合里的一段：整组按同一 delta 一起右移（M6）", async ({ page }) => {
+    const blocks = page.locator(ELEMENT_BLOCK);
+
+    // 腾出空间：两段都铺满整幕，起点顶着右边界，直接右拖是空操作
+    for (const index of [0, 1]) {
+      const handle = blocks.nth(index).locator('[data-role="timeline-trim"][data-edge="end"]');
+      const handleBox = await handle.boundingBox();
+      if (handleBox === null) return;
+      await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(handleBox.x - 160, handleBox.y + handleBox.height / 2, { steps: 8 });
+      await page.mouse.up();
+    }
+
+    // 框选两段
+    const firstBox = await blocks.nth(0).boundingBox();
+    const secondBox = await blocks.nth(1).boundingBox();
+    if (firstBox === null || secondBox === null) return;
+    await page.mouse.move(firstBox.x + firstBox.width + 40, firstBox.y + firstBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(firstBox.x + 2, secondBox.y + secondBox.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await expect(page.locator('[data-role="timeline-selection-bar"]')).toContainText("选中 2 段");
+
+    const beforeFirst = (await blocks.nth(0).boundingBox())?.x ?? 0;
+    const beforeSecond = (await blocks.nth(1).boundingBox())?.x ?? 0;
+
+    // 只拖第一段，右移 16px（16 ÷ 0.08 = 200ms）
+    const dragBox = await blocks.nth(0).boundingBox();
+    if (dragBox === null) return;
+    const grabX = dragBox.x + dragBox.width / 2;
+    const grabY = dragBox.y + dragBox.height / 2;
+    await page.mouse.move(grabX, grabY);
+    await page.mouse.down();
+    await page.mouse.move(grabX + 8, grabY, { steps: 4 });
+    await page.mouse.move(grabX + 16, grabY, { steps: 4 });
+    await page.mouse.up();
+
+    const afterFirst = (await blocks.nth(0).boundingBox())?.x ?? 0;
+    const afterSecond = (await blocks.nth(1).boundingBox())?.x ?? 0;
+
+    // 两段都跟着走，且走的距离相同——间距不变才是"整组"
+    expect(Math.round(afterFirst - beforeFirst)).toBe(16);
+    expect(Math.round(afterSecond - beforeSecond)).toBe(16);
+
+    // 整组是一次历史：一次撤销两段一起回位
+    await page.keyboard.press("ControlOrMeta+z");
+    const undoneFirst = (await blocks.nth(0).boundingBox())?.x ?? 0;
+    const undoneSecond = (await blocks.nth(1).boundingBox())?.x ?? 0;
+    expect(Math.round(undoneFirst)).toBe(Math.round(beforeFirst));
+    expect(Math.round(undoneSecond)).toBe(Math.round(beforeSecond));
+  });
 });

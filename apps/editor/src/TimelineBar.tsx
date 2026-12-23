@@ -40,6 +40,7 @@ import { uniqueElementId, uniqueSceneId } from "@repo/editor-core";
 import { useEditor } from "./app-provider.tsx";
 import { planSceneSplit } from "./scene-split.ts";
 import { AUTO_TAIL_MS, manualTrimConfirmText } from "./scene-duration.ts";
+import { groupDragDelta } from "./timeline-group-drag.ts";
 import { planElementDuplicateMany, planElementRemoveMany } from "./element-manage.ts";
 import { planGroupPrune } from "./grouping.ts";
 
@@ -76,34 +77,6 @@ export function TimelineBar(): ReactNode {
     selectAudio,
   } = useEditor();
   const sceneId = selectedSceneId;
-
-  const onBlockMove = useCallback(
-    (intent: BlockMoveIntent): void => {
-      const mapped = moveIntentToCommands(doc, intent);
-      if (!mapped.ok || mapped.commands.length === 0) return;
-      if (intent.kind === "scene" && intent.mode === "trim-end") {
-        const scene = doc.scenes.find((item) => item.id === intent.sceneId);
-        if (scene === undefined) return;
-        // 自动模式下时长是派生的：拖完立刻被 `planAutoDurations` 算回去，等于白拖。
-        // 与其让用户看到"拖了没反应"，不如直接说清楚该关哪个开关。
-        if ((scene.durationMode ?? "manual") === "auto") {
-          reportCommandError(
-            "改场景时长",
-            `场景 ${scene.name} 是自动时长（内容结束 + ${String(AUTO_TAIL_MS)}ms），拖右缘会被立刻算回去；要手拉请先把「时长模式」切成手动`,
-          );
-          return;
-        }
-        // 压短且会裁到内容 → 二次确认（`T-06`）。加长不弹。
-        const next = Math.round(intent.durationMs);
-        if (next < scene.duration) {
-          const text = manualTrimConfirmText(scene, next);
-          if (text !== null && !window.confirm(text)) return;
-        }
-      }
-      applyDocCommands(mapped.commands, "timeline");
-    },
-    [doc, applyDocCommands, reportCommandError],
-  );
 
   const onKeyframeAdd = useCallback(
     (target: KeyframeAddTarget): void => {
@@ -172,6 +145,49 @@ export function TimelineBar(): ReactNode {
       applyDocCommands(plan.commands, "timeline.shift");
     },
     [doc, sceneId, selectedElementIds, applyDocCommands, reportCommandError],
+  );
+
+  const onBlockMove = useCallback(
+    (intent: BlockMoveIntent): void => {
+      /*
+       * 整组拖动（M6）：拖的是"选中集合里的某一块"，就按**同一个 delta** 平移整组。
+       * 为什么是 delta 而不是"把每块设成各自目标"：用户拖的是相对位移，不是绝对位置。
+       * 同 delta 还顺带保证块间距不变——那是"整组"唯一能验证的语义。
+       * 逐块边界夹紧交给 planShiftTiming（已按场景边界逐块夹），所以拖到头上时各块依次停住。
+       */
+      const groupDelta = groupDragDelta(
+        intent,
+        selectedElementIds,
+        doc.scenes.find((item) => item.id === intent.sceneId),
+      );
+      if (groupDelta !== null) {
+        if (groupDelta !== 0) onBatchShift(groupDelta);
+        return;
+      }
+      const mapped = moveIntentToCommands(doc, intent);
+      if (!mapped.ok || mapped.commands.length === 0) return;
+      if (intent.kind === "scene" && intent.mode === "trim-end") {
+        const scene = doc.scenes.find((item) => item.id === intent.sceneId);
+        if (scene === undefined) return;
+        // 自动模式下时长是派生的：拖完立刻被 `planAutoDurations` 算回去，等于白拖。
+        // 与其让用户看到"拖了没反应"，不如直接说清楚该关哪个开关。
+        if ((scene.durationMode ?? "manual") === "auto") {
+          reportCommandError(
+            "改场景时长",
+            `场景 ${scene.name} 是自动时长（内容结束 + ${String(AUTO_TAIL_MS)}ms），拖右缘会被立刻算回去；要手拉请先把「时长模式」切成手动`,
+          );
+          return;
+        }
+        // 压短且会裁到内容 → 二次确认（`T-06`）。加长不弹。
+        const next = Math.round(intent.durationMs);
+        if (next < scene.duration) {
+          const text = manualTrimConfirmText(scene, next);
+          if (text !== null && !window.confirm(text)) return;
+        }
+      }
+      applyDocCommands(mapped.commands, "timeline");
+    },
+    [doc, applyDocCommands, reportCommandError, selectedElementIds, onBatchShift],
   );
 
   const onBatchAlign = useCallback(

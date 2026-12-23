@@ -789,10 +789,26 @@ export function Timeline(props: TimelineProps): ReactNode {
               dragPreview !== null && dragPreview.blockId === entry.block.id ? dragPreview : null;
             const sceneShiftPx =
               sceneDrag !== null && sceneDrag.blockId === entry.block.id ? sceneDrag.deltaPx : 0;
+            /*
+             * 整组拖动预览（M6）：拖的是选中集合里的元素块时，同组其余元素块跟着挪同样多的像素。
+             * 只在预览层做偏移——松手后真值由宿主按同一 delta 发命令（`planShiftTiming` 逐块夹紧），
+             * 所以预览里不会出现"某块先撞墙停住"的分歧：那一步由真值负责。
+             */
+            const groupFollowPx =
+              drag !== null &&
+              dragPreview !== null &&
+              drag.mode === "move" &&
+              drag.block.kind === "element" &&
+              entry.block.kind === "element" &&
+              entry.block.id !== drag.block.id &&
+              selectedSet.has(drag.block.id) &&
+              selectedSet.has(entry.block.id)
+                ? Math.round(msToPx(dragPreview.startMs - drag.originStartMs, pxPerMs))
+                : 0;
             const leftPx =
-              preview === null
+              (preview === null
                 ? entry.leftPx + sceneShiftPx
-                : Math.round(msToPx(preview.startMs, pxPerMs));
+                : Math.round(msToPx(preview.startMs, pxPerMs))) + groupFollowPx;
             const widthPx =
               preview === null
                 ? entry.widthPx
