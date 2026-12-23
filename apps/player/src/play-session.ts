@@ -17,6 +17,10 @@
  *   否则会漏掉一次上报（一次快速刷新就是这样）。
  * - **end 只发一次**：`pagehide` 与 `visibilitychange` 都可能触发，重复发没有意义
  *   （服务端虽然幂等，但没必要多打一次网络）。
+ * - **不赌卸载请求**：跨域带 `apikey`/`authorization` 是"非简单请求"，预检在 `pagehide`
+ *   那一刻经常来不及完成，真机第一次验收就是整条 end 都没到（`ended_at_ms` 空、
+ *   `watched_ms` 0）。所以每次心跳（5s）都发一次 `final: false` 的进度落库，
+ *   `pagehide` 那次只是把 `ended_at_ms` 封上——最坏情况数据只差 5s。
  */
 
 export interface PlaySessionConfig {
@@ -71,7 +75,7 @@ export function startPlaySession(config: PlaySessionConfig, deps: PlaySessionDep
    */
   let lastVisible = doc === null || doc.visibilityState === "visible";
   let heartbeat: ReturnType<typeof setInterval> | null = null;
-  /** 已经发过 end 了吗（含在飞） */
+  /** 已经封口（发过 final end）了吗 */
   let endSent = false;
 
   const headers = (): Record<string, string> => ({
@@ -114,9 +118,10 @@ export function startPlaySession(config: PlaySessionConfig, deps: PlaySessionDep
     if (stopped && id !== null) sendEnd();
   });
 
-  const sendEnd = (): void => {
-    if (endSent || sessionId === null) return;
-    endSent = true;
+  /** 上报一次进度。`final === false` 是心跳：只更新时长/场景，不封口。 */
+  const sendProgress = (final: boolean): void => {
+    if (sessionId === null || endSent) return;
+    if (final) endSent = true;
     tick();
     const body = {
       sessionId,
@@ -124,9 +129,14 @@ export function startPlaySession(config: PlaySessionConfig, deps: PlaySessionDep
       maxScene,
       sceneCount,
       finished,
+      final,
     };
-    // 页面卸载路径上 `keepalive` 是唯一能保证请求发出去的东西（fetch 会被取消）
-    void post(ENDPOINT_END, body, true).catch(() => undefined);
+    // 封口那次走卸载路径，`keepalive` 是唯一能保证请求发出去的东西（fetch 会被取消）；
+    // 心跳在页面还活着时发，不需要 keepalive。
+    void post(ENDPOINT_END, body, final).catch(() => undefined);
+  };
+  const sendEnd = (): void => {
+    sendProgress(true);
   };
 
   const flush = (): void => {
@@ -159,6 +169,8 @@ export function startPlaySession(config: PlaySessionConfig, deps: PlaySessionDep
   }
   heartbeat = setInterval(() => {
     tick();
+    // 心跳落库：卸载那次请求丢了也不至于把整段观看丢掉
+    sendProgress(false);
   }, HEARTBEAT_MS);
 
   return {

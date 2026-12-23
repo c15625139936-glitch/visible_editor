@@ -2,6 +2,10 @@
 //
 // 三条口径：
 // ① **幂等**：只有 `ended_at_ms is null` 的行会被更新，第二次调用返回 `stored: false`。
+//    另外支持 `final: false` 的**心跳**：只更新进度、不写 `ended_at_ms`。
+//    这条是给"卸载时请求必丢"用的——跨域带 `apikey`/`authorization` 必须先预检，
+//    而预检在 `pagehide` 那一刻经常来不及完成，真机第一次验收就整条 end 都没到。
+//    心跳每 5s 落一次，最坏情况只差 5s，不依赖浏览器赏不赏脸。
 //    播放页在 `pagehide` 与 `visibilitychange` 两处都会尝试上报（其中一个经常不触发），
 //    没有幂等就会把最后一次心跳的时间盖掉第一次的。
 // ② **只补不收口**：`ended_at_ms` 一旦写上就不再改；后续心跳若还来，一律当已结束。
@@ -66,6 +70,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
   let maxScene = 0;
   let sceneCount = 0;
   let finished = false;
+  /** 缺省 true：老客户端只在离开时发一次，语义不变 */
+  let final = true;
   try {
     const body = (await req.json()) as Record<string, unknown>;
     if (typeof body.sessionId === "string") sessionId = body.sessionId;
@@ -73,6 +79,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     maxScene = safeInt(body.maxScene, 0, 10_000);
     sceneCount = safeInt(body.sceneCount, 0, 10_000);
     finished = body.finished === true;
+    if (body.final === false) final = false;
   } catch {
     return json(400, { error: "invalid_body" });
   }
@@ -97,6 +104,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const elapsed = Math.max(0, nowMs - row.started_at_ms);
   const watched = Math.min(watchedMs, elapsed + CLOCK_SLACK_MS);
 
+  // 心跳只写进度；final 才封口。`ended_at_ms is null` 这个过滤条件让两种请求互不踩：
+  // 封口之后再来心跳一律命中 0 行（返回 stored:false），不会把已结束的会话改回去。
   const patched = await rest<{ id: string }>(
     baseUrl,
     serviceKey,
@@ -104,7 +113,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     {
       method: "PATCH",
       body: {
-        ended_at_ms: nowMs,
+        ...(final ? { ended_at_ms: nowMs } : {}),
         watched_ms: watched,
         max_scene: maxScene,
         scene_count: sceneCount,
@@ -116,5 +125,5 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (patched === null) return json(500, { error: "update_failed" });
   // 并发下两个 end 同时到达：只有一个能命中 `ended_at_ms is null`，另一个按幂等返回
   if (patched.rows.length === 0) return json(200, { stored: false, reason: "already_ended" });
-  return json(200, { stored: true, watchedMs: watched });
+  return json(200, { stored: true, final, watchedMs: watched });
 });

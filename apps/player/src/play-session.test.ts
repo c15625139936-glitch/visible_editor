@@ -108,6 +108,7 @@ describe("play-session", () => {
     expect(end?.body["finished"]).toBe(true);
     // 页面卸载路径必须带 keepalive，否则浏览器直接把请求掐掉
     expect(end?.keepalive).toBe(true);
+    expect(end?.body["final"]).toBe(true);
   });
 
   it("stop 两次只发一次 end；随后再来 visibilitychange 也不重复", async () => {
@@ -123,6 +124,48 @@ describe("play-session", () => {
     session.stop();
     emit("pagehide");
     expect(calls.filter((call) => call.url.includes("share-play-end"))).toHaveLength(1);
+  });
+
+  it("心跳每 5s 落一次进度（final=false），离开时再发一次 final=true", async () => {
+    const { doc, emit } = fakeDoc();
+    let clock = 0;
+    const { fetch, calls } = fakeFetch((url) =>
+      url.endsWith("/share-play-start")
+        ? { status: 200, body: { sessionId: "55555555-5555-5555-5555-555555555555" } }
+        : { status: 200, body: { stored: true } },
+    );
+    startPlaySession(config, { fetch, doc, now: () => clock });
+    await flush();
+
+    // 第一个心跳：页面还在看，只落进度，不封口
+    clock = 5_000;
+    vi.advanceTimersByTime(5_000);
+    await flush();
+    const ends = (): Call[] => calls.filter((call) => call.url.includes("share-play-end"));
+    expect(ends()).toHaveLength(1);
+    expect(ends()[0]?.body["final"]).toBe(false);
+    expect(ends()[0]?.body["watchedMs"]).toBe(5_000);
+    // 心跳不需要 keepalive（页面还活着）
+    expect(ends()[0]?.keepalive).toBe(false);
+
+    // 第二个心跳（10s 处），然后离开：最后一个必须是 final，且带上累计时长
+    clock = 10_000;
+    vi.advanceTimersByTime(5_000);
+    await flush();
+    expect(ends()).toHaveLength(2);
+    expect(ends()[1]?.body["watchedMs"]).toBe(10_000);
+
+    clock = 11_000;
+    emit("pagehide");
+    await flush();
+    expect(ends()).toHaveLength(3);
+    expect(ends()[2]?.body["final"]).toBe(true);
+    expect(ends()[2]?.body["watchedMs"]).toBe(11_000);
+    // 封口之后再有心跳也不该再发
+    clock = 20_000;
+    vi.advanceTimersByTime(20_000);
+    await flush();
+    expect(ends()).toHaveLength(3);
   });
 
   it("切到后台只暂停计时、不发 end；回前台继续累计；后台时段不计入 watchedMs", async () => {
