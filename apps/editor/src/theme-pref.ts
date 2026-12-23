@@ -10,7 +10,14 @@
  */
 import { defaultTheme, readTheme, themeNames, type ThemeName } from "@repo/ui";
 
-export const THEME_STORAGE_KEY = "ve-theme";
+/**
+ * 存储键带版本号。
+ *
+ * 默认主题从 light 改成 dark 时升版：旧键里存的几乎都是"旧默认"而不是用户的选择
+ * （M3 前的顶栏会把中段的主题下拉挤到看不见，用户根本没机会选），继续读旧键等于让
+ * 新版一升级还是浅色。升版让升级后的第一眼就是深色，用户再自己切。
+ */
+export const THEME_STORAGE_KEY = "ve-theme.v2";
 
 export interface ThemeStorage {
   getItem(key: string): string | null;

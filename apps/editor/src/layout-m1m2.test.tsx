@@ -225,4 +225,18 @@ describe("M2 右栏 tab 化", () => {
     // 位置滑块属于「画面」组，此刻 display 为 none，但节点还在——这就是既有用例不用改的原因
     expect(document.querySelector('[data-role="inspector-tab-panel"][data-tab="visual"]')).not.toBeNull();
   });
+
+  it("中段标题可压缩（否则主题/网格/吸附会被挤出可视区）", () => {
+    act(() => {
+      root?.render(createElement(App));
+    });
+    const title = document.querySelector<HTMLElement>('[data-role="editor-topbar-title"]');
+    // 标题必须让位：minWidth 0 + 上限宽度 + 省略号，三条缺一条它就会把后面控件挤没
+    expect(Number.parseFloat(title?.style.minWidth ?? "1")).toBe(0);
+    expect(title?.style.maxWidth).not.toBe("");
+    expect(title?.style.textOverflow).toBe("ellipsis");
+    // 主题下拉落在中段里（不是被挤到别的段）
+    const center = document.querySelector('[data-role="topbar-center"]');
+    expect(center?.querySelector('[data-role="theme-select"]')).not.toBeNull();
+  });
 });

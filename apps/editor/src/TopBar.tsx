@@ -70,6 +70,17 @@ const BAR_STYLE: CSSProperties = {
 const TITLE_STYLE: CSSProperties = {
   fontWeight: "var(--font-weight-medium)",
   color: "var(--color-text)",
+  /*
+    标题必须能被压缩，否则中段其余控件全被挤出可视区。
+    压缩前：标题是 nowrap 的 flex item，`min-width: auto` 让它保持 min-content（整个标题）
+    宽度，中段 `overflow: hidden` 就把「当前场景 / 画布尺寸 / 主题 / 网格 / 吸附」整段裁掉
+    ——1410px 宽窗口下主题下拉看不见，用户没法切主题。
+    修法：标题可缩（minWidth 0）+ 省略号 + 上限 26ch，其余控件保留 min-content。
+  */
+  minWidth: 0,
+  maxWidth: "26ch",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
 };
 
 const MUTED_STYLE: CSSProperties = {
