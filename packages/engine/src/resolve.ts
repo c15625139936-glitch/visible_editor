@@ -9,7 +9,7 @@
  *   T11 用五种缓动做分段插值，ResolvedElement / SceneSnapshot 形状未变。
  * - props 覆盖表恒为空对象：属性一律回落元素静态值（元素本体即真相）。
  */
-import type { AnimatableProperty, AnimationTrack, Doc, Element, Scene } from "@repo/schema";
+import type { AnimatableProperty, AnimationTrack, Doc, Element, EmphasisPreset, Scene } from "@repo/schema";
 import { ease } from "./easing";
 import type { Frame } from "./frame";
 
@@ -144,5 +144,77 @@ function sampleTracks(
     if (value === null || !Number.isFinite(value)) continue;
     props[track.property] = value;
   }
-  return props;
+  return applyEmphasis(element, localT, props);
+}
+
+/**
+ * 强调动画的周期（`A-03`）。固定值而不是可调参数：一套预设一个节奏，
+ * 用户要改节奏就换预设——可调周期会让"两个元素一起抖"变成需要对齐参数的活。
+ *
+ * 取值依据：脉冲 700ms 是"呼吸"的速度（再慢像卡顿）；抖动 320ms 约 3Hz，
+ * 是"抖动"与"癫痫"的分界；闪烁 900ms 不会触发光敏风险；漂浮 1600ms 接近自然浮动。
+ */
+export const EMPHASIS_PERIOD_MS: Readonly<Record<EmphasisPreset, number>> = {
+  pulse: 700,
+  shake: 320,
+  blink: 900,
+  float: 1600,
+};
+
+/** 各预设的幅度：脉冲 ±8%，抖动 ±4% 元素宽，闪烁降到 25%，漂浮 ±5% 元素高 */
+const PULSE_AMPLITUDE = 0.08;
+const SHAKE_AMPLITUDE = 0.04;
+const BLINK_FLOOR = 0.25;
+const FLOAT_AMPLITUDE = 0.05;
+
+/**
+ * 把强调叠到已有的轨覆盖表上（`A-03`）。
+ *
+ * 三条约束，决定了它必须是"调制"而不是"另一条轨"：
+ * 1. 与轨道叠加而非覆盖：元素可以"淡入 + 一直脉冲"，两者改的不是同一个量（opacity / scale）。
+ * 2. 与时长绑定：周期函数的自变量是**元素内时刻**，元素拉长，动作自然跟着长，
+ *    不需要重写任何数据。
+ * 3. 纯函数：只用 `localT`，不累积相位——否则导出（逐帧求值、可乱序）与播放会对不上。
+ *
+ * 基底取"轨的值，没有轨就取静态值"，所以入口处的 `props` 可能已被入场/退场写过。
+ */
+function applyEmphasis(
+  element: Element,
+  localT: number,
+  props: Partial<Record<AnimatableProperty, number>>,
+): Partial<Record<AnimatableProperty, number>> {
+  const preset = element.emphasis;
+  if (preset === undefined || localT < 0) return props;
+
+  // 一个完整正弦周期，取值 -1..1；t=0 时为 0，即"动作从原位开始"
+  const wave = Math.sin((2 * Math.PI * localT) / EMPHASIS_PERIOD_MS[preset]);
+  const { width, height, x, y } = element.transform;
+
+  switch (preset) {
+    case "pulse": {
+      const base = props.scale ?? 1;
+      props.scale = base * (1 + PULSE_AMPLITUDE * wave);
+      return props;
+    }
+    case "shake": {
+      const base = props.x ?? x;
+      props.x = base + width * SHAKE_AMPLITUDE * wave;
+      return props;
+    }
+    case "blink": {
+      const base = props.opacity ?? element.opacity;
+      // 用 cos 的"下潜量"而不是 sin：正弦在 t=0 时是 0，直接映射会让元素一出现就先暗到
+      // 62.5%，看着像进场错帧。cos 版本在 t=0 是 1（完全不透明），半周期落到 BLINK_FLOOR，
+      // 才是"呼吸"该有的形状。不闪到全黑，避免与"元素消失"混淆。
+      const period = EMPHASIS_PERIOD_MS.blink;
+      const dip = (1 - Math.cos((2 * Math.PI * localT) / period)) / 2; // 0..1
+      props.opacity = base * (1 - (1 - BLINK_FLOOR) * dip);
+      return props;
+    }
+    case "float": {
+      const base = props.y ?? y;
+      props.y = base + height * FLOAT_AMPLITUDE * wave;
+      return props;
+    }
+  }
 }

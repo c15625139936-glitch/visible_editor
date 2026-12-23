@@ -28,7 +28,10 @@ export type Transform = {
   readonly h: number;
 };
 
-/** 30 个命令 kind（E-03 加 `text.runs`，E-08 加 `group.set`，T-06 加 `scene.durationMode`），一律 `<域>.<动作>`（§4，逐字）。 */
+/**
+ * 31 个命令 kind（E-03 加 `text.runs`，E-08 加 `group.set`，T-06 加 `scene.durationMode`，
+ * A-03 加 `element.emphasis`），一律 `<域>.<动作>`（§4，逐字）。
+ */
 export type CommandKind =
   | "canvas.set"
   | "audio.add" | "audio.move" | "audio.patch" | "audio.remove" | "audio.trim"
@@ -37,6 +40,7 @@ export type CommandKind =
   | "scene.durationMode"
   | "element.add" | "element.remove" | "element.reorder"
   | "element.transform" | "element.patch" | "element.flags" | "text.runs"
+  | "element.emphasis"
   | "group.set"
   | "keyframe.add" | "keyframe.remove" | "keyframe.move" | "keyframe.setValue"
   | "keyframe.setEasing"
@@ -49,7 +53,7 @@ export const COMMAND_KINDS = [
   "scene.add", "scene.remove", "scene.move", "scene.split",
   "scene.trim", "scene.rename", "scene.duplicate", "scene.transition", "scene.durationMode",
   "element.add", "element.remove", "element.reorder",
-  "element.transform", "element.patch", "element.flags", "text.runs",
+  "element.transform", "element.patch", "element.flags", "text.runs", "element.emphasis",
   "group.set",
   "keyframe.add", "keyframe.remove", "keyframe.move", "keyframe.setValue",
   "keyframe.setEasing",
@@ -297,6 +301,24 @@ export type ElementFlagsCommand = {
 };
 
 /**
+ * 强调动画（`A-03`）：给元素指定一个"在场期间反复做"的动作，`null` = 不做。
+ *
+ * 为什么是元素上的一个字段而不是关键帧轨：见 schema `EmphasisPreset` 上方注释——
+ * 关键帧是绝对时间表，"一直重复"没有终止点，且会与入场/退场抢同一条属性轨。
+ * 强调由引擎在求值时按周期调制（`packages/engine/src/resolve.ts` 的 `applyEmphasis`），
+ * 所以这一条命令只改文档、不产生任何 `animation.*` 命令。
+ *
+ * 逆：`{ ...command, preset: 原 preset }`（原本没有该字段时逆为 `null`）。
+ */
+export type ElementEmphasisCommand = {
+  readonly kind: "element.emphasis";
+  readonly sceneId: string;
+  readonly elementId: string;
+  /** 预设名；`null` = 清除。schema 与引擎各自有一份取值来源，这里写一次字面量联合 */
+  readonly preset: "pulse" | "shake" | "blink" | "float" | null;
+};
+
+/**
  * 整场成组名册的替换（E-08）。**整数组写**，不做增量：一个场景的组通常只有个位数，
  * 而增量命令（`group.add` / `group.member.add`…）会让"解散"变成一长串微命令，
  * 撤销要按十几次才回到成组前。
@@ -410,6 +432,7 @@ export type DocCommand =
   | ElementTransformCommand
   | ElementPatchCommand
   | ElementFlagsCommand
+  | ElementEmphasisCommand
   | TextRunsCommand
   | GroupSetCommand
   | KeyframeAddCommand

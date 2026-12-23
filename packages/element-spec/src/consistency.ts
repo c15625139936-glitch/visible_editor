@@ -69,6 +69,12 @@ export const SYSTEM_FIELDS = [
   "opacity",
   "locked",
   "runs",
+  /**
+   * 强调动画（`A-03`）。不进面板字段表：它不是"设一个数值"，而是一排互斥的预设按钮
+   * （脉冲/抖动/闪烁/漂浮/无），语义上更接近 `locked` 这类开关而不是 `opacity` 这类标量。
+   * 放在这里 = G1 不要求四个元素的 spec 各声明一份，与 `timing` / `name` 同一处理。
+   */
+  "emphasis",
 ] as const;
 
 /**

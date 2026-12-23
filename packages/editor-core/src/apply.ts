@@ -12,6 +12,7 @@ import { AudioCue, Canvas, LIMITS, Scene } from "@repo/schema";
 import type { AnimatableProperty, Doc, Element, SceneGroup } from "@repo/schema";
 import type {
   AnimationAddCommand,
+  ElementEmphasisCommand,
   AnimationRemoveCommand,
   ApplyCommand,
   AudioAddCommand,
@@ -89,6 +90,7 @@ export const IMPLEMENTED_KINDS = [
   "scene.transition",
   "scene.durationMode",
   "text.runs",
+  "element.emphasis",
 ] as const satisfies readonly CommandKind[];
 
 function splitPath(path: string): { head: string; tail: string | null } {
@@ -290,6 +292,33 @@ function applyElementFlags(doc: Doc, command: ElementFlagsCommand): CommandResul
     locked: nextLocked,
     ...(nextHidden === undefined ? {} : { hidden: nextHidden }),
   };
+  return acceptScene(doc, { ...scene, elements });
+}
+
+/**
+ * 强调动画（`A-03`）。只写元素上的 `emphasis` 字段，不改任何 `animations` 轨。
+ *
+ * 与前几刀同一口径：**值没变就不落库**（`preset` 相同直接返回原 doc），否则重复点同一个
+ * 按钮会白压一格历史。`null` 是"清除"：把键删掉，而不是写一个 `emphasis: null`
+ * ——否则老文档形态与新文档形态会分叉。
+ */
+function applyElementEmphasis(doc: Doc, command: ElementEmphasisCommand): CommandResult {
+  const scene = doc.scenes.find((item) => item.id === command.sceneId);
+  if (scene === undefined) return fail("NOT_FOUND", `场景不存在：${command.sceneId}`);
+  const index = scene.elements.findIndex((item) => item.id === command.elementId);
+  const element = scene.elements[index];
+  if (index < 0 || element === undefined) return fail("NOT_FOUND", `元素不存在：${command.elementId}`);
+
+  const current = element.emphasis ?? null;
+  if (current === command.preset) return { ok: true, doc };
+
+  const elements = scene.elements.slice();
+  if (command.preset === null) {
+    const { emphasis: _dropped, ...rest } = element;
+    elements[index] = rest as Element;
+  } else {
+    elements[index] = { ...element, emphasis: command.preset };
+  }
   return acceptScene(doc, { ...scene, elements });
 }
 
@@ -932,6 +961,8 @@ export const applyCommand: ApplyCommand = (doc, command) => {
       return applyElementRemove(doc, command);
     case "element.flags":
       return applyElementFlags(doc, command);
+    case "element.emphasis":
+      return applyElementEmphasis(doc, command);
     case "text.runs":
       return applyTextRuns(doc, command);
     case "group.set":
@@ -984,6 +1015,12 @@ export const invertCommand: InvertCommand = (docBefore, command) => {
     const element = scene?.elements.find((item) => item.id === command.elementId);
     if (element === undefined || element.type !== "text") return null;
     return { ...command, runs: element.runs === undefined ? null : element.runs.map((run) => ({ ...run })) };
+  }
+  if (command.kind === "element.emphasis") {
+    const scene = docBefore.scenes.find((item) => item.id === command.sceneId);
+    const element = scene?.elements.find((item) => item.id === command.elementId);
+    if (element === undefined) return null;
+    return { ...command, preset: element.emphasis ?? null };
   }
   if (command.kind === "scene.durationMode") {
     const scene = docBefore.scenes.find((item) => item.id === command.sceneId);

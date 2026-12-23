@@ -93,8 +93,26 @@ export const EXIT_PRESETS: readonly PresetMeta<ExitPresetId>[] = [
   { id: "typewriter-out", label: "打字机出", hint: "一个字一个字收回去（只对文字元素）" },
 ];
 
-export const ENTRANCE_DEFAULT_MS = 600;
-/** 再短就看不出动作了，所以给个地板；上限是被元素自己的时长卡住。 */
+export type EmphasisPresetId = "pulse" | "shake" | "blink" | "float";
+
+/**
+ * 强调动画预设（`A-03`）：元素**在场期间反复**做的动作。
+ *
+ * 与入场/退场最根本的区别：这两个是"从 A 到 B 走一次"，可以写成关键帧；强调是"一直在动"，
+ * 没有终点，只能写成元素上的一个声明（`Element.emphasis`），由引擎按周期调制
+ * （`packages/engine/src/resolve.ts` 的 `applyEmphasis`）。
+ *
+ * 所以这里只有文案与按钮顺序，**没有 `plan*Commands`**——点这个按钮发的是
+ * `element.emphasis` 一条命令，不是一组关键帧。
+ */
+export const EMPHASIS_PRESETS: readonly PresetMeta<EmphasisPresetId>[] = [
+  { id: "pulse", label: "脉冲", hint: "缩放 1 → 1.08 → 1，0.7 秒一个周期" },
+  { id: "shake", label: "抖动", hint: "左右晃动自身宽度的 4%，0.32 秒一个周期" },
+  { id: "blink", label: "闪烁", hint: "透明度在 100% 与 25% 之间呼吸，0.9 秒一个周期" },
+  { id: "float", label: "漂浮", hint: "上下浮动自身高度的 5%，1.6 秒一个周期" },
+];
+
+export const ENTRANCE_DEFAULT_MS = 600;/** 再短就看不出动作了，所以给个地板；上限是被元素自己的时长卡住。 */
 export const ENTRANCE_MIN_MS = 120;
 /** 位移倍数：1.2 个自身尺寸，出场时正好完全在框外，不会只剩一条边露在画面里。 */
 const SLIDE_FACTOR = 1.2;

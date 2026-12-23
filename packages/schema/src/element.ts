@@ -5,6 +5,25 @@
 import { z } from "zod";
 import { AnimatableProperty, Easing, HexColor, Id, Milliseconds, Timing, Transform } from "./common";
 
+/**
+ * 强调动画预设（`A-03`）：元素**在场期间反复**做的动作，与"进来一次/出去一次"的
+ * 入场退场正交。
+ *
+ * 为什么它是元素上的一个字段，而不是一条关键帧轨：
+ *
+ * - 关键帧是**绝对时间表**（`t` 是相对元素起点的毫秒偏移），"一直重复"没有天然的
+ *   终止点；硬要用关键帧拼，就得按当前时长铺满几十帧，元素一改长就停在半路。
+ *   而强调的语义恰恰是"填满在场期"——它必须跟着时长走，所以只能是一个声明。
+ * - 它与入场/退场会**同时**作用于同一个属性（淡入淡出改 opacity、脉冲改 scale），
+ *   关键帧模型里一个 (元素, 属性) 只能有一条轨，两者会互相顶掉。作为独立字段，
+ *   引擎求值时按"轨的值 × 强调的调制"叠上去，两者可以共存。
+ *
+ * 因此强调不产生命令 `animation.*`，也不出现在关键帧编辑器里：它的时间只有
+ * 周期一个参数，而且周期由预设固定（见 `packages/engine/src/resolve.ts`）。
+ */
+export const EmphasisPreset = z.enum(["pulse", "shake", "blink", "float"]);
+export type EmphasisPreset = z.infer<typeof EmphasisPreset>;
+
 const baseFields = {
   id: Id,
   name: z.string().min(1).max(120).optional(),
@@ -13,6 +32,8 @@ const baseFields = {
   zIndex: z.number().int().min(0).max(10000).default(0),
   timing: Timing,
   locked: z.boolean().default(false),
+  /** 强调动画（`A-03`）；缺席 = 不动。取值见上方的 `EmphasisPreset` */
+  emphasis: EmphasisPreset.optional(),
   /**
    * 作者主动隐藏（T49，PRD E-01「隐藏」）。
    *

@@ -56,6 +56,7 @@ import {
 import { ArrangeBar } from "./ArrangeBar.tsx";
 import { TextRichSection } from "./TextRichSection.tsx";
 import {
+  EMPHASIS_PRESETS,
   ENTRANCE_PRESETS,
   EXIT_PRESETS,
   planClearEntranceCommands,
@@ -849,6 +850,51 @@ export function InspectorPanel(): ReactNode {
               {preset.label}
             </button>
           ))}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <span style={{ fontSize: "12px", color: "var(--color-text-muted)" }}>强调动画</span>
+          <span style={{ fontSize: "11px", color: "var(--color-text-muted)" }}>
+            在场期间反复播放，跟着时长走
+          </span>
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1, 4px)" }}>
+          {EMPHASIS_PRESETS.map((preset) => {
+            const active = (selectedElement.emphasis ?? null) === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                data-role="emphasis-preset"
+                data-preset={preset.id}
+                data-active={active ? "true" : "false"}
+                title={preset.hint + "（可再点一次取消）"}
+                onClick={() => {
+                  // 再点同一个 = 取消：面板上只有一个互斥状态，不需要额外的「无」按钮
+                  applyDocCommands(
+                    [
+                      {
+                        kind: "element.emphasis",
+                        sceneId: scene.id,
+                        elementId: selectedElement.id,
+                        preset: active ? null : preset.id,
+                      },
+                    ],
+                    active ? "取消强调" : preset.label,
+                  );
+                }}
+                style={{
+                  border: "var(--border-width) solid var(--color-border)",
+                  borderRadius: "4px",
+                  padding: "2px 8px",
+                  background: active ? "var(--color-bg-selected, #e8f0fe)" : "transparent",
+                  font: "inherit",
+                  cursor: "pointer",
+                }}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
         </div>
       </section>
 
