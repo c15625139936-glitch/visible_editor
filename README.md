@@ -1,94 +1,122 @@
-# 可视化编辑器（Monorepo 骨架）
+# 可视化编辑器（visible_editor）
 
-在线 PPT 式的编辑器与播放器：作品由若干「场景」首尾相接，每场景一张固定尺寸画布；时间轴决定"什么时候出现"，画布决定"长什么样"；同一份文档既能翻页演示，也能连续播放并导出视频。
+一个在线演示编辑器：作品由若干「场景」首尾相接，每场景一张固定尺寸画布。画布决定**长什么样**，时间轴决定**什么时候出现**；同一份文档既能翻页演示，也能连续播放，还能导出成视频。
 
-当前仓库处于**骨架阶段，但已经跑得起来**：六个包的 `package.json`、构建配置与最小出口已就位（`schema` 已实现完整模型），`apps/editor` 有一个可 `dev` 的最小壳（Vite + React + 16:9 空舞台，`curl localhost:5173` 返回 200）；`element-spec` 与 `renderer` 待 B1 的 X01 创建。结构与依赖规则以 [`docs/技术方案/01-技术架构.md`](docs/技术方案/01-技术架构.md) 第 6 节为准，任务拆分与验收命令见 [`docs/项目管理/05-任务清单.md`](docs/项目管理/05-任务清单.md)。
+当前状态：**可用**。8 个包 + 3 个应用，1644 条单测通过（另有 data 包 68 条需真实 Supabase 的集成用例默认跳过）、41 个端到端 spec、32 个门禁任务全绿。界面已按剪映式工作流改造完成（顶栏三段 / 右栏分组 / 时间轴工具条 / 深色默认 / 轨道图标）。
 
-## 目录
+## 快速开始
 
-```
-.
-├─ apps/                 组装根：只做路由、Provider、页面拼装
-│  ├─ editor/            编辑器壳（建设 W3 起）
-│  ├─ player/            播放页 + 导出宿主
-│  └─ storybook/         组件工作台，聚合各包 stories
-├─ packages/
-│  ├─ schema/            Zod 文档模型 · 迁移 · 类型（仅依赖 zod）
-│  ├─ engine/            时钟 · resolve 求值 · 播放调度 · 帧合成（零 React）
-│  ├─ element-spec/      元素规格：可设参数 · 默认值 · 能力位 · 一致性门禁（零 React，待建）
-│  ├─ renderer/          React 渲染实现 · 渲染注册表 · 只读宿主 · 离屏导出入口（待建）
-│  ├─ editor-core/       命令 · 撤销 · 几何吸附 · 时间轴编辑（零 React）
-│  ├─ ui/                Radix 封装 · 设计令牌 · 通用原语
-│  ├─ editor-ui/         画布与时间轴视图组件，stories 在此
-│  └─ data/              Supabase 类型化访问层
-├─ configs/              共享的 eslint / tsconfig / 构建预设
-├─ supabase/             migrations · functions
-├─ e2e/                  Playwright 集成与端到端用例
-├─ docs/
-│  ├─ 项目管理/          PRD、计划、用例、任务清单、跟踪台账、中期重排、Qoder 开工指南
-│  └─ 技术方案/          技术架构、元素扩展点方案、架构变更记录
-├─ .qoder/rules/         Qoder CN 项目规则（构建 / zod / 渲染 / 测试四类）
-├─ AGENTS.md             项目宪法入口，Qoder 每次会话自动加载
-├─ pnpm-workspace.yaml   workspace 范围
-├─ package.json          根脚本与工具链依赖
-├─ turbo.json            任务图与缓存
-├─ tsconfig.base.json    共享 TS 选项（无 paths，跨包解析走 exports）
-└─ .gitignore
+```zsh
+pnpm install
+pnpm --filter "@repo/editor-ui..." build     # 先构建依赖包（单测与门禁走 dist）
+
+pnpm --filter @repo/editor dev               # 编辑器  http://localhost:5273
+pnpm --filter @repo/player dev               # 播放页  http://localhost:5274
 ```
 
-六个包已建立最小可构建单元：`package.json`、`tsconfig.json`、`vite.config.ts`、`src/index.ts`（`schema` 已实现完整模型，其余为占位导出）。`element-spec` 与 `renderer` 是计划新增的两个包，目录与配置随 X01 落地，当前尚未创建。`apps/player` 与 `apps/storybook` 仍保留 `.gitkeep`（`apps/editor` 已有可运行的最小壳）；`configs/` 里 `vite.lib.ts` 是唯一真正的构建预设，`.gitkeep` 只为占位。git 不跟踪空目录，占位文件保证 clone 后结构不丢。
+编辑器不带 `?project=<uuid>` 时进入**示例文档模式**，所有改动只在本机，不需要 Supabase。要接云端再配 `.env.local` 里的 `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY`。
 
-## 依赖方向（单向，不得反向）
+门禁（提交前必跑）：
+
+```zsh
+pnpm turbo run typecheck test build           # 32 个任务
+```
+
+## 原理：四条不变量
+
+整个系统可以由四条规则推导出来，任何代码与它们冲突都是代码错。
+
+1. **场景是编辑单位，时间轴是编排单位。** `Doc.scenes` 有序且各带 `duration`，时间轴起点由前序累加得出（`sceneStarts`），不落库——插入/删除/改时长场景时后续起点自动正确。
+2. **一份文档驱动全部。** 编辑画布、播放页、导出，都只经一个纯函数 `resolveScene(scene, t) → SceneSnapshot`。没有第二套求值，所以"编辑器里看到的"就是"导出的"。
+3. **画布尺寸作品级锁定，坐标存 0–1。** 元素位置是画布比例而非像素，同一文档可渲染到 600px 的编辑区、全屏播放页与 1080p 导出，换算只在渲染器内部一次。
+4. **时间存整数毫秒，动画是时间的纯函数。** 动画只存关键帧，某刻的值由 `(关键帧, t)` 插值得出。于是"跳到 3.2s"与"播放到 3.2s"画面完全相同——这是可拖播放头、可逐帧导出、可帧级测试的前提。
+
+一次编辑的完整链路：
+
+```
+指针事件 → 意图 → 纯函数判定（groupDragDelta / planShiftTiming）
+        → 命令（31 种，数据不是动作）→ applyCommand(doc, cmd) → 新 doc（纯函数）
+        → store 压栈（before/after，上限 100 条）
+        → resolveScene(scene, playheadMs) → SceneSnapshot
+        → renderer：DOM 合成（屏幕）/ SVG foreignObject → canvas（导出）
+```
+
+导出与屏幕是两条绘制通路，因此有 `e2e/frame-parity.spec.ts` 做像素级对账（同一时刻、同一尺寸，差异像素比 ≤ 5%，容差只吸收抗锯齿）。
+
+完整原理见 [`docs/技术方案/04-项目总结与原理.md`](docs/技术方案/04-项目总结与原理.md)。
+
+## 仓库结构
+
+```
+apps/
+  editor/        编辑器（画布 + 时间轴 + 属性面板 + 导出/分享）
+  player/        播放页 + 离屏导出宿主
+  storybook/     组件工作台
+packages/
+  schema/        Zod 文档模型 · 迁移 · 类型（只依赖 zod）
+  engine/        时钟 · resolveScene 求值 · 帧合成（零 React）
+  editor-core/   命令 · 撤销 · 几何吸附 · 时间轴编辑（零 React）
+  element-spec/  元素字段规格 · 默认值 · 一致性门禁（零 React）
+  renderer/      React 渲染实现 · 渲染注册表 · 离屏导出
+  editor-ui/     画布与时间轴视图组件 · 设计令牌消费方
+  ui/            Radix 封装 · 设计令牌 · 通用原语
+  data/          Supabase 类型化访问层
+configs/         共享 eslint / tsconfig / 库构建预设
+supabase/        migrations（11）· edge functions（4）
+e2e/             Playwright 端到端（41 个 spec）
+docs/            技术方案 / 项目管理
+```
+
+## 依赖方向（单向）
 
 | 层 | 包 | 允许依赖 | 禁止 |
 | --- | --- | --- | --- |
 | 应用 | `apps/editor` `apps/player` `apps/storybook` | 全部下层包 | 被任何包 import |
 | 接入 | `packages/data` | schema、supabase-js | React 组件、editor-core |
-| 视图 | `packages/ui` `packages/editor-ui` | schema 类型、engine 类型、element-spec、renderer、ui、Radix | data、apps、自实现元素绘制 |
+| 视图 | `packages/ui` `packages/editor-ui` | schema、engine、element-spec、renderer、ui、Radix | data、apps、自实现元素绘制 |
 | 渲染 | `packages/renderer` | schema、element-spec、engine（仅类型）、react（peer） | editor-core、editor-ui、ui、data、apps |
 | 规格 | `packages/element-spec` | schema、zod | React、DOM、ui、editor-ui、renderer |
 | 逻辑 | `packages/engine` `packages/editor-core` | schema | React、ui、data、apps |
 | 模型 | `packages/schema` | zod | 其余全部 |
 
-应用层是组装根，业务逻辑超过两屏必须下沉；每个包只有 `src/index.ts` 一个公开面，深层引用由 `package.json` 的 `exports` 字段封死。
+每个包只有 `src/index.ts` 一个公开面，深层引用被 `package.json` 的 `exports` 封死。应用层是组装根，业务逻辑超过两屏必须下沉。
 
-## 根配置说明
+## 质量门禁
 
-- **pnpm-workspace.yaml**：纳入 `apps/*`、`packages/*`，并用 `catalog:` 统一定义所有工具链版本——版本只在这里写一次，任何包再写版本号都算违规。
-- **package.json**：脚本经 `turbo run` 转发；`affected:*` 只跑受影响的包；`lint:pkg` / `check:exports` 由每个包各带一条脚本（`publint --strict` / `attw --pack .`），根脚本用 `pnpm -r --if-present run` 聚合——注意 `pnpm -r exec` **不支持** `--if-present`，写在 `exec` 上会直接报 `Unknown option`。
-- **turbo.json**：`build` 依赖 `^build`，`test`、`typecheck` 同样依赖上游构建；`dev` 常驻不缓存。
-- **tsconfig.base.json**：`strict` 全开，`moduleResolution: "Bundler"` 全仓统一，`noEmit` 只做校验；不再用 `paths` 手写映射——跨包引用交给 workspace 链接与 `exports`，否则会掩盖真实的解析错误。
-- **.gitignore**：覆盖依赖、构建产物、测试报告、`.env`（保留 `*.example`）、Supabase 本地状态、导出产物与编辑器临时文件。`pnpm-lock.yaml` 必须入库。
+| 关卡 | 规模 | 说明 |
+| --- | --- | --- |
+| 单测 | 1644 条通过（+68 需真实 Supabase 的集成用例默认跳过） | editor 544 / editor-ui 239 / renderer 215 / editor-core 208 / engine 113 / data 90 / player 90 / schema 89 / element-spec 35 / ui 21 |
+| 端到端 | 41 spec | 含像素级双通路对账、导出预算、分享流程、时间轴交互 |
+| 类型 | `tsc --noEmit` | 全仓 10 个包/应用 |
+| 门禁 | 32 任务 | `pnpm turbo run typecheck test build` |
 
-## 构建与产出
+三个防"改一半"的机制：
 
-所有 `packages/*` 使用同一份 Vite 库预设 `configs/vite.lib.ts`，一次构建产出四种文件：
+- `COMMAND_KINDS` 与 `CommandKind` **双向类型锁**，漏一个成员编译不过；
+- 三处测试**硬编码命令条数**（现 31），新增命令必须同时面对这三处；
+- `element-spec` 与 `schema` **双向覆盖门禁**：两侧任一侧多/少一个字段都红。
 
-```
-dist/index.js       ESM
-dist/index.cjs      CJS
-dist/index.d.ts     ESM 类型声明（bundleTypes 合并为单文件）
-dist/index.d.cts    CJS 类型声明
-```
+原则：判据必须断言数字；改断言只允许因为"被断言的事实合法地变了"，并在提交信息与 docs 里写明变的是事实还是断言。
 
-`package.json` 的 `exports` 按条件分流（`import` 拿 ESM + d.ts，`require` 拿 CJS + d.cts），同时保留 `main`/`module`/`types` 兼容老工具。依赖一律 external，不打包进产物，避免第二份 zod 或 React 实例。
+## 构建产物
 
-已验证：`publint` 无错误，`attw` 在 node10 / node16-CJS / node16-ESM / bundler 四种解析模式下全部通过。新增包时套用同样的 `package.json` 与 `vite.config.ts`，不要自创格式；`pnpm lint:pkg`、`pnpm check:exports` 应作为 CI 门禁。
+所有 `packages/*` 使用同一份 Vite 库预设，一次产出 ESM/CJS + 两套类型声明，依赖一律 external（不打包第二份 zod 或 React）。`publint` 与 `attw`（node10 / node16-CJS / node16-ESM / bundler 四种解析）作为包出口门禁。
 
-## 模型层约定（packages/schema）
+## 文档
 
-文档模型、字段约束、跨字段校验全部由 zod v4 定义，**禁止手写 `isValidDoc()` 一类的校验函数**。三个入口固定：
+| 文档 | 内容 |
+| --- | --- |
+| [`docs/技术方案/01-技术架构.md`](docs/技术方案/01-技术架构.md) | 架构结论、选型取舍、分层与包边界、核心机制、数据与云 |
+| [`docs/技术方案/02-元素扩展点技术方案.md`](docs/技术方案/02-元素扩展点技术方案.md) | `element-spec` / `renderer` 设计、`FieldSpec` 契约、防漂移门禁 |
+| [`docs/技术方案/03-架构变更记录.md`](docs/技术方案/03-架构变更记录.md) | 架构层决策的动机、影响面、回滚方式 |
+| [`docs/技术方案/04-项目总结与原理.md`](docs/技术方案/04-项目总结与原理.md) | **总结报告**：四条不变量的推导、完整数据流、UI 改造七刀复盘、边界与不做清单 |
+| [`docs/项目管理/`](docs/项目管理/) | PRD、计划、用例、任务清单、任务台账（CSV）、历次合刀记录 |
 
-- `parseDoc(input)`：失败抛 `ZodError`；
-- `safeParseDoc(input)`：返回带 `success` 判别的结果；
-- `describeIssues(error)` / `issuesAsTree(error)`：分别给日志与属性面板用。
+## 已知边界
 
-跨字段规则（元素时间不越界、id 不重复、动画指向存在、关键帧严格递增）用 `.superRefine`，不做二次遍历。新增字段只需改一处 schema，类型由 `z.infer` 自动推导；任何包里出现手写校验，都视为绕过模型层。
+明确不做，以及做的触发条件（详见 04 文档第十一节）：
 
-## 下一步
-
-1. **先核定实际状态**：跑 `docs/项目管理/09-中期架构变更任务重排.md` 第 2.2 节的 5 条命令，确认处于 S1 / S2 / S3，再决定 X10–X14 是否触发。
-2. **在 Qoder CN 里开工**：照 [`docs/项目管理/10-Qoder从零开工指南.md`](docs/项目管理/10-Qoder从零开工指南.md) 走，规则已放在 `.qoder/rules/`，记忆入口是 `AGENTS.md`。
-3. **B1 只做两件事**：X01 建 `element-spec` / `renderer` 两个包，X02 把 `AnimatableProperty` 统一进 `schema`。验收：`pnpm build && pnpm typecheck && pnpm lint:pkg` 三条全绿。
-4. 新增包时复制 `schema` 的四个文件（`package.json`/`tsconfig.json`/`vite.config.ts`/`src/index.ts`），只改 `name` 与依赖，不要改结构。`element-spec` 只依赖 `schema`，`renderer` 把 React 放 `peerDependencies`。
-5. 批次顺序以 `06-任务跟踪台账.md` 的 **B1–B6** 为准，W 编号只作历史归属；不要跨批并行。
+- 素材引用表 / 引用计数 / 孤儿 GC —— 需跨文档共享或单项目 >500 对象；
+- 命令的"逆操作"实现 —— 当前用 before/after 快照，100 条历史上限下无压力；
+- 跨场景移动元素（时间轴块任意重排）—— 等真实诉求；
+- 多人协作编辑 —— 当前是单写者 + 版本号模型。
