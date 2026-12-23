@@ -50,10 +50,10 @@ function px(value: number): string {
  */
 function gridStops(majorPx: number, minorPx: number | null): string {
   // 位置 0 一定有一条线：background-position 已经对齐画布原点，这里再留白就错位了
-  const lines: { at: number; color: string }[] = [{ at: 0, color: "var(--color-border)" }];
+  const lines: { at: number; color: string }[] = [{ at: 0, color: "var(--color-grid-major)" }];
   if (minorPx !== null) {
     for (let k = 1; k * minorPx < majorPx - 1e-9; k += 1) {
-      lines.push({ at: k * minorPx, color: "var(--color-bg-disabled)" });
+      lines.push({ at: k * minorPx, color: "var(--color-grid-minor)" });
     }
   }
 

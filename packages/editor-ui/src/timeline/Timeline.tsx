@@ -152,6 +152,10 @@ const LANE_LABEL_STYLE: CSSProperties = {
   left: 0,
   right: 0,
   height: ROW_HEIGHT_PX,
+  // 图标与文字一行：图标固定 12px 不缩，文字省略号吃掉多余宽度
+  display: "flex",
+  alignItems: "center",
+  gap: "var(--space-2)",
   lineHeight: `${String(ROW_HEIGHT_PX)}px`,
   padding: "0 var(--space-2)",
   boxSizing: "border-box",
@@ -227,6 +231,70 @@ function toneOf(kind: BlockKind): CSSProperties {
   // 元素块不是"禁用态"，别借 --color-bg-disabled：那在深色下与轨道底只差一点，
   // 整条轨道看上去是空的。元素块用控件底 + 正常文字色。
   return { backgroundColor: "var(--color-bg-control)", color: "var(--color-text)" };
+}
+
+/**
+ * 轨道头图标（M7）。
+ *
+ * 用内联 SVG 而不是 emoji 或图标库：emoji 在不同系统里字形不一致（同一行在 macOS 与
+ * Windows 上宽窄不同，会把 120px 的轨道头撑歪），图标库为四个图形加一个依赖不值。
+ * 一律 `currentColor` + `aria-hidden`：颜色跟文字走，读屏跳过（标签文字本来就在旁边）。
+ */
+type LaneIconKind = "scene" | "element" | "keyframe" | "audio" | "global";
+
+function laneIconKind(row: TimelineRow): LaneIconKind {
+  if (row.key === L1_ROW_KEY) return "scene";
+  if (row.key === L3_ROW_KEY) return "global";
+  if (row.keyframeProperty !== undefined) return "keyframe";
+  if (row.key.startsWith("L2:audio:")) return "audio";
+  return "element";
+}
+
+const LANE_ICON_PATH: Record<LaneIconKind, string> = {
+  // 胶片带：横向长条 + 两道分格（12px 下与"单方块"一眼能分开）
+  scene: "M1.5 5h13v6h-13zM5 5v6M11 5v6",
+  // 方块：一个元素
+  element: "M3.5 3.5h9v9h-9z",
+  // 菱形：关键帧
+  keyframe: "M8 2.5 13.5 8 8 13.5 2.5 8z",
+  // 声波：三根高低不同的竖线
+  audio: "M3 6v4M8 3v10M13 5.5v5",
+  // 同心方：文档级
+  global: "M2 2h12v12H2zM5.5 5.5h5v5h-5z",
+};
+
+/**
+ * 图标颜色跟时间轴块的色调走（`toneOf` 同源）：
+ * 场景=accent、元素=正文、关键帧=强边框、音频与全局=弱文字。
+ * 形状相近时颜色是第二道区分，而且和右面块的颜色对得上，读者不用记两套映射。
+ */
+const LANE_ICON_COLOR: Record<LaneIconKind, string> = {
+  scene: "var(--color-accent)",
+  element: "var(--color-text)",
+  keyframe: "var(--color-border-strong)",
+  audio: "var(--color-text-muted)",
+  global: "var(--color-text-muted)",
+};
+
+function LaneIcon({ kind }: { readonly kind: LaneIconKind }): ReactNode {
+  return (
+    <svg
+      data-role="timeline-lane-icon"
+      data-icon={kind}
+      aria-hidden="true"
+      width={12}
+      height={12}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.4}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={{ flexShrink: 0, color: LANE_ICON_COLOR[kind] }}
+    >
+      <path d={LANE_ICON_PATH[kind]} />
+    </svg>
+  );
 }
 
 function rowTop(index: number): number {
@@ -668,7 +736,10 @@ export function Timeline(props: TimelineProps): ReactNode {
               style={{ ...LANE_LABEL_STYLE, top: rowTop(rowIndex.get(row.key) ?? 0) }}
               title={row.label}
             >
-              {row.label}
+              <LaneIcon kind={laneIconKind(row)} />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {row.label}
+              </span>
             </div>
           ))}
       </div>

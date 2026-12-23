@@ -157,12 +157,12 @@ describe("Viewport SSR", () => {
     expect(countNeedle(frame, "repeating-linear-gradient(")).toBe(2);
     expect(frame).toContain("repeating-linear-gradient(to right,");
     expect(frame).toContain("repeating-linear-gradient(to bottom,");
-    expect(frame).toContain("var(--color-border) 0px calc(0px + var(--border-width))");
-    expect(frame).toContain("var(--color-bg-disabled) 20px calc(20px + var(--border-width))");
-    expect(frame).toContain("var(--color-bg-disabled) 80px calc(80px + var(--border-width))");
+    expect(frame).toContain("var(--color-grid-major) 0px calc(0px + var(--border-width))");
+    expect(frame).toContain("var(--color-grid-minor) 20px calc(20px + var(--border-width))");
+    expect(frame).toContain("var(--color-grid-minor) 80px calc(80px + var(--border-width))");
     // 一个周期到 100px 收尾，100px 处不再重复画主线
     expect(frame).toContain("transparent calc(80px + var(--border-width)) 100px");
-    expect(frame).not.toContain("var(--color-border) 100px");
+    expect(frame).not.toContain("var(--color-grid-major) 100px");
     // 网格跟着画布原点走
     expect(frame).toContain("background-position:120px 40px");
     // 色值只走令牌，本文件不出现色值字面量
@@ -174,10 +174,10 @@ describe("Viewport SSR", () => {
     );
     const majorStyle = styleOf(majorOnly, 0);
     expect(countNeedle(majorStyle, "repeating-linear-gradient(")).toBe(2);
-    expect(majorStyle).toContain("var(--color-border) 0px");
+    expect(majorStyle).toContain("var(--color-grid-major) 0px");
     // 周期收敛到 5px（50 × 0.1）：一个周期内只有一条主线，两层各一份
     expect(countNeedle(majorStyle, "transparent calc(0px + var(--border-width)) 5px")).toBe(2);
-    expect(majorStyle).not.toContain("var(--color-bg-disabled)");
+    expect(majorStyle).not.toContain("var(--color-grid-minor)");
 
     // 主线也不可见时整族不画，而不是画一片灰
     const none = renderToStaticMarkup(

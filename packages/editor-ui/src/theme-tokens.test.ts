@@ -51,6 +51,8 @@ describe("M4 语义色键齐备", () => {
     "--color-bg-selected",
     "--color-bg-danger-soft",
     "--color-bg-control",
+    "--color-grid-major",
+    "--color-grid-minor",
     "--color-success",
     "--color-warning",
     "--color-danger",
