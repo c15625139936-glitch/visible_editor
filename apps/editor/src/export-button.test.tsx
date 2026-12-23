@@ -35,8 +35,15 @@ afterEach(() => {
 });
 
 function clickExport(): HTMLElement {
+  // M1 起导出动作收进顶栏「导出 ▾」菜单：入口换了位置，动作本身没变。
+  // 这条链路照样要验——所以先开菜单，再点菜单项。
+  const opener = document.querySelector<HTMLElement>('[data-role="editor-export-more"]');
+  if (opener === null) throw new Error("顶栏没有「导出 ▾」入口");
+  act(() => {
+    opener.click();
+  });
   const button = document.querySelector<HTMLElement>('[data-role="editor-export-video"]');
-  if (button === null) throw new Error("顶栏没有「导出视频」按钮");
+  if (button === null) throw new Error("导出菜单里没有「导出视频」");
   act(() => {
     button.click();
   });

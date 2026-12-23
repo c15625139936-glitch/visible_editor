@@ -73,7 +73,11 @@ async function pickFile(text: string, name = "project.json"): Promise<void> {
 }
 
 describe("P-07 导出工程", () => {
-  it("按钮常驻，文案是「导出工程」，点一下就把工程文件交出去", () => {
+  it("菜单项「导出工程」点一下就把工程文件交出去", () => {
+    // 导出入口收进「导出 ▾」后，点击前必须先开菜单（这是交互路径变化，不是断言放宽）
+    act(() => {
+      button("editor-export-more").click();
+    });
     expect(button("editor-export-project").textContent).toBe("导出工程");
     act(() => {
       button("editor-export-project").click();
@@ -197,29 +201,33 @@ describe("导出工程的两种打包深度", () => {
     });
   });
 
-  it("默认不收着也不展开：顶栏只有一个「导出工程」，菜单要先点 ▾", () => {
+  it("默认收起：顶栏只有一个「导出 ▾」，四项都在菜单里", () => {
     expect(document.querySelector('[data-role="editor-export-menu"]')).toBeNull();
-    expect(document.querySelector('[data-role="editor-export-more"]')?.textContent).toBe("▾");
+    expect(document.querySelector('[data-role="editor-export-more"]')?.textContent).toBe("导出 ▾");
   });
 
-  it("▾ 打开菜单：两个选项分别写清含不含素材", () => {
+  it("菜单四项：视频 / 静帧 / 工程 / 工程包，只有工程包写「含素材」", () => {
     act(() => {
       button("editor-export-more").click();
     });
     const items = [...document.querySelectorAll('[data-role="editor-export-menu"] [role="menuitem"]')].map(
       (item) => item.textContent ?? "",
     );
-    expect(items).toHaveLength(2);
-    expect(items[0]).toContain("不含素材");
-    expect(items[1]).toContain("含素材");
+    expect(items).toHaveLength(4);
+    expect(items[0]).toBe("导出视频");
+    expect(items[1]).toBe("导出静帧");
+    expect(items[2]).toBe("导出工程");
+    expect(items[3]).toContain("含素材");
+    // 只有工程包收素材：前三项产物都是"给人看的东西"，不含工程数据
+    expect(items.filter((item) => item.includes("含素材"))).toHaveLength(1);
   });
 
-  it("菜单里的 .json 选项和主体按钮做同一件事，点完菜单自己关掉", () => {
+  it("点工程项后菜单自己关掉", () => {
     act(() => {
       button("editor-export-more").click();
     });
     act(() => {
-      button("editor-export-project-json").click();
+      button("editor-export-project").click();
     });
     expect(saveMock).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[data-role="editor-export-menu"]')).toBeNull();

@@ -1,9 +1,16 @@
 /**
- * 编辑器五区外壳（T30）。
+ * 编辑器五区外壳（T30，M1 起改成剪映式比例）。
  *
  * CSS Grid 摆五区：顶栏整行、左中右三列、底栏整行。
  * `minmax(0,1fr)` 不是风格选择——写 `1fr` 时子元素 `min-width:auto` 会让中区
  * 撑破容器，1280 宽下横向溢出（A1 最常见的翻车点），中区与右栏都靠这条兜住。
+ *
+ * 尺寸取舍（对标剪映）：
+ * - 左 200（原 220）：场景列表每条只有"序号 + 时长 + 三个小按钮"，200 够，省下的给预览。
+ * - 右 320（原 300）：右栏从"一条长滚动"改成 tab 后每组字段更少，但一行里要摆
+ *   两个按钮 + 数字输入，300 会把输入框压到 60px 以下，320 是能放下"标签 + 滑块 + 数字"的最小值。
+ * - 底 240（原 160）：160 只够放两条轨，剪映式时间轴至少要"尺规 + 3~4 条轨"才看得清节奏。
+ *   代价是预览高度少了 80px，但预览是自适应的（CanvasArea 按容器算比例），不会溢出。
  */
 import type { CSSProperties, ReactNode } from "react";
 import { useCallback, useEffect, useState } from "react";
@@ -36,8 +43,8 @@ import { TimelineBar } from "./TimelineBar.tsx";
 
 const SHELL_STYLE: CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "220px minmax(0, 1fr) 300px",
-  gridTemplateRows: "48px minmax(0, 1fr) 160px",
+  gridTemplateColumns: "200px minmax(0, 1fr) 320px",
+  gridTemplateRows: "48px minmax(0, 1fr) 240px",
   width: "100%",
   height: "100vh",
   boxSizing: "border-box",
@@ -61,7 +68,7 @@ export interface AppProps {
 const NOTICE_STYLE: CSSProperties = {
   position: "fixed",
   left: "50%",
-  bottom: 176,
+  bottom: 256,
   transform: "translateX(-50%)",
   display: "flex",
   gap: 8,

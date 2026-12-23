@@ -35,8 +35,14 @@ afterEach(() => {
 });
 
 function clickStill(): HTMLElement {
+  // 同上：静帧也在「导出 ▾」菜单里
+  const opener = document.querySelector<HTMLElement>('[data-role="editor-export-more"]');
+  if (opener === null) throw new Error("顶栏没有「导出 ▾」入口");
+  act(() => {
+    opener.click();
+  });
   const button = document.querySelector<HTMLElement>('[data-role="editor-export-still"]');
-  if (button === null) throw new Error("顶栏没有「导出静帧」按钮");
+  if (button === null) throw new Error("导出菜单里没有「导出静帧」");
   act(() => {
     button.click();
   });

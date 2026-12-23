@@ -63,6 +63,8 @@ test.describe("P-07 工程文件导出 / 导入", () => {
 
   test("① 导出工程：落一个 JSON，kind 正确、doc 是当前文档", async ({ page }) => {
     const downloaded = page.waitForEvent("download", { timeout: 30_000 });
+    // M1 起导出四项收进「导出 ▾」：入口换了位置，动作没变
+    await page.locator('[data-role="editor-export-more"]').click();
     await page.locator('[data-role="editor-export-project"]').click();
     const download = await downloaded;
 

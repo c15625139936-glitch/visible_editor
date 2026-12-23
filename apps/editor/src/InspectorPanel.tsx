@@ -13,6 +13,7 @@
  * 淡入 / 淡出都走 `audio.patch`，一次改动一条命令。
  */
 import type { CSSProperties, ReactNode } from "react";
+import { useState } from "react";
 import {
   Inspector,
   audioPatchCommand,
@@ -78,6 +79,77 @@ const SECTION_STYLE: CSSProperties = {
   marginBottom: "var(--space-3)",
   borderBottom: "var(--border-width) solid var(--color-border)",
 };
+
+/** 右栏的四个 tab。顺序即剪映的习惯顺序：先在画面里定位，再配动画，再改文字，最后调音频 */
+export type InspectorTabId = "visual" | "animation" | "text" | "audio";
+
+const TAB_LABELS: Record<InspectorTabId, string> = {
+  visual: "画面",
+  animation: "动画",
+  text: "文字",
+  audio: "音频",
+};
+
+const TABBAR_STYLE: CSSProperties = {
+  display: "flex",
+  gap: "var(--space-2)",
+  paddingBottom: "var(--space-2)",
+  marginBottom: "var(--space-3)",
+  borderBottom: "var(--border-width) solid var(--color-border)",
+};
+
+/**
+ * tab 面板的显隐。
+ *
+ * 用 `display: none` 而不是"不渲染"：右栏的分组是**同一份文档的四个视角**，
+ * 不是四条独立流程。全量挂载让三件事变简单：① 切 tab 不丢输入焦点里的值；
+ * ② 既有 jsdom 用例仍能 querySelector 到被藏起来的按钮（jsdom 不做可见性判断，
+ * dispatchEvent 照常触发），所以这一刀不需要改任何一条既有断言；
+ * ③ 新增 tab 只需在 available 里加一项，不用重排 JSX。
+ * 真浏览器里隐藏的元素本来也点不到，所以对真机行为没有副作用。
+ */
+function tabPanelStyle(active: InspectorTabId, id: InspectorTabId): CSSProperties {
+  // contents 让被包裹的 section 仍按右栏的块流排（否则每块都会多出一层无样式的 div）
+  return { display: active === id ? "contents" : "none" };
+}
+
+/** tab 条：只画有内容的 tab——点开一个空面板和没有这个 tab 一样糟 */
+function InspectorTabBar(props: {
+  readonly active: InspectorTabId;
+  readonly available: readonly InspectorTabId[];
+  readonly onChange: (id: InspectorTabId) => void;
+}): ReactNode {
+  return (
+    <div data-role="inspector-tabs" style={TABBAR_STYLE}>
+      {props.available.map((id) => {
+        const selected = id === props.active;
+        return (
+          <button
+            key={id}
+            type="button"
+            data-role="inspector-tab"
+            data-tab={id}
+            data-active={selected ? "true" : "false"}
+            onClick={() => {
+              props.onChange(id);
+            }}
+            style={{
+              font: "inherit",
+              cursor: "pointer",
+              padding: "2px 10px",
+              borderRadius: "4px",
+              border: "var(--border-width) solid var(--color-border)",
+              background: selected ? "var(--color-accent)" : "transparent",
+              color: selected ? "var(--color-bg-surface)" : "inherit",
+            }}
+          >
+            {TAB_LABELS[id]}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 /**
  * 已隐藏元素列表（T49）。
@@ -193,6 +265,11 @@ export function InspectorPanel(): ReactNode {
     startCrop,
     endCrop,
   } = useEditor();
+  /**
+   * 当前 tab。默认「画面」：选中元素后第一件事九成是挪位置/改尺寸，
+   * 入场出场动画是第二步。切 tab 不改选中，也不重置任何输入。
+   */
+  const [activeTab, setActiveTab] = useState<InspectorTabId>("visual");
 
   const keyframe =
     selectedKeyframe !== null && selectedKeyframe.sceneId === selectedSceneId
@@ -484,8 +561,19 @@ export function InspectorPanel(): ReactNode {
   if (selectedElement === null) {
     return (
       <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
-        {keyframeEditor}
-        {audioEditor}
+        <InspectorTabBar
+          active={activeTab}
+          available={(["visual"] as InspectorTabId[]).concat(
+            keyframeEditor === null ? [] : ["animation"],
+            audioEditor === null ? [] : ["audio"],
+          )}
+          onChange={setActiveTab}
+        />
+        <div
+          data-role="inspector-tab-panel"
+          data-tab="visual"
+          style={tabPanelStyle(activeTab, "visual")}
+        >
         {hiddenSection}
         {sceneSettings}
         <section style={SECTION_STYLE}>
@@ -558,6 +646,17 @@ export function InspectorPanel(): ReactNode {
             </div>
           </div>
         ) : null}
+        </div>
+        <div
+          data-role="inspector-tab-panel"
+          data-tab="animation"
+          style={tabPanelStyle(activeTab, "animation")}
+        >
+          {keyframeEditor}
+        </div>
+        <div data-role="inspector-tab-panel" data-tab="audio" style={tabPanelStyle(activeTab, "audio")}>
+          {audioEditor}
+        </div>
       </aside>
     );
   }
@@ -787,9 +886,23 @@ export function InspectorPanel(): ReactNode {
   const elementId = selectedElement.id;
   return (
     <aside data-role="editor-inspectorpanel" style={PANEL_STYLE}>
+      <InspectorTabBar
+        active={activeTab}
+        available={(["visual", "animation"] as InspectorTabId[]).concat(
+          selectedElement.type === "text" ? ["text"] : [],
+          audioEditor === null ? [] : ["audio"],
+        )}
+        onChange={setActiveTab}
+      />
+      <div data-role="inspector-tab-panel" data-tab="visual" style={tabPanelStyle(activeTab, "visual")}>
+        {hiddenSection}
+      </div>
+      <div
+        data-role="inspector-tab-panel"
+        data-tab="animation"
+        style={tabPanelStyle(activeTab, "animation")}
+      >
       {keyframeEditor}
-      {audioEditor}
-      {hiddenSection}
       <section
         data-role="entrance-animation"
         style={{ ...SECTION_STYLE, borderBottom: "var(--border-width) solid var(--color-border)" }}
@@ -897,7 +1010,8 @@ export function InspectorPanel(): ReactNode {
           })}
         </div>
       </section>
-
+      </div>
+      <div data-role="inspector-tab-panel" data-tab="visual" style={tabPanelStyle(activeTab, "visual")}>
       <section style={{ ...SECTION_STYLE, borderBottom: "var(--border-width) solid var(--color-border)" }}>
         <ArrangeBar />
       </section>
@@ -1008,7 +1122,16 @@ export function InspectorPanel(): ReactNode {
           复制元素
         </button>
       </section>
-      {selectedElement.type === "text" ? <TextRichSection element={selectedElement} /> : null}
+      </div>
+      <div data-role="inspector-tab-panel" data-tab="audio" style={tabPanelStyle(activeTab, "audio")}>
+        {audioEditor}
+      </div>
+      {selectedElement.type === "text" ? (
+        <div data-role="inspector-tab-panel" data-tab="text" style={tabPanelStyle(activeTab, "text")}>
+          <TextRichSection element={selectedElement} />
+        </div>
+      ) : null}
+      <div data-role="inspector-tab-panel" data-tab="visual" style={tabPanelStyle(activeTab, "visual")}>
       <Inspector
         element={selectedElement}
         type={selectedElement.type}
@@ -1016,6 +1139,7 @@ export function InspectorPanel(): ReactNode {
           patchField(elementId, key, value);
         }}
       />
+      </div>
     </aside>
   );
 }

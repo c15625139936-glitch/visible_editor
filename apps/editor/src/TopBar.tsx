@@ -51,6 +51,8 @@ const BAR_STYLE: CSSProperties = {
   display: "flex",
   alignItems: "center",
   gap: "var(--space-4)",
+  flexWrap: "nowrap",
+  overflow: "hidden",
   height: "100%",
   padding: "0 var(--space-4)",
   borderBottom: "var(--border-width) solid var(--color-border)",
@@ -96,6 +98,51 @@ const MENU_ITEM_STYLE: CSSProperties = {
   padding: "6px 8px",
   cursor: "pointer",
 };
+
+/**
+ * 顶栏按钮的统一外形。
+ *
+ * `whiteSpace: nowrap` + `flexShrink: 0` 不是审美，是修一个真 bug：顶栏塞了十来个按钮、
+ * 宽度不够时每个按钮被压到一两个字宽，文字就竖着排（截图里「导/出/视/频」）。
+ * 这两条保证"要么完整显示，要么整颗被裁掉"，不会出现半截竖排。
+ */
+const BUTTON_STYLE: CSSProperties = {
+  font: "inherit",
+  color: "inherit",
+  background: "transparent",
+  border: "none",
+  padding: "0 2px",
+  cursor: "pointer",
+  whiteSpace: "nowrap",
+  flexShrink: 0,
+};
+
+const MUTED_BUTTON_STYLE: CSSProperties = { ...MUTED_STYLE, ...BUTTON_STYLE };
+
+/** 顶栏三段：左（文档动作）/ 中（作品信息与视图开关，唯一可压缩）/ 右（发布与产出） */
+const GROUP_STYLE: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: "var(--space-3)",
+  flexShrink: 0,
+  whiteSpace: "nowrap",
+};
+
+const CENTER_GROUP_STYLE: CSSProperties = {
+  ...GROUP_STYLE,
+  flexShrink: 1,
+  flex: "1 1 auto",
+  minWidth: 0,
+  overflow: "hidden",
+  position: "relative",
+};
+
+const NOWRAP_MUTED_STYLE: CSSProperties = { ...MUTED_STYLE, whiteSpace: "nowrap" };
+
+/** 导出菜单挂在右组，右对齐——左对齐会顶出窗口右边 */
+const MENU_STYLE_RIGHT: CSSProperties = { ...MENU_STYLE, left: "auto", right: 0 };
+
+const MENU_WRAP_STYLE: CSSProperties = { position: "relative", display: "inline-flex", alignItems: "center" };
 
 
 export interface TopBarProps {
@@ -513,363 +560,365 @@ export function TopBar(props: TopBarProps): ReactNode {
 
   return (
     <header data-role="editor-topbar" style={BAR_STYLE}>
-      {props.onNew === undefined ? null : (
-        <button
-          type="button"
-          data-role="new-doc"
-          style={{ ...MUTED_STYLE, cursor: "pointer" }}
-          onClick={props.onNew}
-        >
-          新建
-        </button>
-      )}
-      {props.onHistory === undefined || versionHistory === null ? null : (
-        <button
-          type="button"
-          data-role="version-history-open"
-          style={{ ...MUTED_STYLE, cursor: "pointer" }}
-          onClick={props.onHistory}
-        >
-          历史
-        </button>
-      )}
-      {props.onAssets === undefined || assets === null ? null : (
-        <button
-          type="button"
-          data-role="assets-open"
-          style={{ ...MUTED_STYLE, cursor: "pointer" }}
-          onClick={props.onAssets}
-        >
-          素材库
-        </button>
-      )}
-      {props.onTrash === undefined || trash === null ? null : (
-        <button
-          type="button"
-          data-role="trash-open"
-          style={{ ...MUTED_STYLE, cursor: "pointer" }}
-          onClick={props.onTrash}
-        >
-          回收站
-        </button>
-      )}
-      {props.onMoveToTrash === undefined || trash === null ? null : (
-        <button
-          type="button"
-          data-role="move-to-trash"
-          style={{ ...MUTED_STYLE, cursor: "pointer" }}
-          onClick={props.onMoveToTrash}
-        >
-          {props.moveToTrashLabel ?? "移到回收站"}
-        </button>
-      )}
-      <span data-role="editor-topbar-title" style={TITLE_STYLE}>
-        {doc.title}
-      </span>
-      <span data-role="editor-topbar-scene" style={MUTED_STYLE}>
-        当前场景：{scene.name}
-      </span>
       {/*
-        画布尺寸：只读。做成 <button> 而不是 <span> 是为了让理由能"点开"——
-        纯 title 提示在触屏与键盘上都拿不到，而"为什么不能改"恰恰是这里唯一需要传达的信息。
-        aria-expanded 让读屏也能知道这块是可展开的说明，不是可编辑的字段。
+        顶栏三段化。原来是十几个按钮平铺，宽度一不够就被压成竖排单字；
+        根因不是样式，是职责混装：文档动作、视图开关、发布与产出全挤在一条 48px 线上。
+        剪映的顶栏只有"作品名 + 撤销重做 + 导出"，其余都进各自的栏。
       */}
-      <button
-        type="button"
-        data-role="canvas-size"
-        aria-expanded={canvasNote}
-        title={CANVAS_LOCK_REASON}
-        style={{ ...MUTED_STYLE, border: "none", background: "transparent", font: "inherit", padding: 0, cursor: "pointer" }}
-        onClick={() => {
-          setCanvasNote(!canvasNote);
-        }}
-      >
-        {canvasSizeLabel(canvas)} · {canvasAspectLabel(canvas)} · 锁定
-      </button>
-      {canvasNote ? (
-        <span
-          data-role="canvas-lock-note"
-          style={{
-            ...MUTED_STYLE,
-            position: "absolute",
-            top: "100%",
-            left: 0,
-            zIndex: 20,
-            maxWidth: "42ch",
-            marginTop: "var(--space-2)",
-            padding: "var(--space-3)",
-            border: "var(--border-width) solid var(--color-border)",
-            borderRadius: "var(--radius-md, 6px)",
-            backgroundColor: "var(--color-bg-surface)",
-            lineHeight: 1.5,
-          }}
-        >
-          {CANVAS_LOCK_REASON}
-        </span>
-      ) : null}
-      <label style={{ ...MUTED_STYLE, display: "flex", alignItems: "center", gap: "4px" }}>
-        主题
-        <select
-          data-role="theme-select"
-          value={theme}
-          onChange={(event) => {
-            handleTheme(event.target.value);
-          }}
-          style={{
-            font: "inherit",
-            color: "var(--color-text)",
-            backgroundColor: "var(--color-bg-surface)",
-            border: "var(--border-width) solid var(--color-border)",
-            borderRadius: "4px",
-            padding: "1px 2px",
-          }}
-        >
-          {themeNames.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
-      </label>
-      {/*
-        T48c：网格 / 吸附两个开关（PRD E-07「网格与吸附可分别开关」）。
-        只有宿主给了 onToggle 才画：没有写入口的开关点下去毫无反应，比不画更糟。
-        网格吸附在 snap.ts 里是独立的一档，但它要求"网格开 + 吸附开"同时成立（见 view-pref.gridSnapSteps）。
-      */}
-      {props.onToggleGrid === undefined ? null : (
-        <label style={{ ...MUTED_STYLE, display: "flex", alignItems: "center", gap: "4px" }}>
-          <input
-            type="checkbox"
-            data-role="editor-toggle-grid"
-            checked={props.showGrid ?? false}
-            onChange={props.onToggleGrid}
-          />
-          网格
-        </label>
-      )}
-      {props.onToggleSnap === undefined ? null : (
-        <label style={{ ...MUTED_STYLE, display: "flex", alignItems: "center", gap: "4px" }}>
-          <input
-            type="checkbox"
-            data-role="editor-toggle-snap"
-            checked={props.snapEnabled ?? true}
-            onChange={props.onToggleSnap}
-          />
-          吸附
-        </label>
-      )}
-      {/*
-        T61：档位与下载开关只在"要发布一条新的"时出现（没有 share 注入 = 本地预览，
-        根本没有档位这回事，那时显示选择器就是骗人）。
-        已有生效分享时不显示——那时改这两个开关不会影响已发布的那条，
-        显示了反而让人以为能改（真要换档必须撤回再发，撤回只有一个入口）。
-      */}
-      {share === null ? null : (
-        <>
-          <select
-            data-role="share-tier"
-            aria-label="分享档位"
-            title={SHARE_TIERS.find((item) => item.value === tier)?.note ?? ""}
-            value={tier}
-            style={{ ...MUTED_STYLE, cursor: "pointer" }}
-            onChange={(event) => {
-              const next = event.target.value === "public" ? "public" : "link";
-              setTier(next);
-            }}
+      <span data-role="topbar-left" style={GROUP_STYLE}>
+        {props.onNew === undefined ? null : (
+          <button type="button" data-role="new-doc" style={MUTED_BUTTON_STYLE} onClick={props.onNew}>
+            新建
+          </button>
+        )}
+        {props.onHistory === undefined || versionHistory === null ? null : (
+          <button
+            type="button"
+            data-role="version-history-open"
+            style={MUTED_BUTTON_STYLE}
+            onClick={props.onHistory}
           >
-            {SHARE_TIERS.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-          <label
-            data-role="share-download-label"
-            style={{ ...MUTED_STYLE, display: "flex", alignItems: "center", gap: "4px" }}
-            title="只控制播放页的导出入口（按钮与 ?export=1）；拦不住录屏与抓包"
+            历史
+          </button>
+        )}
+        {props.onAssets === undefined || assets === null ? null : (
+          <button
+            type="button"
+            data-role="assets-open"
+            style={MUTED_BUTTON_STYLE}
+            onClick={props.onAssets}
           >
-            <input
-              type="checkbox"
-              data-role="share-download"
-              checked={downloadAllowed}
-              onChange={(event) => {
-                setDownloadAllowed(event.target.checked);
-              }}
-            />
-            允许下载
-          </label>
-        </>
-      )}
-      {draftDirty ? (
-        <span data-role="share-republish-hint" style={{ ...MUTED_STYLE, maxWidth: "32em" }}>
-          {SHARE_REPUBLISH_HINT}
+            素材库
+          </button>
+        )}
+        {props.onTrash === undefined || trash === null ? null : (
+          <button
+            type="button"
+            data-role="trash-open"
+            style={MUTED_BUTTON_STYLE}
+            onClick={props.onTrash}
+          >
+            回收站
+          </button>
+        )}
+        {props.onMoveToTrash === undefined || trash === null ? null : (
+          <button
+            type="button"
+            data-role="move-to-trash"
+            style={MUTED_BUTTON_STYLE}
+            onClick={props.onMoveToTrash}
+          >
+            {props.moveToTrashLabel ?? "移到回收站"}
+          </button>
+        )}
+      </span>
+
+      <span data-role="topbar-center" style={CENTER_GROUP_STYLE}>
+        <span data-role="editor-topbar-title" style={{ ...TITLE_STYLE, whiteSpace: "nowrap" }}>
+          {doc.title}
         </span>
-      ) : null}
-      <button
-        type="button"
-        data-role="editor-topbar-share"
-        data-share-mode={shareMode}
-        style={{ ...MUTED_STYLE, cursor: "pointer" }}
-        onClick={() => {
-          if (shareMode === "local") handleShareLocal();
-          else if (draftDirty) void handleRepublish();
-          else if (shareMode === "revoke") void handleShareRevoke();
-          else void handleShareToken();
-        }}
-      >
-        {copied
-          ? "已复制"
-          : sharing
-            ? "生成中…"
-            : revoking
-              ? "撤回中…"
-              : draftDirty
-                ? SHARE_REPUBLISH_LABEL
-                : shareButtonLabel(shareMode)}
-      </button>
-      {shareNote === null ? null : (
-        <span data-role="share-note" style={MUTED_STYLE}>
-          {shareNote}
+        <span data-role="editor-topbar-scene" style={NOWRAP_MUTED_STYLE}>
+          当前场景：{scene.name}
         </span>
-      )}
-      {/* P-08：只有"有生效分享 + 宿主注入了统计读口"才出现入口，否则不画一个点开就报错的按钮 */}
-      {liveToken === null || share?.stats === undefined ? null : (
-        <PlayStatsPanel token={liveToken.token} load={share.stats} />
-      )}
-      {/*
-        导出视频：常驻，不随分享态出现/消失。分享是"发给别人"，导出是"我要一个文件"，
-        两件事互不依赖——没有云端保存也必须能导（本地快照那条路）。
-      */}
-      <button
-        type="button"
-        data-role="editor-export-video"
-        style={{ ...MUTED_STYLE, cursor: "pointer" }}
-        onClick={handleExportVideo}
-      >
-        导出视频
-      </button>
-      {exportNote === null ? null : (
-        <span data-role="export-note" style={MUTED_STYLE}>
-          {exportNote}
-        </span>
-      )}
-      {/* 静帧：同样常驻。当前场景的一张图，与视频导出互不替代（评审要图、演示要片） */}
-      <button
-        type="button"
-        data-role="editor-export-still"
-        style={{ ...MUTED_STYLE, cursor: "pointer" }}
-        onClick={handleExportStill}
-      >
-        导出静帧
-      </button>
-      {stillNote === null ? null : (
-        <span data-role="still-note" style={MUTED_STYLE}>
-          {stillNote}
-        </span>
-      )}
-      {/*
-        工程文件（`P-07`）：与导出视频/静帧并列但性质不同——那两个产出"给人看的东西"，
-        这两个进出的是"作品数据本身"。所以它不依赖分享态，也不依赖播放页。
-      */}
-      <span ref={exportWrapRef} style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
-        <button
-          type="button"
-          data-role="editor-export-project"
-          style={{ ...MUTED_STYLE, cursor: "pointer" }}
-          onClick={handleExportProject}
-        >
-          导出工程
-        </button>
         {/*
-          ▾ 是第二条出口，不是第二个功能：主体一键出 JSON（高频），这里才分叉出"含素材"。
-          两个按钮并排时，用户得先读两个文案才知道差在哪；收成一条后，差异写在选项里。
+          画布尺寸：只读。做成 <button> 而不是 <span> 是为了让理由能"点开"——
+          纯 title 提示在触屏与键盘上都拿不到，而"为什么不能改"恰恰是这里唯一需要传达的信息。
+          aria-expanded 让读屏也能知道这块是可展开的说明，不是可编辑的字段。
         */}
         <button
           type="button"
-          data-role="editor-export-more"
-          aria-haspopup="menu"
-          aria-expanded={exportMenuOpen}
-          aria-label="更多工程导出方式"
-          style={{
-            ...MUTED_STYLE,
-            cursor: "pointer",
-            border: "none",
-            background: "transparent",
-            font: "inherit",
-            padding: "0 4px",
-          }}
+          data-role="canvas-size"
+          aria-expanded={canvasNote}
+          title={CANVAS_LOCK_REASON}
+          style={MUTED_BUTTON_STYLE}
           onClick={() => {
-            setExportMenuOpen((open) => !open);
+            setCanvasNote(!canvasNote);
           }}
         >
-          ▾
+          {canvasSizeLabel(canvas)} · {canvasAspectLabel(canvas)} · 锁定
         </button>
-        {exportMenuOpen ? (
-          <div role="menu" data-role="editor-export-menu" style={MENU_STYLE}>
-            <button
-              type="button"
-              role="menuitem"
-              data-role="editor-export-project-json"
-              style={MENU_ITEM_STYLE}
-              onClick={() => {
-                setExportMenuOpen(false);
-                handleExportProject();
-              }}
-            >
-              工程文件（.json，不含素材）
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              data-role="editor-export-bundle"
-              style={MENU_ITEM_STYLE}
-              onClick={() => {
-                setExportMenuOpen(false);
-                void handleExportBundle();
-              }}
-            >
-              {bundling ? "打包中…" : "工程包（.zip，含素材）"}
-            </button>
-          </div>
+        {canvasNote ? (
+          <span
+            data-role="canvas-lock-note"
+            style={{
+              ...MUTED_STYLE,
+              position: "absolute",
+              top: "100%",
+              left: 0,
+              zIndex: 20,
+              maxWidth: "42ch",
+              marginTop: "var(--space-2)",
+              padding: "var(--space-3)",
+              border: "var(--border-width) solid var(--color-border)",
+              borderRadius: "var(--radius-md, 6px)",
+              backgroundColor: "var(--color-bg-surface)",
+              lineHeight: 1.5,
+              whiteSpace: "normal",
+            }}
+          >
+            {CANVAS_LOCK_REASON}
+          </span>
         ) : null}
+        <label
+          style={{ ...NOWRAP_MUTED_STYLE, display: "flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+        >
+          主题
+          <select
+            data-role="theme-select"
+            value={theme}
+            onChange={(event) => {
+              handleTheme(event.target.value);
+            }}
+            style={{
+              font: "inherit",
+              color: "var(--color-text)",
+              backgroundColor: "var(--color-bg-surface)",
+              border: "var(--border-width) solid var(--color-border)",
+              borderRadius: "4px",
+              padding: "1px 2px",
+            }}
+          >
+            {themeNames.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {/*
+          T48c：网格 / 吸附两个开关（PRD E-07「网格与吸附可分别开关」）。
+          只有宿主给了 onToggle 才画：没有写入口的开关点下去毫无反应，比不画更糟。
+        */}
+        {props.onToggleGrid === undefined ? null : (
+          <label
+            style={{ ...NOWRAP_MUTED_STYLE, display: "flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+          >
+            <input
+              type="checkbox"
+              data-role="editor-toggle-grid"
+              checked={props.showGrid ?? false}
+              onChange={props.onToggleGrid}
+            />
+            网格
+          </label>
+        )}
+        {props.onToggleSnap === undefined ? null : (
+          <label
+            style={{ ...NOWRAP_MUTED_STYLE, display: "flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+          >
+            <input
+              type="checkbox"
+              data-role="editor-toggle-snap"
+              checked={props.snapEnabled ?? true}
+              onChange={props.onToggleSnap}
+            />
+            吸附
+          </label>
+        )}
       </span>
-      <button
-        type="button"
-        data-role="editor-import-project"
-        style={{ ...MUTED_STYLE, cursor: "pointer" }}
-        onClick={() => {
-          importInputRef.current?.click();
-        }}
-      >
-        导入工程
-      </button>
-      {/* 真正的文件选择框藏起来：原生控件在顶栏里既丑又不可控，按钮负责外观 */}
-      <input
-        ref={importInputRef}
-        data-role="import-project-input"
-        type="file"
-        accept=".json,.zip,application/json,application/zip"
-        style={{ display: "none" }}
-        onChange={(event) => {
-          void handleImportFile(event);
-        }}
-      />
-      {projectNote === null ? null : (
-        <span data-role="project-note" style={MUTED_STYLE}>
-          {projectNote}
+
+      <span data-role="topbar-right" style={GROUP_STYLE}>
+        {/*
+          T61：档位与下载开关只在"要发布一条新的"时出现。已有生效分享时不显示——
+          那时改这两个开关不会影响已发布的那条，显示了反而让人以为能改。
+        */}
+        {share === null ? null : (
+          <>
+            <select
+              data-role="share-tier"
+              aria-label="分享档位"
+              title={SHARE_TIERS.find((item) => item.value === tier)?.note ?? ""}
+              value={tier}
+              style={{ ...MUTED_STYLE, cursor: "pointer" }}
+              onChange={(event) => {
+                const next = event.target.value === "public" ? "public" : "link";
+                setTier(next);
+              }}
+            >
+              {SHARE_TIERS.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+            <label
+              data-role="share-download-label"
+              style={{ ...NOWRAP_MUTED_STYLE, display: "flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+              title="只控制播放页的导出入口（按钮与 ?export=1）；拦不住录屏与抓包"
+            >
+              <input
+                type="checkbox"
+                data-role="share-download"
+                checked={downloadAllowed}
+                onChange={(event) => {
+                  setDownloadAllowed(event.target.checked);
+                }}
+              />
+              允许下载
+            </label>
+          </>
+        )}
+        {draftDirty ? (
+          <span data-role="share-republish-hint" style={{ ...MUTED_STYLE, maxWidth: "32em" }}>
+            {SHARE_REPUBLISH_HINT}
+          </span>
+        ) : null}
+        <button
+          type="button"
+          data-role="editor-topbar-share"
+          data-share-mode={shareMode}
+          style={MUTED_BUTTON_STYLE}
+          onClick={() => {
+            if (shareMode === "local") handleShareLocal();
+            else if (draftDirty) void handleRepublish();
+            else if (shareMode === "revoke") void handleShareRevoke();
+            else void handleShareToken();
+          }}
+        >
+          {copied
+            ? "已复制"
+            : sharing
+              ? "生成中…"
+              : revoking
+                ? "撤回中…"
+                : draftDirty
+                  ? SHARE_REPUBLISH_LABEL
+                  : shareButtonLabel(shareMode)}
+        </button>
+        {shareNote === null ? null : (
+          <span data-role="share-note" style={MUTED_STYLE}>
+            {shareNote}
+          </span>
+        )}
+        {/* P-08：只有"有生效分享 + 宿主注入了统计读口"才出现入口，否则不画一个点开就报错的按钮 */}
+        {liveToken === null || share?.stats === undefined ? null : (
+          <PlayStatsPanel token={liveToken.token} load={share.stats} />
+        )}
+        {/*
+          产出统一收进一个「导出 ▾」。原来并排四个按钮（导出视频 / 导出静帧 / 导出工程 / ▾）
+          再加一个「导入工程」，光这几颗就吃掉半条顶栏——而它们低频且互斥：
+          一次只会做一个，没必要同时摆在脸上。菜单项统一用动词短语，差异写在括号里。
+        */}
+        <span ref={exportWrapRef} style={MENU_WRAP_STYLE}>
+          <button
+            type="button"
+            data-role="editor-export-more"
+            aria-haspopup="menu"
+            aria-expanded={exportMenuOpen}
+            title="导出视频 / 静帧 / 工程；导入工程也在这里"
+            style={MUTED_BUTTON_STYLE}
+            onClick={() => {
+              setExportMenuOpen((open) => !open);
+            }}
+          >
+            导出 ▾
+          </button>
+          {exportMenuOpen ? (
+            <div role="menu" data-role="editor-export-menu" style={MENU_STYLE_RIGHT}>
+              {/*
+                前三项的 data-role 沿用原来的按钮名：它们是同一个动作，只是换了入口。
+                改名会让 e2e 与用例全断，而"入口换位置"不该改动作的契约。
+              */}
+              <button
+                type="button"
+                role="menuitem"
+                data-role="editor-export-video"
+                style={MENU_ITEM_STYLE}
+                onClick={() => {
+                  setExportMenuOpen(false);
+                  handleExportVideo();
+                }}
+              >
+                导出视频
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-role="editor-export-still"
+                style={MENU_ITEM_STYLE}
+                onClick={() => {
+                  setExportMenuOpen(false);
+                  handleExportStill();
+                }}
+              >
+                导出静帧
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-role="editor-export-project"
+                style={MENU_ITEM_STYLE}
+                onClick={() => {
+                  setExportMenuOpen(false);
+                  handleExportProject();
+                }}
+              >
+                导出工程
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-role="editor-export-bundle"
+                style={MENU_ITEM_STYLE}
+                onClick={() => {
+                  setExportMenuOpen(false);
+                  void handleExportBundle();
+                }}
+              >
+                {bundling ? "打包中…" : "工程包（含素材）"}
+              </button>
+            </div>
+          ) : null}
         </span>
-      )}
-      {/*
-        T47：原来这里恒定写「保存状态：未接入」，连上云端项目时也这么写——
-        是同一类"界面说了假话"。改成按连接态说话，真实保存进度仍由右下角的
-        SaveStatusBadge 负责，顶栏只回答"接没接上"。
-      */}
-      <span data-role="editor-topbar-save" style={{ ...MUTED_STYLE, ...SPACER_STYLE }}>
-        {props.projectState === undefined || props.projectState.connected
-          ? "保存状态：已接入"
-          : "保存状态：未接入"}
+        {exportNote === null ? null : (
+          <span data-role="export-note" style={MUTED_STYLE}>
+            {exportNote}
+          </span>
+        )}
+        {stillNote === null ? null : (
+          <span data-role="still-note" style={MUTED_STYLE}>
+            {stillNote}
+          </span>
+        )}
+        <button
+          type="button"
+          data-role="editor-import-project"
+          style={MUTED_BUTTON_STYLE}
+          onClick={() => {
+            importInputRef.current?.click();
+          }}
+        >
+          导入
+        </button>
+        {/* 真正的文件选择框藏起来：原生控件在顶栏里既丑又不可控，按钮负责外观 */}
+        <input
+          ref={importInputRef}
+          data-role="import-project-input"
+          type="file"
+          accept=".json,.zip,application/json,application/zip"
+          style={{ display: "none" }}
+          onChange={(event) => {
+            void handleImportFile(event);
+          }}
+        />
+        {projectNote === null ? null : (
+          <span data-role="project-note" style={MUTED_STYLE}>
+            {projectNote}
+          </span>
+        )}
+        {/*
+          T47：原来这里恒定写「保存状态：未接入」，连上云端项目时也这么写——
+          是同一类"界面说了假话"。改成按连接态说话，真实保存进度仍由右下角的
+          SaveStatusBadge 负责，顶栏只回答"接没接上"。
+        */}
+        <span data-role="editor-topbar-save" style={{ ...NOWRAP_MUTED_STYLE, ...SPACER_STYLE }}>
+          {props.projectState === undefined || props.projectState.connected
+            ? "保存状态：已接入"
+            : "保存状态：未接入"}
+        </span>
+        {props.projectState === undefined ? null : <ProjectStateChip state={props.projectState} />}
       </span>
-      {props.projectState === undefined ? null : <ProjectStateChip state={props.projectState} />}
     </header>
   );
 }
+
