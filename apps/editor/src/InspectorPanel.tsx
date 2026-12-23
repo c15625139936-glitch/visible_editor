@@ -176,7 +176,7 @@ function HiddenElements(props: {
             type="button"
             data-role="hidden-element-show"
             data-element-id={element.id}
-            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "1px 6px", background: "transparent", font: "inherit", cursor: "pointer" }}
+            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "1px 6px", background: "var(--color-bg-control)", font: "inherit", cursor: "pointer" }}
             onClick={() => {
               props.onShow(element.id);
             }}
@@ -585,7 +585,7 @@ export function InspectorPanel(): ReactNode {
             <button
               type="button"
               data-role="element-add-text"
-              style={{ marginTop: "var(--space-2)", border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+              style={{ marginTop: "var(--space-2)", border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "var(--color-bg-control)", font: "inherit", cursor: "pointer" }}
               onClick={() => {
                 const plan = planTextElementAdd({
                   sceneId: scene.id,
@@ -616,7 +616,7 @@ export function InspectorPanel(): ReactNode {
                   key={kind}
                   type="button"
                   data-role={`element-add-shape-${kind}`}
-                  style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+                  style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "var(--color-bg-control)", font: "inherit", cursor: "pointer" }}
                   onClick={() => {
                     const plan = planShapeElementAdd({
                       sceneId: scene.id,
@@ -759,7 +759,7 @@ export function InspectorPanel(): ReactNode {
               type="button"
               data-role="group-dissolve"
               title="解散后每个成员回到成组那一刻的时序"
-              style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+              style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "var(--color-bg-control)", font: "inherit", cursor: "pointer" }}
               onClick={() => {
                 const plan = planGroupDissolve({ scene, groupId: groupOfSelection.id });
                 if (!plan.ok) {
@@ -783,7 +783,7 @@ export function InspectorPanel(): ReactNode {
                   ? "选中里有元素已在别的组，先解散那个组"
                   : "成组后点其中任一成员会选中整组；组内元素共用一段进出场"
               }
-              style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+              style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "var(--color-bg-control)", font: "inherit", cursor: "pointer" }}
               onClick={() => {
                 const plan = planGroupCreate({
                   scene,
@@ -821,7 +821,7 @@ export function InspectorPanel(): ReactNode {
             type="button"
             data-role="element-remove-many"
             title="有任何一个锁定就整批拒绝，并点名是哪几个"
-            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "var(--color-bg-control)", font: "inherit", cursor: "pointer" }}
             onClick={() => {
               const plan = planElementRemoveMany({
                 sceneId: scene.id,
@@ -845,7 +845,7 @@ export function InspectorPanel(): ReactNode {
             type="button"
             data-role="element-duplicate-many"
             title="每份副本按序号错开 0.02，整批是一次历史"
-            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "var(--color-bg-control)", font: "inherit", cursor: "pointer" }}
             onClick={() => {
               let cursor = 0;
               const plan = planElementDuplicateMany({
@@ -918,7 +918,7 @@ export function InspectorPanel(): ReactNode {
               if (commands.length === 0) return;
               applyDocCommands(commands, "清除动画");
             }}
-            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "0 6px", background: "transparent", font: "inherit", fontSize: "12px", cursor: "pointer" }}
+            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "0 6px", background: "var(--color-bg-control)", font: "inherit", fontSize: "12px", cursor: "pointer" }}
           >
             清除全部
           </button>
@@ -938,7 +938,7 @@ export function InspectorPanel(): ReactNode {
                 // 一次 applyDocCommands 提交整组命令，撤销一步回到点之前
                 applyDocCommands(planEntranceCommands(preset.id, selectedElement, scene), preset.label);
               }}
-              style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+              style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "var(--color-bg-control)", font: "inherit", cursor: "pointer" }}
             >
               {preset.label}
             </button>
@@ -958,7 +958,7 @@ export function InspectorPanel(): ReactNode {
               onClick={() => {
                 applyDocCommands(planExitCommands(preset.id, selectedElement, scene), preset.label);
               }}
-              style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+              style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "var(--color-bg-control)", font: "inherit", cursor: "pointer" }}
             >
               {preset.label}
             </button>
@@ -1019,7 +1019,7 @@ export function InspectorPanel(): ReactNode {
         <button
           type="button"
           data-role="element-remove"
-          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "var(--color-bg-control)", font: "inherit", cursor: "pointer" }}
           onClick={() => {
             const plan = planElementRemove({ elements: scene.elements, elementId: elementId });
             if (!plan.ok) {
@@ -1039,7 +1039,7 @@ export function InspectorPanel(): ReactNode {
           data-role="element-lock"
           data-locked={selectedElement.locked ? "true" : "false"}
           title={selectedElement.locked ? "解锁后才能拖动/缩放/删除" : "锁定后拖动、缩放、删除都被拦住"}
-          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "var(--color-bg-control)", font: "inherit", cursor: "pointer" }}
           onClick={() => {
             const plan = planElementLock({
               elements: scene.elements,
@@ -1064,7 +1064,7 @@ export function InspectorPanel(): ReactNode {
             data-role="element-crop"
             data-cropping={cropElementId === elementId ? "true" : "false"}
             title="进入裁剪：在元素框里拖一块区域，只有那一块留下；再拖一刀会继续往里裁"
-            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+            style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "var(--color-bg-control)", font: "inherit", cursor: "pointer" }}
             onClick={() => {
               // 再点一次退出（同一个按钮开/关），避免"进了裁剪不知道怎么出去"
               if (cropElementId === elementId) endCrop();
@@ -1079,7 +1079,7 @@ export function InspectorPanel(): ReactNode {
           data-role="element-hide"
           data-hidden={selectedElement.hidden === true ? "true" : "false"}
           title="隐藏后画布、演示、播放与导出都不出现它；右栏「已隐藏」里可以点回来"
-          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "var(--color-bg-control)", font: "inherit", cursor: "pointer" }}
           onClick={() => {
             // 走 element.flags 而不是 element.patch：锁定与隐藏同属标记位，
             // 一条命令一套逆命令，撤销语义一致
@@ -1102,7 +1102,7 @@ export function InspectorPanel(): ReactNode {
           type="button"
           data-role="element-duplicate"
           title="复制一块同名元素，错开 0.02、落在最上层"
-          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "transparent", font: "inherit", cursor: "pointer" }}
+          style={{ border: "var(--border-width) solid var(--color-border)", borderRadius: "4px", padding: "2px 8px", background: "var(--color-bg-control)", font: "inherit", cursor: "pointer" }}
           onClick={() => {
             // 复制品要立刻能拖：新建后直接选中它，否则用户还得在画布上再点一次才找得到
             const plan = planElementDuplicate({

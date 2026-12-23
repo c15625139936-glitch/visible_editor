@@ -224,7 +224,9 @@ function toneOf(kind: BlockKind): CSSProperties {
       borderRadius: "var(--radius-full)",
     };
   }
-  return { backgroundColor: "var(--color-bg-disabled)", color: "var(--color-text-muted)" };
+  // 元素块不是"禁用态"，别借 --color-bg-disabled：那在深色下与轨道底只差一点，
+  // 整条轨道看上去是空的。元素块用控件底 + 正常文字色。
+  return { backgroundColor: "var(--color-bg-control)", color: "var(--color-text)" };
 }
 
 function rowTop(index: number): number {

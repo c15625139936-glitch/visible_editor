@@ -43,6 +43,9 @@
      等于"永远走 fallback"——深色主题下会直接露出白块。补键就是补这个洞。 */
   --color-bg-input: #ffffff;
   --color-bg-selected: #e8f0fe;
+  /* 控件底（按钮）：比面板底亮一档。按钮不能只靠一根描边站住——
+     深色下 --color-border 与面板底的对比只有 1.4:1，远看就是"一片没有按钮"。 */
+  --color-bg-control: #f4f4f5;
   /* 危险动作行的淡底（回收站/历史里的「删除」「危险」行）：一层 tint，不是纯 danger */
   --color-bg-danger-soft: #fef2f2;
   /* 语义色：状态一律用这三档，不在组件里写 #b26a00 / #1a7f37 这种散值 */
@@ -97,6 +100,7 @@
   color-scheme: dark;
   --color-bg-input: #0f0f11;
   --color-bg-selected: #1e3a5f;
+  --color-bg-control: #26262b;
   --color-bg-danger-soft: #3a1d1d;
   --color-success: #4ade80;
   --color-warning: #fbbf24;
@@ -121,6 +125,7 @@
   color-scheme: light;
   --color-bg-input: #ffffff;
   --color-bg-selected: #e0e7ff;
+  --color-bg-control: #ffffff;
   --color-bg-danger-soft: #ffe4e4;
   --color-success: #005c25;
   --color-warning: #7a4500;
