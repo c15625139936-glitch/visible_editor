@@ -20,6 +20,8 @@
 import { useCallback, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
+  DEFAULT_PX_PER_MS,
+  TIMELINE_ZOOM,
   Timeline,
   audioRemoveCommand,
   keyframeAddCommand,
@@ -34,11 +36,11 @@ import type {
   KeyframeAddTarget,
   KeyframeRemoveTarget,
 } from "@repo/editor-ui";
-import { uniqueSceneId } from "@repo/editor-core";
+import { uniqueElementId, uniqueSceneId } from "@repo/editor-core";
 import { useEditor } from "./app-provider.tsx";
 import { planSceneSplit } from "./scene-split.ts";
 import { AUTO_TAIL_MS, manualTrimConfirmText } from "./scene-duration.ts";
-import { planElementRemoveMany } from "./element-manage.ts";
+import { planElementDuplicateMany, planElementRemoveMany } from "./element-manage.ts";
 import { planGroupPrune } from "./grouping.ts";
 
 const WRAP_STYLE: CSSProperties = { width: "100%", height: "100%", minWidth: 0 };
@@ -148,6 +150,11 @@ export function TimelineBar(): ReactNode {
    * 对应的批量命令，直接滤掉，而不是让"选上了却没反应"。
    */
   const [selectedBlockIds, setSelectedBlockIds] = useState<readonly string[]>([]);
+  /**
+   * 横向倍率（毫秒→像素）。放在这一层而不是 Timeline 内部：缩放滑杆要能读到它，
+   * 而"当前倍率"属于宿主的视图状态（和播放头一样，不是文档数据、不进撤销栈）。
+   */
+  const [pxPerMs, setPxPerMs] = useState<number>(DEFAULT_PX_PER_MS);
   const selectedElementIds = selectedBlockIds
     .filter((id) => id.startsWith("element:"))
     .map((id) => id.slice("element:".length));
@@ -185,6 +192,39 @@ export function TimelineBar(): ReactNode {
    * 批量删除。走的是右栏同一个 `planElementRemoveMany`（锁定判据不漂移），
    * 并且**先修剪成组名册再删元素**——顺序反了中间态是"组指向已删元素"，schema 直接拒。
    */
+  /**
+   * 复制选中条块（M3）。与右栏「复制元素」同一个 planner，只在批量口径上不同：
+   * 副本序号连续、整批一次历史，复制完选中整批副本——下一步一定是挪位置。
+   */
+  const onBatchDuplicate = useCallback((): void => {
+    if (sceneId === null) return;
+    const scene = doc.scenes.find((item) => item.id === sceneId);
+    if (scene === undefined) return;
+    let cursor = 0;
+    const plan = planElementDuplicateMany({
+      elements: scene.elements,
+      elementIds: selectedElementIds,
+      nextId: (source) => {
+        cursor += 1;
+        return uniqueElementId(scene, `${source.type}-copy-${String(cursor)}`);
+      },
+    });
+    if (!plan.ok) {
+      reportCommandError("复制选中条块", plan.reason);
+      return;
+    }
+    const commands = plan.elements.map((element) => ({
+      kind: "element.add" as const,
+      sceneId,
+      element,
+    }));
+    if (applyDocCommands(commands, "timeline.duplicate")) {
+      // 块 id 带 `element:` 前缀——这里写裸元素 id 会被上面那条 filter 全滤掉，
+      // 表现成"复制完反而取消选中"（用例抓到的就是这个）。
+      setSelectedBlockIds(plan.elements.map((element) => `element:${element.id}`));
+    }
+  }, [doc, sceneId, selectedElementIds, applyDocCommands, reportCommandError]);
+
   const onBatchDelete = useCallback((): void => {
     if (sceneId === null) return;
     const scene = doc.scenes.find((item) => item.id === sceneId);
@@ -226,6 +266,10 @@ export function TimelineBar(): ReactNode {
   return (
     <div data-role="editor-timelinebar" style={{ ...WRAP_STYLE, display: "flex", flexDirection: "column" }}>
       <div data-role="timeline-toolbar" style={TOOLBAR_STYLE}>
+        {/*
+          工具条常驻三颗 + 缩放。剪映的工具条也是常驻的：无选中时删除/复制置灰而不是消失——
+          "这里本来就没有这个功能"和"现在不能用"是两件事，按钮消失会让人以为后者是前者。
+        */}
         <button
           type="button"
           data-role="scene-split"
@@ -233,8 +277,48 @@ export function TimelineBar(): ReactNode {
           style={TOOL_BUTTON_STYLE}
           onClick={onSceneSplit}
         >
-          切割
+          分割
         </button>
+        <button
+          type="button"
+          data-role="timeline-delete-selected"
+          title="删除选中的元素（与右栏删除同一条路，含成组名册修剪）"
+          style={{ ...TOOL_BUTTON_STYLE, opacity: selectedElementIds.length === 0 ? 0.4 : 1 }}
+          disabled={selectedElementIds.length === 0}
+          onClick={onBatchDelete}
+        >
+          删除{selectedElementIds.length === 0 ? "" : ` ${String(selectedElementIds.length)}`}
+        </button>
+        <button
+          type="button"
+          data-role="timeline-duplicate-selected"
+          title="复制选中的元素，整批一次历史，复制后选中副本"
+          style={{ ...TOOL_BUTTON_STYLE, opacity: selectedElementIds.length === 0 ? 0.4 : 1 }}
+          disabled={selectedElementIds.length === 0}
+          onClick={onBatchDuplicate}
+        >
+          复制
+        </button>
+        <label
+          data-role="timeline-zoom-label"
+          title="时间轴缩放：1 秒显示多少像素"
+          style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", fontSize: "var(--font-size-xs, 11px)", opacity: 0.75 }}
+        >
+          缩放
+          <input
+            type="range"
+            data-role="timeline-zoom"
+            min={TIMELINE_ZOOM.minPxPerMs}
+            max={TIMELINE_ZOOM.maxPxPerMs}
+            step={0.01}
+            value={pxPerMs}
+            onChange={(event) => {
+              setPxPerMs(Number(event.target.value));
+            }}
+            style={{ width: 120 }}
+          />
+          <span data-role="timeline-zoom-value">{`1 秒 = ${String(Math.round(pxPerMs * 1000))}px`}</span>
+        </label>
         <span style={{ fontSize: "var(--font-size-xs, 11px)", opacity: 0.6 }}>
           播放头 {String(playheadMs)}ms
         </span>
@@ -259,9 +343,6 @@ export function TimelineBar(): ReactNode {
             <button type="button" data-role="timeline-align-end" title="全部终点对齐到最晚那个" style={TOOL_BUTTON_STYLE} onClick={() => { onBatchAlign("end"); }}>
               终点对齐
             </button>
-            <button type="button" data-role="timeline-delete-selected" title="删除选中的元素（与右栏删除同一条路，含成组名册修剪）" style={TOOL_BUTTON_STYLE} onClick={onBatchDelete}>
-              删除 {String(selectedElementIds.length)}
-            </button>
             <button type="button" data-role="timeline-clear-selection" title="只清掉框选，不删任何东西" style={TOOL_BUTTON_STYLE} onClick={() => { setSelectedBlockIds([]); }}>
               取消框选
             </button>
@@ -269,7 +350,7 @@ export function TimelineBar(): ReactNode {
         )}
       </div>
       <div style={{ flex: 1, minHeight: 0 }}>
-      <Timeline playheadMs={playheadMs} onSeekMs={seekTo}
+      <Timeline playheadMs={playheadMs} onSeekMs={seekTo} pxPerMs={pxPerMs}
         doc={doc}
         selectedSceneId={sceneId}
         onBlockMove={onBlockMove}

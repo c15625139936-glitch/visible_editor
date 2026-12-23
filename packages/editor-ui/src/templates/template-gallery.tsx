@@ -37,7 +37,7 @@ const PANEL_STYLE: CSSProperties = {
   overflow: "auto",
   padding: 16,
   borderRadius: 10,
-  background: "#ffffff",
+  background: "var(--color-bg-raised)",
   boxShadow: "0 8px 32px rgba(0, 0, 0, 0.24)",
   fontFamily: "var(--font-family-ui)",
 };
@@ -156,7 +156,7 @@ function TemplateCard(props: TemplateCardProps): ReactNode {
           overflow: "hidden",
           borderRadius: 6,
           border: "1px solid var(--color-border)",
-          background: "#ffffff",
+          background: "var(--color-bg-raised)",
         }}
       >
         {liveOnly || previewFailed ? (

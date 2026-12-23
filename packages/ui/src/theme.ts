@@ -11,7 +11,14 @@ export type ThemeName = "light" | "dark" | "contrast";
 // 把主题列表写成 THEMES 会被判成「导出但无人绑定」。改名字而不是改守卫。
 export const themeNames: readonly ThemeName[] = ["light", "dark", "contrast"];
 
-export const defaultTheme: ThemeName = "light";
+/**
+ * 默认深色。
+ *
+ * 编辑器是"长时间盯着一块画面"的工具，深色是这类工具的行业基线（剪映 / PR / AE 全是深色）：
+ * 浅色底会把注意力从画布拉到界面上，也让画布边缘发灰。`light` 仍保留，作者自己切得回去。
+ * 这不是审美偏好，是"默认值该站在谁的立场"——站在看作品的人那边，而不是看界面的人那边。
+ */
+export const defaultTheme: ThemeName = "dark";
 
 /** 给根节点用的属性；light 返回空对象（删掉属性即回到基线） */
 export function themeAttributes(theme: ThemeName): Record<string, string> {
@@ -20,7 +27,10 @@ export function themeAttributes(theme: ThemeName): Record<string, string> {
 
 /** URL / localStorage / DOM 属性上读回来的值，认不出的一律回落到默认 */
 export function readTheme(value: string | null | undefined): ThemeName {
-  return value === "dark" || value === "contrast" ? value : defaultTheme;
+  // 必须对着 themeNames 判，不能硬写 `=== "dark" || === "contrast"`：
+  // 那样在默认主题改成 dark 之后，用户明确选的 "light" 会被当成"认不出"打回 dark，
+  // 表现为「切到亮色、刷新又变深色」。认得出的值一律原样返回，只有真的不认识才回落。
+  return themeNames.includes(value as ThemeName) ? (value as ThemeName) : defaultTheme;
 }
 
 /** 把主题写到 `document.documentElement`；返回实际生效的名字 */

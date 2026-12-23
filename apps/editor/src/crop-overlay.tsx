@@ -144,7 +144,7 @@ export function CropOverlay(props: CropOverlayProps): ReactNode {
     border: "var(--border-width) solid var(--color-border)",
     borderRadius: "4px",
     padding: "2px 8px",
-    background: "var(--color-surface, #FFFFFF)",
+    background: "var(--color-bg-surface)",
     color: "inherit",
     font: "inherit",
     cursor: "pointer",

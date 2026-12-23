@@ -52,7 +52,13 @@ const BAR_STYLE: CSSProperties = {
   alignItems: "center",
   gap: "var(--space-4)",
   flexWrap: "nowrap",
-  overflow: "hidden",
+  /*
+    这里**不能**写 overflow: hidden。顶栏的「导出 ▾」菜单是既有 header 的绝对定位子元素，
+    header 一裁切，菜单就被顶栏下沿切掉（真机截图：菜单只剩一条缝、还被下面的画布盖住）。
+    溢出由三段自己管：中段 minWidth:0 + overflow:hidden 负责收窄，
+    左右两段 flexShrink:0 保证不被压。header 只管层叠顺序。
+  */
+  zIndex: 20,
   height: "100%",
   padding: "0 var(--space-4)",
   borderBottom: "var(--border-width) solid var(--color-border)",

@@ -28,6 +28,30 @@
   /* 强调色上的前景：滑块圆点与选中文字都用它，保证压在 accent 上仍可读 */
   --color-accent-contrast: #ffffff;
 
+  /*
+    浮层底色：徽标、气泡、下拉这类"浮在内容之上"的块。
+    不复用 --color-bg-surface：surface 是"与底色区分一面板"，浮层要"与底色和面板都区分"，
+    亮色下两者都是白、暗色下浮层要比 surface 再亮一档（#1f1f23 vs #17171a）。
+  */
+  --color-bg-raised: #ffffff;
+  /*
+    原生控件也跟着主题走：滚动条、`<select>` 下拉、`<input type=range>` 轨道、复选框。
+    不写这一条，深色界面上会横出一条浏览器默认的浅色滚动条——深色化的最后一块就是它。
+  */
+  color-scheme: light;
+  /* 输入框与选中态：这两个键以前只在组件里以 fallback 形式出现（`var(--x, #fff)`），
+     等于"永远走 fallback"——深色主题下会直接露出白块。补键就是补这个洞。 */
+  --color-bg-input: #ffffff;
+  --color-bg-selected: #e8f0fe;
+  /* 危险动作行的淡底（回收站/历史里的「删除」「危险」行）：一层 tint，不是纯 danger */
+  --color-bg-danger-soft: #fef2f2;
+  /* 语义色：状态一律用这三档，不在组件里写 #b26a00 / #1a7f37 这种散值 */
+  --color-success: #1a7f37;
+  --color-warning: #b26a00;
+  --color-danger: #b42318;
+  /* 压在 danger 上的前景（红底白字）：单独一个键，否则暗色主题下白字会糊 */
+  --color-danger-contrast: #ffffff;
+
   /* 间距阶：4 的倍数起步，2px 留给描边级留白 */
   --space-0: 0px;
   --space-1: 2px;
@@ -68,6 +92,16 @@
   --color-border-invalid: #f87171;
   --color-accent: #60a5fa;
   --color-accent-contrast: #0b0b0d;
+  /* 暗色下浮层要亮过 surface，否则菜单和面板糊成一片 */
+  --color-bg-raised: #1f1f23;
+  color-scheme: dark;
+  --color-bg-input: #0f0f11;
+  --color-bg-selected: #1e3a5f;
+  --color-bg-danger-soft: #3a1d1d;
+  --color-success: #4ade80;
+  --color-warning: #fbbf24;
+  --color-danger: #f87171;
+  --color-danger-contrast: #0b0b0d;
 }
 
 [data-theme="contrast"] {
@@ -83,4 +117,13 @@
   --color-border-invalid: #b91c1c;
   --color-accent: #0000ee;
   --color-accent-contrast: #ffffff;
+  --color-bg-raised: #ffffff;
+  color-scheme: light;
+  --color-bg-input: #ffffff;
+  --color-bg-selected: #e0e7ff;
+  --color-bg-danger-soft: #ffe4e4;
+  --color-success: #005c25;
+  --color-warning: #7a4500;
+  --color-danger: #b91c1c;
+  --color-danger-contrast: #ffffff;
 }

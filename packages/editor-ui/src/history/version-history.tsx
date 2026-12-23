@@ -33,7 +33,7 @@ const PANEL_STYLE: CSSProperties = {
   overflow: "auto",
   padding: 16,
   borderRadius: 10,
-  background: "#ffffff",
+  background: "var(--color-bg-raised)",
   boxShadow: "0 8px 32px rgba(0, 0, 0, 0.24)",
   fontFamily: "var(--font-family-ui)",
 };
@@ -78,7 +78,7 @@ const BUTTON_STYLE: CSSProperties = {
 const ERROR_STYLE: CSSProperties = {
   padding: "6px 8px",
   borderRadius: 6,
-  background: "#FEF2F2",
+  background: "var(--color-bg-danger-soft)",
   color: "#B91C1C",
   fontSize: 12,
 };

@@ -77,7 +77,7 @@ const NOTICE_STYLE: CSSProperties = {
   padding: "8px 12px",
   borderRadius: "var(--radius-sm)",
   backgroundColor: "var(--color-danger, #b42318)",
-  color: "#ffffff",
+  color: "var(--color-danger-contrast)",
   fontSize: "var(--font-size-sm)",
   zIndex: 20,
 };
@@ -113,7 +113,7 @@ export function CommandErrorNotice(): ReactNode {
         style={{
           border: "none",
           background: "transparent",
-          color: "#ffffff",
+          color: "var(--color-danger-contrast)",
           cursor: "pointer",
           fontSize: "var(--font-size-sm)",
         }}
@@ -135,16 +135,17 @@ const SOURCE_BADGE_STYLE: CSSProperties = {
   borderRadius: 6,
   fontSize: 12,
   lineHeight: 1.5,
-  background: "#ffffff",
-  boxShadow: "0 1px 4px rgba(0, 0, 0, 0.12)",
+  background: "var(--color-bg-raised)",
+  border: "var(--border-width) solid var(--color-border)",
+  boxShadow: "0 1px 4px rgba(0, 0, 0, 0.24)",
   zIndex: 10,
   textAlign: "left",
 };
 
 const SOURCE_TONE_STYLE: Record<NoticeTone, CSSProperties> = {
-  info: { border: "1px solid #c9dcff" },
-  warn: { border: "1px solid #eed9a6" },
-  error: { border: "1px solid var(--color-danger, #b42318)" },
+  info: { border: "1px solid var(--color-border-strong)" },
+  warn: { border: "1px solid var(--color-warning)" },
+  error: { border: "1px solid var(--color-danger)" },
 };
 
 export interface DocSourceBadgeProps {
@@ -187,8 +188,9 @@ const SAVE_BADGE_STYLE: CSSProperties = {
   padding: "4px 8px",
   borderRadius: 6,
   fontSize: 12,
-  background: "#ffffff",
-  boxShadow: "0 1px 4px rgba(0, 0, 0, 0.12)",
+  background: "var(--color-bg-raised)",
+  border: "var(--border-width) solid var(--color-border)",
+  boxShadow: "0 1px 4px rgba(0, 0, 0, 0.24)",
   zIndex: 10,
 };
 
@@ -202,18 +204,18 @@ const SAVE_TEXT: Record<AutosaveState, string> = {
 };
 
 const SAVE_TONE: Record<AutosaveState, string> = {
-  idle: "#8a8a8a",
-  pending: "#b26a00",
-  saving: "#b26a00",
-  saved: "#1a7f37",
-  conflict: "var(--color-danger, #b42318)",
-  offline: "#b26a00",
+  idle: "var(--color-text-muted)",
+  pending: "var(--color-warning)",
+  saving: "var(--color-warning)",
+  saved: "var(--color-success)",
+  conflict: "var(--color-danger)",
+  offline: "var(--color-warning)",
 };
 
 const BADGE_BUTTON_STYLE: CSSProperties = {
   border: "1px solid var(--color-border)",
   borderRadius: 4,
-  background: "#ffffff",
+  background: "var(--color-bg-raised)",
   padding: "2px 6px",
   fontSize: 11,
   cursor: "pointer",

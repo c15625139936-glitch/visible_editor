@@ -18,12 +18,12 @@ function memory(initial: Record<string, string> = {}): ThemeStorage & { dump(): 
 }
 
 describe("主题偏好", () => {
-  it("没存过 = 默认亮色（不是空字符串，也不是抛错）", () => {
-    expect(readStoredTheme(memory())).toBe("light");
+  it("没存过 = 默认深色（不是空字符串，也不是抛错）", () => {
+    expect(readStoredTheme(memory())).toBe("dark");
   });
 
   it("存了认不出的值（历史遗留 / 手工改）回落默认，不抛错", () => {
-    expect(readStoredTheme(memory({ [THEME_STORAGE_KEY]: "solarized" }))).toBe("light");
+    expect(readStoredTheme(memory({ [THEME_STORAGE_KEY]: "solarized" }))).toBe("dark");
   });
 
   it("落盘写的是偏好键，读回来是同一套名字", () => {
@@ -48,7 +48,7 @@ describe("主题偏好", () => {
         throw new Error("SecurityError");
       },
     };
-    expect(readStoredTheme(broken)).toBe("light");
+    expect(readStoredTheme(broken)).toBe("dark");
     expect(storeTheme(broken, "dark")).toBe("dark");
   });
 });

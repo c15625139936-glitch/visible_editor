@@ -58,9 +58,9 @@ describe("tokens.css 三套主题", () => {
 });
 
 describe("主题名与根节点映射", () => {
-  it("恰好三套，默认是 light", () => {
+  it("恰好三套，默认是 dark", () => {
     expect(themeNames).toHaveLength(3);
-    expect(defaultTheme).toBe("light");
+    expect(defaultTheme).toBe("dark");
   });
 
   it("light 不写属性（默认态与显式选亮色必须等价）", () => {
@@ -72,8 +72,8 @@ describe("主题名与根节点映射", () => {
     expect(readTheme("dark")).toBe("dark");
     expect(readTheme("contrast")).toBe("contrast");
     expect(readTheme("light")).toBe("light");
-    expect(readTheme(null)).toBe("light");
-    expect(readTheme("solarized")).toBe("light");
+    expect(readTheme(null)).toBe("dark");
+    expect(readTheme("solarized")).toBe("dark");
   });
 
   it("applyTheme 的落点是根节点本身：dark/contrast 写入，light 抹掉", () => {
