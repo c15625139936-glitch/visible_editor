@@ -113,6 +113,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
     {
       method: "PATCH",
       body: {
+        // 每次（心跳或封口）都刷新"最后一次听到它"：这是判断会话是否还活着的唯一可靠信号。
+        // `ended_at_ms` 只由 final 写，且是 best-effort——卸载请求在浏览器里经常发不出去。
+        last_seen_at_ms: nowMs,
         ...(final ? { ended_at_ms: nowMs } : {}),
         watched_ms: watched,
         max_scene: maxScene,

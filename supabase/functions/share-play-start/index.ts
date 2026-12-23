@@ -110,7 +110,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const inserted = await rest<{ id: string }>(baseUrl, serviceKey, "share_play_sessions", {
     method: "POST",
-    body: { token: row.token, started_at_ms: nowMs },
+    // last_seen_at_ms 从第一秒就有值：`now() - last_seen < 30s` 是"还在看"的唯一依据，
+    // 不能等第一次心跳（5s）才写，否则刚进页面的那几秒看起来像"从未活跃"
+    body: { token: row.token, started_at_ms: nowMs, last_seen_at_ms: nowMs },
     prefer: "return=representation",
   });
   if (inserted === null) return json(500, { error: "insert_failed" });
