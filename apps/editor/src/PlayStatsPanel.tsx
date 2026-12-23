@@ -10,6 +10,11 @@
  * ② **失败要说清是谁拒绝的**：401（令牌失效）/ 404（不是你的分享）/ 网络不可达
  *    三种下一步完全不同，混成一句"加载失败"等于把排查成本丢给用户。
  * ③ **没有会话时给一句人话**，不显示 0 条柱子——空图和"服务挂了"在界面上长得一样。
+ *
+ * 时间窗（全部 / 最近 7 天）为什么是两个按钮而不是一个下拉：只有两个值，下拉要点两下，
+ * 而作者看统计的动作就是"全量看一眼，再切近 7 天看还活着没"，两个按钮一次点击直达。
+ * 切换＝重新请求（窗口由服务端过滤），所以切换期间保留旧数字、只在下面显示"正在取…"，
+ * 不整块清空——清空会让"切过去了但没数据"和"正在加载"看起来一样。
  */
 import { useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
@@ -41,19 +46,26 @@ export function durationLabel(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+/** 可选的窗口（天）。`null` = 全部时间 */
+const WINDOWS: readonly { readonly days: number | null; readonly label: string }[] = [
+  { days: null, label: "全部" },
+  { days: 7, label: "最近 7 天" },
+];
+
 export function PlayStatsPanel(props: {
   readonly token: string;
-  readonly load: (token: string) => Promise<DataResult<PlayStats>>;
+  readonly load: (token: string, days: number | null) => Promise<DataResult<PlayStats>>;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [days, setDays] = useState<number | null>(null);
   const [stats, setStats] = useState<PlayStats | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = (): void => {
+  const load = (window: number | null): void => {
     setBusy(true);
     setError(null);
-    void props.load(props.token).then((result) => {
+    void props.load(props.token, window).then((result) => {
       setBusy(false);
       if (result.ok) {
         setStats(result.data);
@@ -74,13 +86,44 @@ export function PlayStatsPanel(props: {
           const next = !open;
           setOpen(next);
           // 每次打开都重拉：统计是"现在是多少"，缓存一份旧的比不显示更误导
-          if (next) load();
+          if (next) load(days);
         }}
       >
         访问统计
       </button>
       {!open ? null : (
         <div data-role="play-stats-panel" style={PANEL_STYLE}>
+          <div style={{ display: "flex", gap: "var(--space-2)", marginBottom: "var(--space-2)" }}>
+            {WINDOWS.map((item) => {
+              const active = item.days === days;
+              return (
+                <button
+                  key={item.label}
+                  type="button"
+                  data-role="play-stats-window"
+                  data-days={item.days === null ? "all" : String(item.days)}
+                  data-active={active ? "true" : "false"}
+                  style={{
+                    cursor: "pointer",
+                    font: "inherit",
+                    fontSize: "var(--font-size-xs, 12px)",
+                    padding: "0 var(--space-2)",
+                    borderRadius: "var(--radius-sm, 3px)",
+                    border: "var(--border-width) solid var(--color-border)",
+                    background: active ? "var(--color-accent)" : "transparent",
+                    color: active ? "var(--color-bg-surface)" : "inherit",
+                  }}
+                  onClick={() => {
+                    if (item.days === days) return;
+                    setDays(item.days);
+                    load(item.days);
+                  }}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
           {busy ? <div data-role="play-stats-loading">正在取统计…</div> : null}
           {error === null ? null : (
             <div data-role="play-stats-error" style={{ color: "var(--color-danger, #b42318)" }}>
@@ -89,7 +132,9 @@ export function PlayStatsPanel(props: {
           )}
           {stats === null ? null : stats.sessions === 0 ? (
             <div data-role="play-stats-empty" style={MUTED}>
-              还没有播放记录：把链接发出去，第一条记录会在有人打开播放页时出现。
+              {days === null
+                ? "还没有播放记录：把链接发出去，第一条记录会在有人打开播放页时出现。"
+                : `最近 ${String(days)} 天没有播放记录（全量数据仍在，切回「全部」可看）`}
             </div>
           ) : (
             <>

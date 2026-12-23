@@ -18,6 +18,16 @@ const TOKEN_MIN = 32;
 const TOKEN_MAX = 128;
 /** 明细上限：超过这个数的作品要么是爆款、要么被刷了，聚合只取最近这么多场 */
 const MAX_SESSIONS = 5000;
+/**
+ * 允许的时间窗（天）。请求里 `days` 只认这几个值——不开放任意天数。
+ *
+ * 为什么不给任意值：`days=3` 这种数字没有稳定口径（周中看三天、周一看三天，含义不同），
+ * 而 UI 只有「全部 / 最近 7 天」两个按钮；放开任意值等于让一个猜出来的参数改变口径，
+ * 却没有任何界面能显示"你现在看的是 3 天"。非法值**不报错、退回全部**，
+ * 但响应里回的是实际生效的窗口，所以界面不会被骗。
+ */
+const ALLOWED_DAYS = new Set([7]);
+const DAY_MS = 86_400_000;
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -52,9 +62,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (req.method !== "POST") return json(405, { error: "method_not_allowed" });
 
   let token = "";
+  let requestedDays: number | null = null;
   try {
-    const body = (await req.json()) as { token?: unknown };
+    const body = (await req.json()) as { token?: unknown; days?: unknown };
     if (typeof body.token === "string") token = body.token;
+    if (typeof body.days === "number" && Number.isInteger(body.days) && ALLOWED_DAYS.has(body.days)) {
+      requestedDays = body.days;
+    }
   } catch {
     return json(400, { error: "invalid_body" });
   }
@@ -100,15 +114,22 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const project = projectRows.rows[0];
   if (project === undefined || project.owner_id !== user.id) return json(404, { error: "share_not_found" });
 
+  // 窗口由**服务端**过滤：客户端手里没有明细，切窗口只能再请求一次。
+  // cutoff 用服务端时钟，不用客户端传时间戳——客户端时钟可以随便改。
+  const sinceMs = requestedDays === null ? null : Date.now() - requestedDays * DAY_MS;
+  const windowFilter =
+    sinceMs === null ? "" : `&started_at_ms=gte.${String(sinceMs)}`;
+
   const sessions = await rest<{
     watched_ms: number;
     max_scene: number;
     scene_count: number;
     finished: boolean;
+    started_at_ms: number;
   }>(
     baseUrl,
     serviceKey,
-    `share_play_sessions?select=watched_ms,max_scene,scene_count,finished&token=eq.${encodeURIComponent(token)}&order=started_at_ms.desc&limit=${String(MAX_SESSIONS)}`,
+    `share_play_sessions?select=watched_ms,max_scene,scene_count,finished,started_at_ms&token=eq.${encodeURIComponent(token)}${windowFilter}&order=started_at_ms.desc&limit=${String(MAX_SESSIONS)}`,
   );
   if (sessions === null) return json(500, { error: "lookup_failed" });
 
@@ -139,5 +160,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
     avgSceneCount: rows.length === 0 ? 0 : Math.round(sceneTotal / rows.length),
     buckets,
     truncated: rows.length >= MAX_SESSIONS,
+    // 实际生效的窗口（不是请求里那个）：非法/缺省都回 null，界面据此显示"全部"
+    windowDays: requestedDays,
+    sinceMs,
   });
 });

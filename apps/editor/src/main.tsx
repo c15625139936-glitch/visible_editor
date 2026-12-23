@@ -119,10 +119,11 @@ void loadEditorDoc({
         revoke: (token) => api.revokeShareToken(token),
         // P-08：统计走独立 Edge Function（会话表对 anon/authenticated 零策略），
         // 所以这里直接调一个 fetch 封装的读口，不经 DataApi
-        stats: (token) =>
+        stats: (token, days) =>
           readPlayStats(
             { url: ENV_URL as string, anonKey: ENV_KEY as string, accessToken: ENV_TOKEN },
             token,
+            { days },
           ),
       },
     };

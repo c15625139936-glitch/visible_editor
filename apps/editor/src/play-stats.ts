@@ -12,6 +12,11 @@
  * ② 服务端不回明细，只回四个数字 + 直方图，所以这一层不做任何聚合；
  * ③ 没有 access token 时**直接失败**，不发请求——发出去也只会拿到 401，
  *    而在界面上表现为"统计坏了"比"没配 token"难查得多。
+ *
+ * 时间窗（`days`）：由服务端过滤 `started_at_ms` 之后再聚合，**客户端不算窗口**——
+ * 客户端手里没有明细（服务端刻意不回明细，见 ①），算不了。所以切换窗口＝再请求一次，
+ * 而不是本地切片。`days` 不传 = 全部时间；服务端把实际生效的窗口回在 `windowDays` 里，
+ * 界面照它显示，不照请求参数显示（请求发 7 和服务端认 7 是两件事，前者不该被信任）。
  */
 import type { DataResult } from "@repo/data";
 
@@ -32,6 +37,11 @@ export interface PlayStats {
   readonly buckets: readonly PlayStatsBucket[];
   /** 明细被截断（作品太火或被刷），统计只覆盖最近 N 场 */
   readonly truncated: boolean;
+  /**
+   * 服务端实际生效的时间窗（天）；`null` / 缺省 = 全部时间。
+   * 读**服务端回的**而不是请求时传的：老版本函数不认 `days`，回的就是全部。
+   */
+  readonly windowDays?: number | null;
 }
 
 export interface PlayStatsConfig {
@@ -74,13 +84,14 @@ function parseStats(value: unknown): PlayStats | null {
     avgSceneCount,
     buckets,
     truncated: body["truncated"] === true,
+    windowDays: typeof body["windowDays"] === "number" ? body["windowDays"] : null,
   };
 }
 
 export async function readPlayStats(
   config: PlayStatsConfig,
   token: string,
-  deps: { readonly fetch?: typeof fetch } = {},
+  deps: { readonly days?: number | null; readonly fetch?: typeof fetch } = {},
 ): Promise<DataResult<PlayStats>> {
   const accessToken = config.accessToken ?? "";
   if (accessToken === "") {
@@ -102,7 +113,7 @@ export async function readPlayStats(
         apikey: config.anonKey,
         authorization: `Bearer ${accessToken}`,
       },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify(deps.days == null ? { token } : { token, days: deps.days }),
     });
   } catch (error) {
     return { ok: false, error: { code: "NETWORK", message: "统计服务不可达", cause: error } };

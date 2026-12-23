@@ -4,7 +4,7 @@
 import { parseDoc } from "@repo/schema";
 import type { Doc } from "@repo/schema";
 import { describe, expect, it } from "vitest";
-import { INITIAL_DOC } from "./fixture.ts";
+import { AUDIO_SRC, INITIAL_DOC } from "./fixture.ts";
 import {
   BUNDLE_MANIFEST,
   buildBundleManifest,
@@ -63,7 +63,16 @@ describe("P-07b 收集与命名", () => {
   });
 
   it("fixture 里两条音频指向同一个 URL：只收一次", () => {
-    expect(collectAssetUrls(INITIAL_DOC)).toEqual(["http://localhost:5174/demo-audio.wav"]);
+    expect(collectAssetUrls(INITIAL_DOC)).toEqual([AUDIO_SRC]);
+  });
+
+  it("fixture 的示例音频不依赖任何服务在线（不写死 host/端口）", () => {
+    // 判据一：是 data: URL，不是 http(s)://——后者意味着某个 origin 必须在线。
+    expect(AUDIO_SRC.startsWith("data:audio/wav;base64,")).toBe(true);
+    // 判据二：过 schema 的 z.url()——fixture 能 parseDoc 成功就是因为这条成立。
+    expect(parseDoc(INITIAL_DOC).scenes[0]?.audio[0]?.src).toBe(AUDIO_SRC);
+    // 判据三：整体上没有任何 localhost / 127.0.0.1——回归守卫。
+    expect(JSON.stringify(INITIAL_DOC)).not.toMatch(/localhost|127\.0\.0\.1/);
   });
 
   it("包内路径：三位序号保序、非法字符压 -、扩展名优先取原名、否则按 MIME 兜底", () => {

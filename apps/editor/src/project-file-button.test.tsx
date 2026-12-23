@@ -163,6 +163,10 @@ describe("P-07 导入工程", () => {
 
 describe("P-07b 导出工程包", () => {
   it("素材取不到也照样出包，并如实报「几个取不到」", async () => {
+    // 显式把网络打断：不依赖"jsdom 没有真网络"这种环境偶然性。
+    // fixture 的示例音频现在是内联 data: URL（自己就能取到），必须在这里主动造失败，
+    // 否则这条用例验的是"取得到"，而不是它想验的"取不到也要出包"。
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
     // 工程包收在 ▾ 菜单里：先开菜单，再点选项
     act(() => {
       button("editor-export-more").click();
@@ -182,6 +186,7 @@ describe("P-07b 导出工程包", () => {
     expect([...bytes.subarray(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
     expect(note()).toContain("已导出");
     expect(note()).toContain("取不到");
+    vi.unstubAllGlobals();
   });
 });
 
