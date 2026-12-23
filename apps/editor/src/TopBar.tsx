@@ -70,6 +70,33 @@ const MUTED_STYLE: CSSProperties = {
 
 const SPACER_STYLE: CSSProperties = { marginLeft: "auto" };
 
+/** 导出工程的次级菜单：绝对定位在按钮组下方，不参与顶栏排版 */
+const MENU_STYLE: CSSProperties = {
+  position: "absolute",
+  top: "100%",
+  left: 0,
+  zIndex: 30,
+  display: "flex",
+  flexDirection: "column",
+  minWidth: "15rem",
+  marginTop: 4,
+  padding: 4,
+  gap: 2,
+  border: "var(--border-width) solid var(--color-border)",
+  backgroundColor: "var(--color-bg-surface)",
+  boxShadow: "0 6px 20px rgb(0 0 0 / 18%)",
+};
+
+const MENU_ITEM_STYLE: CSSProperties = {
+  textAlign: "left",
+  border: "none",
+  background: "transparent",
+  font: "inherit",
+  color: "var(--color-text)",
+  padding: "6px 8px",
+  cursor: "pointer",
+};
+
 
 export interface TopBarProps {
   /** 顶栏「新建」：打开模板面板由宿主负责，顶栏不认识模板数据（T43-b） */
@@ -141,8 +168,32 @@ export function TopBar(props: TopBarProps): ReactNode {
   /** 「导出/导入工程」的即时反馈（`P-07`）：成功文件名、或拒绝的具体原因 */
   const [projectNote, setProjectNote] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  /**
+   * 「导出工程」的次级菜单开关。
+   *
+   * 为什么把两个按钮收成一个：`P-07` 的工程文件（JSON，素材靠 URL）与 `P-07b` 的工程包
+   * （ZIP，素材打进去）是**同一件事的两种打包深度**，并排两个按钮逼用户先分辨差别。
+   * 默认动作给高频的那个（JSON 即时出、同环境导入素材仍在），含素材的收进 ▾ 里，
+   * 并在菜单项上直接写清"含素材/不含素材"——选择依据写在选项上，不写在说明书里。
+   */
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportWrapRef = useRef<HTMLSpanElement | null>(null);
   /** 画布尺寸的气泡：默认收起，点一下展开理由（不靠 hover 提示，触屏上 title 根本出不来） */
   const [canvasNote, setCanvasNote] = useState(false);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const closeOnOutside = (event: MouseEvent): void => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (exportWrapRef.current?.contains(target) === true) return;
+      setExportMenuOpen(false);
+    };
+    document.addEventListener("mousedown", closeOnOutside);
+    return () => {
+      document.removeEventListener("mousedown", closeOnOutside);
+    };
+  }, [exportMenuOpen]);
 
   const handleTheme = (value: string): void => {
     const next = readTheme(value);
@@ -720,24 +771,68 @@ export function TopBar(props: TopBarProps): ReactNode {
         工程文件（`P-07`）：与导出视频/静帧并列但性质不同——那两个产出"给人看的东西"，
         这两个进出的是"作品数据本身"。所以它不依赖分享态，也不依赖播放页。
       */}
-      <button
-        type="button"
-        data-role="editor-export-project"
-        style={{ ...MUTED_STYLE, cursor: "pointer" }}
-        onClick={handleExportProject}
-      >
-        导出工程
-      </button>
-      <button
-        type="button"
-        data-role="editor-export-bundle"
-        style={{ ...MUTED_STYLE, cursor: "pointer" }}
-        onClick={() => {
-          void handleExportBundle();
-        }}
-      >
-        {bundling ? "打包中…" : "导出工程包"}
-      </button>
+      <span ref={exportWrapRef} style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
+        <button
+          type="button"
+          data-role="editor-export-project"
+          style={{ ...MUTED_STYLE, cursor: "pointer" }}
+          onClick={handleExportProject}
+        >
+          导出工程
+        </button>
+        {/*
+          ▾ 是第二条出口，不是第二个功能：主体一键出 JSON（高频），这里才分叉出"含素材"。
+          两个按钮并排时，用户得先读两个文案才知道差在哪；收成一条后，差异写在选项里。
+        */}
+        <button
+          type="button"
+          data-role="editor-export-more"
+          aria-haspopup="menu"
+          aria-expanded={exportMenuOpen}
+          aria-label="更多工程导出方式"
+          style={{
+            ...MUTED_STYLE,
+            cursor: "pointer",
+            border: "none",
+            background: "transparent",
+            font: "inherit",
+            padding: "0 4px",
+          }}
+          onClick={() => {
+            setExportMenuOpen((open) => !open);
+          }}
+        >
+          ▾
+        </button>
+        {exportMenuOpen ? (
+          <div role="menu" data-role="editor-export-menu" style={MENU_STYLE}>
+            <button
+              type="button"
+              role="menuitem"
+              data-role="editor-export-project-json"
+              style={MENU_ITEM_STYLE}
+              onClick={() => {
+                setExportMenuOpen(false);
+                handleExportProject();
+              }}
+            >
+              工程文件（.json，不含素材）
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-role="editor-export-bundle"
+              style={MENU_ITEM_STYLE}
+              onClick={() => {
+                setExportMenuOpen(false);
+                void handleExportBundle();
+              }}
+            >
+              {bundling ? "打包中…" : "工程包（.zip，含素材）"}
+            </button>
+          </div>
+        ) : null}
+      </span>
       <button
         type="button"
         data-role="editor-import-project"

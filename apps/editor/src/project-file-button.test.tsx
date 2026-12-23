@@ -163,8 +163,12 @@ describe("P-07 导入工程", () => {
 
 describe("P-07b 导出工程包", () => {
   it("素材取不到也照样出包，并如实报「几个取不到」", async () => {
+    // 工程包收在 ▾ 菜单里：先开菜单，再点选项
+    act(() => {
+      button("editor-export-more").click();
+    });
     const buttonEl = button("editor-export-bundle");
-    expect(buttonEl.textContent).toBe("导出工程包");
+    expect(buttonEl.textContent).toContain("含素材");
     await act(async () => {
       buttonEl.click();
       // 让 buildProjectBundle 的 fetch 走到失败分支（jsdom 里没有真网络）
@@ -178,5 +182,52 @@ describe("P-07b 导出工程包", () => {
     expect([...bytes.subarray(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
     expect(note()).toContain("已导出");
     expect(note()).toContain("取不到");
+  });
+});
+
+describe("导出工程的两种打包深度", () => {
+  afterEach(() => {
+    act(() => {
+      document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+  });
+
+  it("默认不收着也不展开：顶栏只有一个「导出工程」，菜单要先点 ▾", () => {
+    expect(document.querySelector('[data-role="editor-export-menu"]')).toBeNull();
+    expect(document.querySelector('[data-role="editor-export-more"]')?.textContent).toBe("▾");
+  });
+
+  it("▾ 打开菜单：两个选项分别写清含不含素材", () => {
+    act(() => {
+      button("editor-export-more").click();
+    });
+    const items = [...document.querySelectorAll('[data-role="editor-export-menu"] [role="menuitem"]')].map(
+      (item) => item.textContent ?? "",
+    );
+    expect(items).toHaveLength(2);
+    expect(items[0]).toContain("不含素材");
+    expect(items[1]).toContain("含素材");
+  });
+
+  it("菜单里的 .json 选项和主体按钮做同一件事，点完菜单自己关掉", () => {
+    act(() => {
+      button("editor-export-more").click();
+    });
+    act(() => {
+      button("editor-export-project-json").click();
+    });
+    expect(saveMock).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-role="editor-export-menu"]')).toBeNull();
+  });
+
+  it("点菜单外面会收起，不会挂在那里挡住画布", () => {
+    act(() => {
+      button("editor-export-more").click();
+    });
+    expect(document.querySelector('[data-role="editor-export-menu"]')).not.toBeNull();
+    act(() => {
+      document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(document.querySelector('[data-role="editor-export-menu"]')).toBeNull();
   });
 });

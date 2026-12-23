@@ -99,6 +99,8 @@ test.describe("P-07 工程文件导出 / 导入", () => {
   test("④ 导出工程包：落一个真 zip，包里有 project.json 清单", async ({ page }) => {
     test.setTimeout(60_000);
     const downloaded = page.waitForEvent("download", { timeout: 45_000 });
+    // 工程包收在「导出工程 ▾」里：先开菜单再点选项（顶栏不再并排两个按钮）
+    await page.locator('[data-role="editor-export-more"]').click();
     await page.locator('[data-role="editor-export-bundle"]').click();
     const download = await downloaded;
 
